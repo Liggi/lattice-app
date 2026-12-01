@@ -29,6 +29,7 @@ import {
   DECISION_SETTLED_EVENT,
   DECISION_WITHDRAWN_EVENT,
   DECISION_JUDGED_EVENT,
+  allowsNoOptions,
   isAwaitingDecision,
   isOpenDecision,
   type DecisionActionData,
@@ -67,9 +68,15 @@ export function isWorker(conversationId: string): boolean {
 export const WORKER_ASK_REFUSAL = 'Workers do not ask the user directly: nobody reads a worker\'s thread for questions. End your turn with "Question for front:" and your coordinator will decide or ask the user.';
 
 /** Refuses what the card cannot show well: the reason is written for the agent that asked. */
-function checkQuestion(question: string, options: DecisionOptionData[]): void {
+export function checkQuestion(question: string, options: DecisionOptionData[], requestKind?: string): void {
   if (!question.trim()) throw new DecisionError('The question is empty.', 400);
-  if (options.length < DECISION_MIN_OPTIONS || options.length > DECISION_MAX_OPTIONS) {
+  if (options.length === 1) {
+    throw new DecisionError(`One option is not a choice. Give ${DECISION_MIN_OPTIONS} to ${DECISION_MAX_OPTIONS} options, or, for an open-ended --kind info or --kind access question, none: the user answers in their own words.`, 400);
+  }
+  if (options.length === 0 && !allowsNoOptions(requestKind)) {
+    throw new DecisionError(`A ${requestKind ? `--kind ${requestKind} card` : 'decision'} has ${DECISION_MIN_OPTIONS} to ${DECISION_MAX_OPTIONS} options; this has none. Only --kind info and --kind access can go without options, when the answer is open-ended.`, 400);
+  }
+  if (options.length > DECISION_MAX_OPTIONS || (options.length > 0 && options.length < DECISION_MIN_OPTIONS)) {
     throw new DecisionError(`A decision has ${DECISION_MIN_OPTIONS} to ${DECISION_MAX_OPTIONS} options; this has ${options.length}. The user can always answer in their own words, so there is no need for an "other" option.`, 400);
   }
   const labels = new Set<string>();
@@ -414,8 +421,8 @@ function validateAsk(
 ): Partial<DecisionAskedData> {
   if (!ConversationService.getInstance().getConversation(threadId)) throw new DecisionError(`No conversation ${threadId}`, 404);
   if (isWorker(threadId)) throw new DecisionError(WORKER_ASK_REFUSAL, 409);
-  checkQuestion(question, options);
   const normalizedMeta = normalizeMeta(meta);
+  checkQuestion(question, options, normalizedMeta.requestKind);
   if (!plugin) checkColdReadQuality(question, options, normalizedMeta);
   if (plugin && !options.some((option) => option.label.trim() === plugin.action.runs)) {
     throw new DecisionError(`No option is labelled "${plugin.action.runs}", the one that runs the action.`, 400);

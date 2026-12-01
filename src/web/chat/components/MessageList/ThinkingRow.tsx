@@ -3,6 +3,7 @@ import { ChevronRight } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { Components } from 'react-markdown';
+import { mathRehypePlugins, remarkMathSafe } from '../../utils/markdown-math';
 import { preserveThinkingBreaks } from '../../utils/thinking-text';
 
 /**
@@ -24,7 +25,7 @@ export function ThinkingRow({ text, components }: { text: string; components: Co
       </button>
       {open && (
         <div className="pb-1 pl-[18px] pt-1 prose max-w-none text-[13px] leading-relaxed text-fg-3 dark:prose-invert [&_p]:text-fg-3">
-          <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>{preserveThinkingBreaks(text)}</ReactMarkdown>
+          <ReactMarkdown remarkPlugins={[remarkGfm, remarkMathSafe]} rehypePlugins={mathRehypePlugins} components={components}>{preserveThinkingBreaks(text)}</ReactMarkdown>
         </div>
       )}
     </div>

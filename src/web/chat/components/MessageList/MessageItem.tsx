@@ -5,6 +5,7 @@ import { SkillHeading } from './SkillHeading';
 import { Code, Lightbulb, AlertTriangle, Copy, Check, FileText, Image, Loader2, ExternalLink, FlaskConical, LayoutDashboard, MessageCircle, Wrench } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { mathRehypePlugins, remarkMathSafe } from '../../utils/markdown-math';
 import { remarkSlackBullets } from '../../utils/slack-bullets';
 import { AgentMessage } from './AgentMessage';
 import { JsonViewer } from '../JsonViewer/JsonViewer';
@@ -365,7 +366,7 @@ function ContentWithInsights({ text, markdownComponents }: {
   // 68ch reading measure; tables span the message column, like worker reports.
   return (
     <div>
-      <div className="prose max-w-none text-sm leading-[1.55] dark:prose-invert [&>*]:max-w-[68ch] [&>[data-md-table]]:max-w-none">
+      <div className="prose max-w-none text-sm leading-[1.55] dark:prose-invert [&>*]:max-w-[68ch] [&>[data-md-table]]:max-w-none [&>.katex-display]:max-w-full">
         {blocks.map((block, idx) => {
           if (block.type === 'insight') {
             return (
@@ -375,13 +376,13 @@ function ContentWithInsights({ text, markdownComponents }: {
                   Insight
                 </div>
                 <div className="prose max-w-none text-sm leading-[1.55] dark:prose-invert">
-                  <ReactMarkdown remarkPlugins={[remarkGfm, remarkSlackBullets]} components={markdownComponents}>{block.content}</ReactMarkdown>
+                  <ReactMarkdown remarkPlugins={[remarkGfm, remarkMathSafe, remarkSlackBullets]} rehypePlugins={mathRehypePlugins} components={markdownComponents}>{block.content}</ReactMarkdown>
                 </div>
               </div>
             );
           }
           return (
-            <ReactMarkdown key={idx} remarkPlugins={[remarkGfm, remarkSlackBullets]} components={markdownComponents}>{block.content}</ReactMarkdown>
+            <ReactMarkdown key={idx} remarkPlugins={[remarkGfm, remarkMathSafe, remarkSlackBullets]} rehypePlugins={mathRehypePlugins} components={markdownComponents}>{block.content}</ReactMarkdown>
           );
         })}
       </div>

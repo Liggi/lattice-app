@@ -34,7 +34,8 @@ import { noteWorkerWaits, readWaitPhrases } from '@/services/sessions/worker-wai
 import { readWorkerRuntime } from '@/services/sessions/worker-runtime.js';
 import { archiveFinishedWorkers } from '@/services/sessions/worker-auto-archive.js';
 import { appendProjectNote, readProjectState } from '@/services/sessions/project-state.js';
-import { askTooLong } from '@/types/ask-text.js';
+import { decisionsIn } from '@/services/sessions/open-decision.js';
+import { isOpenDecision } from '@/types/decisions.js';
 import { isDealtWith, PROGRESS_GONE, ProgressError, type ReporterFacts } from '@/services/sessions/job-progress.js';
 import { jobWatch } from '@/services/sessions/job-watch.js';
 import { shippingWatch } from '@/services/sessions/shipping-watch.js';
@@ -189,6 +190,12 @@ export interface UnifiedConversationQueryRoutesContext {
 
 /** The longest summary a thread that needs the user may carry: one line in the panel's detail. */
 const NEEDS_YOU_SUMMARY_MAX = 160;
+/** The refusal a coordinator still passing `session note --ask` reads. */
+const ASK_RETIRED = '--ask is retired: a question to the user now goes on a card, the only way into their Inbox. '
+  + 'Post it with `lattice ask "<question>" --session <your conv> --thread <id> --kind <go-ahead|decision|review|access|info> --context "<what it is about>"`, '
+  + 'adding 2-4 `--option "<label>" --because "<what it sets in motion>"` (none for an open-ended --kind info or --kind access), '
+  + 'and `--image` for anything visual or `--draft` for wording to approve. '
+  + 'Then hand the thread over without --ask: `session note --thread <id> --owner user --waiting-on decision:"…"`.';
 /** The longest short name a thread may carry: a few words beside its label in the panel. */
 const THREAD_NAME_MAX = 40;
 
@@ -603,6 +610,7 @@ export function registerUnifiedConversationQueryRoutes(
         total: number('total'),
         totalLines: text('totalLines'),
         unit: text('unit'),
+        why: text('why'),
         pid: number('pid'),
         pgid: number('pgid'),
         managed: flag('managed'),
@@ -1072,12 +1080,12 @@ export function registerUnifiedConversationQueryRoutes(
     }
 
     // A thread that needs the user shows its summary behind its label in the
-    // user's panel, so it is one line; what they are asked goes in the ask.
+    // user's panel, so it is one line; what they are asked goes on a card.
     if (kind === 'update' && thread && text.length > NEEDS_YOU_SUMMARY_MAX
       && isUsersMove({ owner: owner ?? thread.owner })) {
       res.status(400).json({
         error: `thread [${thread.seq}] needs the user, so its summary is one line: ${text.length} characters, the most is ${NEEDS_YOU_SUMMARY_MAX}. `
-          + 'Say where it has got to in a sentence; what you are asking them, in full, goes in --ask.',
+          + 'Say where it has got to in a sentence; what you are asking them goes on a `lattice ask --thread` card.',
       });
       return;
     }
@@ -1140,37 +1148,45 @@ export function registerUnifiedConversationQueryRoutes(
       return;
     }
 
-    // What the user is asked lives in the record, so the panel can show the
-    // questions themselves: a hand-over to the user on a decision needs one.
-    // Owner or wait changing clears the old ask (`applyThreadFields`).
-    const ask = (kind === 'open' || kind === 'update') && typeof body.ask === 'string' && body.ask.trim() ? body.ask.trim() : undefined;
+    // Every question to the user is a `lattice ask` card, the one way into
+    // their Inbox that passes the cold-read checks. `--ask` wrote plain text
+    // to the thread instead; it is refused with how to move over, so a
+    // coordinator whose transcript still uses it is told rather than ignored.
+    if ((kind === 'open' || kind === 'update') && body.ask !== undefined) {
+      res.status(400).json({ error: ASK_RETIRED });
+      return;
+    }
     if (kind === 'open' || kind === 'update') {
       const ownerAfter = owner ?? thread?.owner ?? null;
       const waitAfter = waitingOn !== undefined ? waitingOn : thread?.waitingOn ?? null;
       const handsOver = !thread || JSON.stringify([ownerAfter, waitAfter]) !== JSON.stringify([thread.owner, thread.waitingOn]);
-      if (handsOver && isUsersMove({ owner: ownerAfter }) && waitAfter?.kind === 'decision' && !ask) {
-        res.status(400).json({
-          error: `this note makes ${thread ? `thread [${thread.seq}]` : 'the thread'} the user's, waiting on a decision, so it needs --ask: `
-            + 'what you are asking them, in plain words, with the context they need and each question in full. '
-            + 'No ids, paths or commit hashes. It is what their row in Waiting on you shows when they open it.',
-        });
-        return;
-      }
-      const tooLong = ask ? askTooLong(ask) : null;
-      if (tooLong) {
-        res.status(400).json({ error: `${tooLong} Their row in Waiting on you shows the ask in full, so it has to be read at a glance.` });
-        return;
-      }
-      if (ask && !isUsersMove({ owner: ownerAfter })) {
-        res.status(400).json({ error: '--ask is what the user is asked, so it goes on a thread the user owns; pass --owner user with it' });
-        return;
+      if (handsOver && isUsersMove({ owner: ownerAfter }) && waitAfter?.kind === 'decision') {
+        if (!thread) {
+          res.status(400).json({
+            error: 'a new thread cannot be handed to the user on a decision: the question has to be on a card first. '
+              + 'Open the thread without --owner user, post `lattice ask --thread <its id>` (--kind, --context, and --option, --image or --draft as the question needs), '
+              + 'then hand it over with `session note --thread <id> --owner user --waiting-on decision:"…"`.',
+          });
+          return;
+        }
+        // A card asked earlier in this turn counts, though it shows only once the turn ends.
+        const card = [...decisionsIn(conversationId).values()].find(isOpenDecision);
+        if (card?.asked.thread !== thread.seq) {
+          res.status(400).json({
+            error: `thread [${thread.seq}] would wait on the user's decision with no open question card about it`
+              + (card ? ` (the open card is about ${card.asked.thread !== undefined ? `thread [${card.asked.thread}]` : 'no thread'})` : '')
+              + `. Post \`lattice ask --thread ${thread.seq}\` first (--kind, --context, and --option, --image or --draft as the question needs), then make this update. `
+              + 'If the user wrote to you while an earlier card was open, their message settled it: ask again, mockups, draft and options included.',
+          });
+          return;
+        }
       }
     }
 
-    if (kind === 'update' && !text && owner === undefined && waitingOn === undefined && ask === undefined
+    if (kind === 'update' && !text && owner === undefined && waitingOn === undefined
       && body.nextAction === undefined && body.label === undefined && threadName === undefined && !workers?.length && !addresses?.length
       && !(Array.isArray(body.evidence) && body.evidence.length > 0)) {
-      res.status(400).json({ error: 'an update must change something: a summary, evidence, owner, next action, label, name, ask, what it waits on, a worker, or the events it accounts for' });
+      res.status(400).json({ error: 'an update must change something: a summary, evidence, owner, next action, label, name, what it waits on, a worker, or the events it accounts for' });
       return;
     }
 
@@ -1189,7 +1205,6 @@ export function registerUnifiedConversationQueryRoutes(
       ...(owner ? { owner } : {}),
       ...(typeof body.nextAction === 'string' && body.nextAction.trim() ? { nextAction: body.nextAction.trim() } : {}),
       ...((kind === 'open' || kind === 'update') && typeof body.label === 'string' && body.label.trim() ? { label: body.label.trim() } : {}),
-      ...(ask ? { ask } : {}),
       ...(waitingOn !== undefined ? { waitingOn } : {}),
       ...(workers?.length ? { workers } : {}),
       ...(addresses?.length ? { addresses } : {}),

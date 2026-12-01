@@ -137,11 +137,13 @@ function renderCard(project: string, card: OpenDecision, now: number): string {
     project,
     thread: {
       purpose: card.asked.question,
-      where_it_has_got_to: `The agent stopped and put this question to ${userName()} on a card, with these options: ${card.asked.options
-        .map((option) => option.consequence ? `${option.label} (${option.consequence})` : option.label).join('; ')}.`,
+      where_it_has_got_to: card.asked.options.length === 0
+        ? `The agent stopped and put this question to ${userName()} on a card, to answer in their own words.`
+        : `The agent stopped and put this question to ${userName()} on a card, with these options: ${card.asked.options
+          .map((option) => option.consequence ? `${option.label} (${option.consequence})` : option.label).join('; ')}.`,
       owner: 'user',
       waiting_on: { kind: 'decision', text: card.asked.question },
-      next_action: `${userName()} picks an option or answers in their own words.`,
+      next_action: card.asked.options.length === 0 ? `${userName()} answers in their own words.` : `${userName()} picks an option or answers in their own words.`,
       days_since_last_update: Math.round(((now - card.shownAt) / DAY_MS) * 10) / 10,
     },
   });

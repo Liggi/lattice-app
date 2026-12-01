@@ -114,7 +114,7 @@ export function ArchivedSessionList({
     return (
       <div className="flex flex-col gap-px">
         {['archived-skeleton-1', 'archived-skeleton-2', 'archived-skeleton-3'].map((id) => (
-          <div key={id} className="mx-2 my-1.5 h-3.5 w-3/4 animate-pulse rounded bg-surface" />
+          <div key={id} className="ml-[15px] mr-2 my-1.5 h-3.5 w-3/4 animate-pulse rounded bg-surface" />
         ))}
       </div>
     );
@@ -122,7 +122,7 @@ export function ArchivedSessionList({
 
   if (archivedSessions.length === 0) {
     return (
-      <div className="px-2 py-1.5 text-[13px] text-fg-3">
+      <div className="pl-[15px] pr-2 py-1.5 text-[13px] text-fg-3">
         No archived sessions
       </div>
     );

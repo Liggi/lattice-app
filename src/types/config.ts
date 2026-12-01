@@ -40,6 +40,18 @@ export interface ServerConfig {
    */
   defaultModel?: string;
   /**
+   * Which provider a new session starts on when none is picked: Claude
+   * (default), OpenAI through Codex, Google through Antigravity, Inkling on
+   * this machine, or a saved endpoint. Each keeps its own default model below.
+   */
+  defaultProvider?: 'claude' | 'codex' | 'antigravity' | 'inkling' | 'endpoint';
+  /** Codex model for new OpenAI sessions; unset uses Lattice's default. */
+  defaultCodexModel?: string;
+  /** Antigravity picker id (`agy:gemini-4-neon`) for new Google sessions; unset uses Lattice's default. */
+  defaultAntigravityModel?: string;
+  /** The model of the saved endpoint new sessions start on when `defaultProvider` is 'endpoint'. */
+  defaultEndpointModel?: string;
+  /**
    * Default working directory for new Claude sessions
    * Falls back to user's home directory if not specified
    */

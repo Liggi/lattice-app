@@ -64,7 +64,8 @@ export function renderJudgeCard(card: JudgeCard): string {
   const lines = [`Question: ${card.question}`];
   if (m.requestKind) lines.push(`Kind of request: ${m.requestKind}`);
   if (m.context?.length) lines.push('Context:', ...m.context.map((c) => `  - ${c}`));
-  lines.push('Options:', ...card.options.map((o) => `  - ${o.label}${o.recommended ? ' (recommended)' : ''}: ${o.consequence}`));
+  if (card.options.length === 0) lines.push('Options: none (an open-ended request: the reader answers in their own words)');
+  else lines.push('Options:', ...card.options.map((o) => `  - ${o.label}${o.recommended ? ' (recommended)' : ''}: ${o.consequence}`));
   const a = m.artifact;
   if (!a) lines.push('Attachment: none');
   else if (a.kind === 'image') lines.push(`Attachment: ${a.images?.length ?? 0} image(s) "${a.label}"`, ...(a.images ?? []).map((img, i) => `  - image ${i + 1}: ${img.caption ? `captioned "${img.caption}"` : 'no caption'}`));
@@ -73,13 +74,18 @@ export function renderJudgeCard(card: JudgeCard): string {
   return lines.join('\n');
 }
 
-const itemSchema = (id: string) => ({
+/** Items about the options, which an open-ended card (no options) answers n/a. */
+const OPTION_ITEMS: readonly string[] = ['S2', 'S3'];
+const NO_OPTIONS_NOTE = 'This card has no options: it is an open-ended request the reader answers in their own words. Answer n/a for S2 and S3, and judge every other item as usual.';
+
+const itemSchema = (id: string, openEnded: boolean) => ({
   type: 'object',
-  properties: { evidence: { type: 'string' }, answer: { type: 'string', enum: id === 'A2' ? ['yes', 'no', 'n/a'] : ['yes', 'no'] } },
+  properties: { evidence: { type: 'string' }, answer: { type: 'string', enum: id === 'A2' || (openEnded && OPTION_ITEMS.includes(id)) ? ['yes', 'no', 'n/a'] : ['yes', 'no'] } },
   required: ['evidence', 'answer'],
   additionalProperties: false,
 });
-const SCHEMA = {
+/** The verdict's shape; on an open-ended card S2 and S3 may be n/a. Exported for tests. */
+export const judgeSchema = (openEnded: boolean): { type: 'object'; properties: Record<string, unknown>; required: string[]; additionalProperties: false } => ({
   type: 'object',
   properties: {
     knowledge_needed: {
@@ -89,12 +95,12 @@ const SCHEMA = {
       required: ['what', 'level'],
       additionalProperties: false,
     },
-    ...Object.fromEntries(JUDGE_ITEMS.map((item) => [item.id, itemSchema(item.id)])),
+    ...Object.fromEntries(JUDGE_ITEMS.map((item) => [item.id, itemSchema(item.id, openEnded)])),
     cold_readable: { type: 'string', enum: ['yes', 'no'], description: 'Could this reader make the call from the Inbox alone, without opening the chat?' },
   },
   required: ['knowledge_needed', ...JUDGE_ITEMS.map((item) => item.id), 'cold_readable'],
   additionalProperties: false,
-};
+});
 
 const IMAGE_TYPES: Record<string, 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'> = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
@@ -124,10 +130,11 @@ export async function judgeCard(
   const model = opts.model ?? JUDGE_MODEL;
   const effort = opts.effort ?? JUDGE_EFFORT;
   const started = Date.now();
+  const openEnded = card.options.length === 0;
   const images = opts.images === false ? [] : card.meta?.artifact?.kind === 'image' ? card.meta.artifact.images ?? [] : [];
   const content: Anthropic.ContentBlockParam[] = [{
     type: 'text',
-    text: `First estimate the hidden knowledge this decision needs (knowledge_needed). Items:\n${JUDGE_ITEMS.map((item) => `${item.id}. ${item.q}`).join('\n')}\n\nThen: could this reader make the call from the Inbox alone, without opening the chat?\n\n<card>\n${renderJudgeCard(card)}\n</card>`,
+    text: `First estimate the hidden knowledge this decision needs (knowledge_needed). Items:\n${JUDGE_ITEMS.map((item) => `${item.id}. ${item.q}`).join('\n')}${openEnded ? `\n\n${NO_OPTIONS_NOTE}` : ''}\n\nThen: could this reader make the call from the Inbox alone, without opening the chat?\n\n<card>\n${renderJudgeCard(card)}\n</card>`,
   }];
   let imagesSent = 0;
   for (const [i, img] of images.entries()) {
@@ -140,7 +147,7 @@ export async function judgeCard(
     model,
     max_tokens: 16000,
     system: SYSTEM,
-    output_config: { effort, format: { type: 'json_schema', schema: SCHEMA } },
+    output_config: { effort, format: { type: 'json_schema', schema: judgeSchema(openEnded) } },
     messages: [{ role: 'user', content }],
   }, { signal: opts.signal });
   const text = response.content.find((b): b is Anthropic.TextBlock => b.type === 'text')?.text;

@@ -403,14 +403,15 @@ describe('parking and staleness', () => {
     expect(renderProjectState(back)).toContain('Open threads:\n- [1] measure search quality');
   });
 
-  it('brings back a decayed ask only on a new ask, and restarts its wait when unparked', () => {
+  it('brings back a decayed ask on an old --ask note, and restarts its wait when unparked', () => {
     const thread = note('open', 'place names', { owner: { kind: 'user' }, waitingOn: { kind: 'decision', text: 'rebuild or skip' }, ask: 'Rebuild them?' });
     const decayed = note('park', 'No answer for 3 hours', { ref: thread.seq, decayed: true });
     const state = foldProjectState([thread, decayed]);
     expect(state.open[0].parked?.decayed).toBe(true);
-    expect(renderProjectState(state)).toContain('(a new --ask brings it back, only if the work is blocked on it)');
+    expect(renderProjectState(state)).toContain('(only if the work is blocked on it: unpark it and post a new `lattice ask` card)');
 
-    // A note that moves only the summary leaves it in the backlog; a new ask brings it back.
+    // A note that moves only the summary leaves it in the backlog. `--ask` is retired, but
+    // notes written with one before then still fold as they did: a new ask brought it back.
     expect(foldProjectState([thread, decayed, note('update', 'still deciding', { ref: thread.seq })]).open[0].parked?.decayed).toBe(true);
     const again = note('update', 'blocked on it', { ref: thread.seq, ask: 'Rebuild them? The playset waits on it.' });
     const back = foldProjectState([thread, decayed, again]);

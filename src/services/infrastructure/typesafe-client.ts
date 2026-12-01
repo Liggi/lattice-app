@@ -44,8 +44,14 @@ export class TypeSafeUnavailableError extends Error {
 /** Where the key comes from: Settings (config.json), the environment, or a key file named in config. */
 export type TypeSafeKeySource = 'config' | 'env' | 'file';
 
-/** The key and where it came from, or null when nothing is configured. Never logged. */
-function findTypeSafeKey(): { key: string; source: TypeSafeKeySource } | null {
+/** Key file paths already reported unreadable, so a missing file is logged once, not on every call. */
+const reportedUnreadable = new Set<string>();
+
+/**
+ * The key and where it came from; `missing-file` when config names a key file
+ * that cannot be read; null when nothing is configured. Never logged.
+ */
+function findTypeSafeKey(): { key: string; source: TypeSafeKeySource } | { key: null; source: 'missing-file' } | null {
   let config: ReturnType<ConfigService['getConfig']> | null = null;
   try {
     config = ConfigService.getInstance().getConfig();
@@ -60,10 +66,14 @@ function findTypeSafeKey(): { key: string; source: TypeSafeKeySource } | null {
   if (!file) return null;
   try {
     const key = readFileSync(file, 'utf8').trim();
-    return key ? { key, source: 'file' } : null;
+    reportedUnreadable.delete(file);
+    return key ? { key, source: 'file' } : { key: null, source: 'missing-file' };
   } catch (err) {
-    logger.warn('TypeSafe key file unreadable', { error: err instanceof Error ? err.message : String(err) });
-    return null;
+    if (!reportedUnreadable.has(file)) {
+      reportedUnreadable.add(file);
+      logger.warn('TypeSafe key file unreadable', { path: file, error: err instanceof Error ? err.message : String(err) });
+    }
+    return { key: null, source: 'missing-file' };
   }
 }
 
@@ -72,7 +82,8 @@ export function resolveTypeSafeKey(): string | null {
   return findTypeSafeKey()?.key ?? null;
 }
 
-export function typeSafeKeySource(): TypeSafeKeySource | null {
+/** Where the key comes from, `missing-file` when config names a key file that is not there. */
+export function typeSafeKeySource(): TypeSafeKeySource | 'missing-file' | null {
   return findTypeSafeKey()?.source ?? null;
 }
 

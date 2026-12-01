@@ -114,6 +114,8 @@ export interface LatticeJobRecord {
   stage?: string | null;
   stages?: Array<{ name: string; status: 'done' | 'active' | 'pending' }>;
   message?: string | null;
+  /** Why the job is running, in one plain line (at most about 200 characters). */
+  why?: string | null;
   startedAt: number;
   movedAt: number;
   updatedAt: number;

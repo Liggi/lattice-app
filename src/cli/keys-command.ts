@@ -3,7 +3,7 @@
  * file, so their project's agent can set them up without the keys passing
  * through the chat.
  *
- * The keys go through the same request as Save in Settings → Providers, so
+ * The keys go through the same request as Save in Settings, so
  * saving them has the same effects there. Nothing this command prints
  * contains a key, including its errors.
  */
@@ -14,7 +14,7 @@ import { serverAuthHeaders } from './server-auth.js';
 import { readServerAddress } from './session-commands.js';
 
 export const KEYS_USAGE = `  lattice keys import <file>
-      Save the API keys in a key file, as Save does in Settings → Providers,
+      Save the API keys in a key file, as Save does in Settings,
       then delete the file. The file is JSON with any of
       {"anthropic": "sk-ant-…", "typesafe": "…", "slack": "xoxp-…"}; a key
       left out is skipped. "slack" is your own Slack user token, which Slack
@@ -87,7 +87,7 @@ export async function importKeyFile(file: string, save: (update: Record<string, 
   return fields.map((field) => KEY_FIELDS[field]);
 }
 
-/** The request Settings → Providers makes when you press Save. */
+/** The request Settings makes when you press Save. */
 async function saveToServer(update: Record<string, { apiKey: string }>): Promise<SavedConfig> {
   const { host, port } = readServerAddress();
   let response: Response;

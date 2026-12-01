@@ -56,7 +56,8 @@ const PRIMARY_BTN = 'px-3 py-1.5 rounded-md bg-cyan-500/10 dark:bg-cyan-400/10 t
  * A question the agent needs the user to decide, answered with a tap. Each
  * option is a whole row so its consequence reads in full on a phone. One
  * single-choice question sends on tap; several questions, or a multi-choice
- * one, are chosen first and sent together.
+ * one, are chosen first and sent together. A question with no options is
+ * open-ended: its answer box shows at once.
  */
 export function DecisionCard({ questions, answered, closed, onAnswer, canChange, onDismiss, held, body, blocked }: DecisionCardProps): React.JSX.Element {
   const [reopened, setReopened] = useState(false);
@@ -131,8 +132,9 @@ export function DecisionCard({ questions, answered, closed, onAnswer, canChange,
     }
   };
 
+  const isWriting = (i: number): boolean => Boolean(writing[i]) || questions[i].options.length === 0;
   const answerFor = (i: number): string | undefined => {
-    if (writing[i]) return words[i]?.trim() || undefined;
+    if (isWriting(i)) return words[i]?.trim() || undefined;
     const picks = chosen[i];
     return picks && picks.length > 0 ? picks.join(', ') : undefined;
   };
@@ -156,7 +158,8 @@ export function DecisionCard({ questions, answered, closed, onAnswer, canChange,
     });
   };
 
-  const needsSend = !oneTap || writing[0];
+  const openEnded = questions[0]?.options.length === 0;
+  const needsSend = !oneTap || isWriting(0);
 
   return (
     <div data-testid="decision-card" className={`w-full max-w-[68ch] rounded-lg border ${tk.card.border} ${tk.card.bg} px-3.5 pt-3 pb-2`}>
@@ -171,7 +174,7 @@ export function DecisionCard({ questions, answered, closed, onAnswer, canChange,
             )}
           </div>
           {i === 0 && body ? <div className="mt-2">{body}</div> : q.detail && <QuestionDetail text={q.detail} />}
-          <div className="mt-2.5 flex flex-col gap-1.5">
+          {q.options.length > 0 && <div className="mt-2.5 flex flex-col gap-1.5">
             {q.options.map((option) => {
               const selected = !writing[i] && (chosen[i] ?? []).includes(option.label);
               const blockedWhy = blocked?.[option.label];
@@ -204,13 +207,13 @@ export function DecisionCard({ questions, answered, closed, onAnswer, canChange,
                 </button>
               );
             })}
-          </div>
-          {writing[i] ? (
+          </div>}
+          {isWriting(i) ? (
             <textarea
               value={words[i] ?? ''}
               onChange={(e) => setWords((w) => ({ ...w, [i]: e.target.value }))}
               rows={3}
-              autoFocus
+              autoFocus={q.options.length > 0}
               disabled={sending}
               aria-label="Your answer"
               placeholder="Your answer"
@@ -235,14 +238,14 @@ export function DecisionCard({ questions, answered, closed, onAnswer, canChange,
 
       {(needsSend || reopened) && (
         <div className="mt-2 flex items-center justify-end gap-1">
-          {(reopened || (oneTap && writing[0])) && (
+          {(reopened || (oneTap && writing[0] && !openEnded)) && (
             <button
               type="button"
-              onClick={() => { if (oneTap && writing[0]) setWriting({}); else setReopened(false); }}
+              onClick={() => { if (oneTap && writing[0] && !openEnded) setWriting({}); else setReopened(false); }}
               disabled={sending}
               className={QUIET_BTN}
             >
-              {oneTap && writing[0] ? 'Cancel' : 'Keep my answer'}
+              {oneTap && writing[0] && !openEnded ? 'Cancel' : 'Keep my answer'}
             </button>
           )}
           {needsSend && (

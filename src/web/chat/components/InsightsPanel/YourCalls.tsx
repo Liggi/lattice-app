@@ -22,6 +22,7 @@ import React, { type JSX, useEffect, useRef, useState } from 'react';
 import { Archive, BookOpen, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clock3, Pencil, Undo2, X } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { mathRehypePlugins, remarkMathSafe } from '../../utils/markdown-math';
 import { remarkSlackBullets } from '../../utils/slack-bullets';
 import { markdownComponents } from '../MessageList/MessageItem';
 import { SessionStateIcon } from '@/web/chat/components/shared/session-state-icon/SessionStateIcon';
@@ -390,7 +391,9 @@ function OpenCall({ call, actions, onPark, onDismiss }: {
   onDismiss: () => void;
 }) {
   const [pressed, setPressed] = useState<string | null>(null);
-  const [writing, setWriting] = useState(!call.decision);
+  // A card with no options (`--kind info` or `access`) is answered in words from the start.
+  const openEnded = !call.decision || call.decision.options.length === 0;
+  const [writing, setWriting] = useState(openEnded);
   const [words, setWords] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [briefOpen, setBriefOpen] = useState(false);
@@ -410,11 +413,11 @@ function OpenCall({ call, actions, onPark, onDismiss }: {
     <div className="pb-2 pl-[46px] pr-2 pt-1.5">
       {call.askText && (
         <div data-testid="call-ask" className="prose prose-sm mb-3 max-w-none text-[13.5px] leading-[1.55] text-fg dark:prose-invert break-words">
-          <ReactMarkdown remarkPlugins={[remarkGfm, remarkSlackBullets]} components={markdownComponents}>{call.askText}</ReactMarkdown>
+          <ReactMarkdown remarkPlugins={[remarkGfm, remarkMathSafe, remarkSlackBullets]} rehypePlugins={mathRehypePlugins} components={markdownComponents}>{call.askText}</ReactMarkdown>
         </div>
       )}
       {briefOpen && call.brief && <Brief brief={call.brief} />}
-      {call.decision && (
+      {call.decision && call.decision.options.length > 0 && (
         <div className="flex flex-col gap-1.5">
           {call.decision.options.map((option) => {
             const chosen = pressed === option.label;
@@ -440,7 +443,7 @@ function OpenCall({ call, actions, onPark, onDismiss }: {
       )}
       {writing ? (
         <form
-          className={`flex flex-col gap-1.5 ${call.decision ? 'mt-2' : ''}`}
+          className={`flex flex-col gap-1.5 ${call.decision && !openEnded ? 'mt-2' : ''}`}
           onSubmit={(event) => { event.preventDefault(); if (words.trim()) void answer(words.trim(), '__words'); }}
         >
           <textarea
@@ -448,14 +451,14 @@ function OpenCall({ call, actions, onPark, onDismiss }: {
             onChange={(event) => setWords(event.target.value)}
             onKeyDown={(event) => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) event.currentTarget.form?.requestSubmit(); }}
             rows={2}
-            autoFocus={Boolean(call.decision)}
+            autoFocus={!openEnded}
             disabled={pressed !== null}
             aria-label="Your answer"
             placeholder="Your answer"
             className="w-full resize-y rounded-md border border-white/[0.08] bg-bg/70 px-3 py-2 text-[13.5px] leading-[1.5] text-fg placeholder:text-fg-3 focus:border-cyan-400/50 focus:outline-none"
           />
           <span className="flex items-center justify-end gap-1">
-            {call.decision && (
+            {!openEnded && (
               <button type="button" onClick={() => setWriting(false)} disabled={pressed !== null} className="rounded-md px-2.5 py-1.5 text-[13px] text-fg-3 hover:text-fg-2">Cancel</button>
             )}
             <button type="submit" disabled={pressed !== null || !words.trim()} className="rounded-md bg-cyan-400/10 px-3 py-1.5 text-[13px] font-medium text-cyan-400 hover:bg-cyan-400/20 disabled:opacity-50">

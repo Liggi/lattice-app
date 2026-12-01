@@ -13,6 +13,7 @@ import {
   Inbox,
   Moon,
   Search,
+  Settings,
   XCircle,
 } from 'lucide-react';
 import { useCommandPalette } from '../CommandPalette/CommandPalette';
@@ -29,6 +30,7 @@ import { LatticeLogo } from '../shared/LatticeLogo';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/tooltip';
 import { ArchivedSessionList } from './ArchivedSessionList';
 import { UpdateNotice } from '../Update/UpdateNotice';
+import { useOpenSettings } from '../Settings/settings-route';
 import { useConversations } from '../../contexts/ConversationsContext';
 import { archivedSidebarQueryKey, useArchivedSidebarSessions } from '../../hooks/useArchivedSidebarSessions';
 import { useTeamStatus, type TeamRuntimeStatus } from '../../hooks/useTeamStatus';
@@ -67,6 +69,10 @@ type SessionNameAction = 'rename';
 // COLLAPSIBLE GROUP
 // ============================================================================
 
+// Section labels line up with the icons inside the rows' 28px icon column
+// (px-2 + ~7px optical inset), not the outer edge of the row hover box.
+const SECTION_HEADER_PAD = 'pl-[15px] pr-2';
+
 // A group is a label row and its items. The label is text, not a bar: 12px
 // medium in the tertiary grey, with the count beside it and a chevron that only
 // shows on hover. Group colour does not encode state; the rows do.
@@ -81,7 +87,7 @@ function CollapsibleGroup({
       <button
         onClick={onToggle}
         aria-expanded={!isCollapsed}
-        className={`group/sec w-full flex items-center gap-1.5 px-2 py-1 mb-0.5 rounded-sm text-xs font-medium cursor-pointer transition-colors ${
+        className={`group/sec w-full flex items-center gap-1.5 ${SECTION_HEADER_PAD} py-1 mb-0.5 rounded-sm text-xs font-medium cursor-pointer transition-colors ${
           isCollapsed ? 'text-fg-3 hover:text-fg-2' : 'text-fg-2 hover:text-fg'
         }`}
       >
@@ -161,6 +167,8 @@ function CrossSessionSidebarContent({
     || location.pathname === '/feedback'
     || pluginSections.inbox.some((link) => location.pathname === pluginPagePath(link.pluginId, link.path));
   const onRunningPage = location.pathname === '/running' || location.pathname === '/lab/running';
+  const onSettingsPage = location.pathname.startsWith('/settings');
+  const openSettings = useOpenSettings();
   const { data: inboxFeed } = useInboxFeed();
   const { data: jobsFeed } = useJobsFeed({ active: false });
   const runningActive = jobsFeed?.activeCount ?? 0;
@@ -410,7 +418,7 @@ function CrossSessionSidebarContent({
         </div>
 
         <div data-testid="projects-section">
-          <div className="flex items-center justify-between px-2 pb-1.5 text-xs font-medium text-fg-3">
+          <div className={`flex items-center justify-between ${SECTION_HEADER_PAD} pb-1.5 text-xs font-medium text-fg-3`}>
             <span>Projects</span>
             <Tooltip>
               <TooltipTrigger asChild>
@@ -429,7 +437,7 @@ function CrossSessionSidebarContent({
             </Tooltip>
           </div>
           {!loading && projects.length === 0 && sleepingProjects.length === 0 && (
-            <div className="px-2 py-1.5 text-xs text-fg-3">No projects yet</div>
+            <div className={`${SECTION_HEADER_PAD} py-1.5 text-xs text-fg-3`}>No projects yet</div>
           )}
           {(projects.length > 0 || sleepingProjects.length > 0) && (
             <div className="flex flex-col gap-px">
@@ -447,7 +455,7 @@ function CrossSessionSidebarContent({
         </div>
 
         <div>
-          <div className="flex items-center justify-between px-2 pb-1.5 text-xs font-medium text-fg-3">
+          <div className={`flex items-center justify-between ${SECTION_HEADER_PAD} pb-1.5 text-xs font-medium text-fg-3`}>
             <span>Sessions</span>
             <Tooltip>
               <TooltipTrigger asChild>
@@ -563,7 +571,25 @@ function CrossSessionSidebarContent({
         )}
       </div>
 
-      <UpdateNotice />
+      {/* Pinned footer: the update notice when there is one, then Settings, on the rows' icon column. */}
+      <div className="shrink-0 flex flex-col gap-px border-t border-line/70 px-3 pt-2" style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 0.5rem)' }}>
+        <UpdateNotice />
+        <button
+          type="button"
+          onClick={() => {
+            if (!onSettingsPage) openSettings();
+            if (window.innerWidth < 768) onClose();
+          }}
+          data-testid="sidebar-settings"
+          aria-current={onSettingsPage ? 'page' : undefined}
+          className={`flex items-center gap-2.5 px-2 py-1.5 rounded-sm text-sm transition-colors cursor-pointer ${
+            onSettingsPage ? 'bg-surface-2 text-fg' : 'text-fg-2 hover:text-fg hover:bg-surface'
+          }`}
+        >
+          <span className="flex w-7 shrink-0 justify-center"><Settings size={16} className={onSettingsPage ? 'text-fg-2' : 'text-fg-3'} /></span>
+          <span className="flex-1 text-left">Settings</span>
+        </button>
+      </div>
     </aside>
 
     </TooltipProvider>

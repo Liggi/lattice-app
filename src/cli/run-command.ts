@@ -22,13 +22,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { WHY_FLAGS, whyFromFlags } from './job-command.js';
 import { serverAuthHeaders } from './server-auth.js';
 import { readServerAddress } from './session-commands.js';
 import { parseJson } from '../utils/json.js';
 
 export const RUN_USAGE = `  lattice run --session <conv-id> "<label>" [--total <n> | --total-lines <file>]
               [--from-lines <file> [--match <regex>] | --from-files '<glob>']
-              [--unit <word>] [--each <time>] -- <command ...>
+              [--unit <word>] [--each <time>] [--why "<reason>"] -- <command ...>
       Run a long command so Lattice tracks its live progress, exact exit code,
       and last 40 lines of output in Running now and the project panel.
       Pass --total only when something advances the count: --from-lines /
@@ -40,6 +41,9 @@ export const RUN_USAGE = `  lattice run --session <conv-id> "<label>" [--total <
       It then shows as running while the command prints output, and as stuck
       only after 20 minutes with no output.
       When one counted item takes over 20 minutes, pass --each (e.g. --each 30m).
+      --why (or --context) says in one plain line why the job is running,
+      shown under its title in Jobs; without it, Jobs shows the task the
+      session was dispatched on.
       Clean exit 0 always finishes as completed even when skipped items leave
       done < total.
 `;
@@ -179,7 +183,7 @@ export async function runManagedJobCommand(args: string[]): Promise<void> {
     return;
   }
 
-  const withValue = new Set(['--session', '--total', '--total-lines', '--from-lines', '--match', '--from-files', '--unit', '--each']);
+  const withValue = new Set(['--session', '--total', '--total-lines', '--from-lines', '--match', '--from-files', '--unit', '--each', ...WHY_FLAGS]);
   const flags: Record<string, string> = {};
   const words: string[] = [];
   for (let i = 0; i < flagArgs.length; i++) {
@@ -200,6 +204,8 @@ export async function runManagedJobCommand(args: string[]): Promise<void> {
   if (!label) fail(`give the job a plain-English label in quotes.\n\nUsage:\n${RUN_USAGE}`);
   if (cmdArgs.length === 0) fail(`missing command after --.\n\nUsage:\n${RUN_USAGE}`);
 
+  const whyFlag = whyFromFlags(flags);
+  if (whyFlag.error) fail(whyFlag.error);
   const note = unwiredTotalNote(flags);
   if (note) process.stderr.write(note);
 
@@ -254,6 +260,7 @@ export async function runManagedJobCommand(args: string[]): Promise<void> {
     ...(flags['--total'] !== undefined ? { total: whole('--total', flags['--total']) } : {}),
     ...(flags['--total-lines'] !== undefined ? { totalLines: abs(flags['--total-lines']) } : {}),
     ...(flags['--unit'] !== undefined ? { unit: flags['--unit'] } : {}),
+    ...(whyFlag.why ? { why: whyFlag.why } : {}),
     ...(flags['--each'] !== undefined ? { each: duration('--each', flags['--each']) } : {}),
   };
 

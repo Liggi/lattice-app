@@ -8,6 +8,10 @@ import { parseJson } from './json.js';
  *                   "notes": [ { "text": "…", "box": [x, y, width, height] }, { "text": "about the whole page" } ] } ] }
  *
  * A box is in the pixels of `size` when it is given, otherwise of the image file itself.
+ *
+ * `"mode": "stepper"` shows the images as steps of one figure in a single frame
+ * (figkit's pixel-locked views). A top-level `size` is used by every image that
+ * gives none, and an image's `label` names its step.
  */
 
 /** One agent note: its text, and the box it is about in `basis` pixels, or none for the whole image. */
@@ -19,14 +23,30 @@ export interface AgentImageNote {
 export interface GalleryImage {
   path: string;
   caption: string;
+  /** The step's short name in a stepper, when the agent gave one. */
+  label?: string;
   /** The pixel size the agent measured boxes in, when it said. */
   size?: { w: number; h: number };
   notes: AgentImageNote[];
 }
 
-export type ParsedGallery = { ok: true; images: GalleryImage[] } | { ok: false; error: string };
+export type GalleryMode = 'gallery' | 'stepper';
+
+/**
+ * `mode` is what will be shown: a stepper asked for with fewer than two images,
+ * or with images of different stated sizes, is shown as a gallery.
+ */
+export type ParsedGallery = { ok: true; mode: GalleryMode; images: GalleryImage[] } | { ok: false; error: string };
 
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+function readSize(raw: unknown, where: string): GalleryImage['size'] {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length !== 2 || !raw.every(isNum) || raw[0] <= 0 || raw[1] <= 0) {
+    throw new Error(`${where}: "size" must be [width, height] in pixels`);
+  }
+  return { w: raw[0], h: raw[1] };
+}
 
 function readBox(raw: unknown, where: string): AgentImageNote['box'] {
   if (raw === undefined || raw === null) return undefined;
@@ -45,21 +65,19 @@ export function parseGalleryBlock(source: string): ParsedGallery {
   } catch (error) {
     return { ok: false, error: `not valid JSON (${error instanceof Error ? error.message : String(error)})` };
   }
-  const list = Array.isArray(data) ? data : (data as { images?: unknown })?.images;
+  const block = (Array.isArray(data) ? {} : data ?? {}) as Record<string, unknown>;
+  const list = Array.isArray(data) ? data : block.images;
   if (!Array.isArray(list) || list.length === 0) return { ok: false, error: 'expected { "images": [ … ] } with at least one image' };
+  if (block.mode !== undefined && block.mode !== 'gallery' && block.mode !== 'stepper') {
+    return { ok: false, error: '"mode" must be "gallery" or "stepper"' };
+  }
   try {
+    const shared = readSize(block.size, 'the block');
     const images = list.map((raw, i): GalleryImage => {
       const where = `image ${i + 1}`;
       const img = raw as Record<string, unknown>;
       if (!img || typeof img.path !== 'string' || !img.path) throw new Error(`${where}: "path" is missing`);
-      let size: GalleryImage['size'];
-      if (img.size !== undefined) {
-        const s = img.size;
-        if (!Array.isArray(s) || s.length !== 2 || !s.every(isNum) || s[0] <= 0 || s[1] <= 0) {
-          throw new Error(`${where}: "size" must be [width, height] in pixels`);
-        }
-        size = { w: s[0], h: s[1] };
-      }
+      const size = readSize(img.size, where) ?? shared;
       const notes = (Array.isArray(img.notes) ? img.notes : []).map((n, j): AgentImageNote => {
         const note = n as Record<string, unknown>;
         const text = typeof n === 'string' ? n : note?.text;
@@ -67,12 +85,20 @@ export function parseGalleryBlock(source: string): ParsedGallery {
         const box = typeof n === 'string' ? undefined : readBox(note.box, `${where}, note ${j + 1}`);
         return box ? { text, box } : { text };
       });
-      return { path: img.path, caption: typeof img.caption === 'string' ? img.caption : '', ...(size ? { size } : {}), notes };
+      const label = typeof img.label === 'string' && img.label.trim() ? img.label.trim() : undefined;
+      return { path: img.path, caption: typeof img.caption === 'string' ? img.caption : '', ...(label ? { label } : {}), ...(size ? { size } : {}), notes };
     });
-    return { ok: true, images };
+    return { ok: true, mode: block.mode === 'stepper' && canStep(images) ? 'stepper' : 'gallery', images };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
+}
+
+/** Steps share one frame, so there must be at least two and every stated size must agree. */
+function canStep(images: GalleryImage[]): boolean {
+  if (images.length < 2) return false;
+  const sizes = images.flatMap((image) => (image.size ? [`${image.size.w}x${image.size.h}`] : []));
+  return new Set(sizes).size <= 1;
 }
 
 /**

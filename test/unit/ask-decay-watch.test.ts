@@ -90,6 +90,6 @@ describe('ask decay', () => {
     const thread = foldProjectState([usersCall('place names')]).open[0];
     const line = decayedLine(thread, 7.4 * 3_600_000);
     expect(line).toBe(`You left thread [${thread.seq}] "place names?" unanswered for 7 hours, so it has moved to the project's backlog.`
-      + ' You can restore it from there. Ask again with a new --ask only if the work is truly blocked on you; otherwise leave it parked.');
+      + ` You can restore it from there. Only if the work is truly blocked on you, unpark it (\`--unpark ${thread.seq}\`) and post a new \`lattice ask --thread ${thread.seq}\` card; otherwise leave it parked.`);
   });
 });

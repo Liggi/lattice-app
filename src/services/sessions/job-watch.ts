@@ -35,6 +35,8 @@ export interface JobStartRequest {
   total?: number;
   totalLines?: string;
   unit?: string;
+  /** Why the job is running, in one plain line. */
+  why?: string;
   pid?: number;
   pgid?: number;
   managed?: boolean;
@@ -114,6 +116,7 @@ export class JobWatch {
       source,
       total,
       ...(request.unit ? { unit: request.unit } : {}),
+      ...(request.why ? { why: request.why } : {}),
       ...(totalFrom ? { totalFrom } : {}),
       ...(request.pid !== undefined ? { pid: request.pid } : {}),
       ...(request.pgid !== undefined ? { pgid: request.pgid } : {}),

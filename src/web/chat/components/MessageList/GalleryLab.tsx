@@ -40,6 +40,35 @@ const MESSAGE: ChatMessage = {
   timestamp: new Date().toISOString(),
 };
 
+// Pixel-locked views of one flow (`?steps=` overrides the folder).
+const STEPS_DIR = new URLSearchParams(typeof location !== 'undefined' ? location.search : '').get('steps') ?? '/tmp/gallery-scope/steps';
+
+const STEPPER = JSON.stringify({
+  mode: 'stepper',
+  size: [2400, 1400],
+  images: [
+    { path: `${STEPS_DIR}/step-1.png`, label: 'Today', caption: 'Today an order passes through validation, stock check, and payment' },
+    {
+      path: `${STEPS_DIR}/step-2.png`,
+      label: 'Build order',
+      caption: 'The queue split lands first so retries can run without holding the checkout worker',
+      notes: [
+        { text: 'Landed first: splits the webhook queue from synchronous checkout', box: [420, 480, 360, 260] },
+        { text: 'Reads the new retry ledger table before scheduling replay', box: [1280, 820, 360, 260] },
+      ],
+    },
+    { path: `${STEPS_DIR}/step-3.png`, label: 'Test lane', caption: 'Only canary orders route to the replay worker' },
+  ],
+}, null, 2);
+
+const STEPPER_MESSAGE: ChatMessage = {
+  id: 'gallery-lab-stepper',
+  messageId: 'gallery-lab-stepper',
+  type: 'assistant',
+  content: `The checkout path as it is today, in build order, and with the canary lane.\n\n\`\`\`lattice-gallery\n${STEPPER}\n\`\`\`\n\nThe build order is the one to check: the queue split has to land before replay can be tested.`,
+  timestamp: new Date().toISOString(),
+};
+
 const SEEDED: PendingAnnotation[] = [{
   id: 'lab-you-1',
   messageId: 'gallery-lab',
@@ -73,6 +102,10 @@ export function GalleryLab(): JSX.Element {
             <MessageItem message={MESSAGE} />
           </div>
         </ImageNotesContext.Provider>
+        <h2 className="mt-6 text-[11px] uppercase tracking-wider text-fg-2">Stepper: one frame with tabs</h2>
+        <div data-message-id={STEPPER_MESSAGE.messageId}>
+          <MessageItem message={STEPPER_MESSAGE} />
+        </div>
       </div>
     </div>
   );

@@ -363,6 +363,8 @@ export class ConfigService {
       'coordinator',
       'backgroundInference',
       'typesafe',
+      'openai',
+      'antigravity',
     ]);
     const passthroughUpdates = Object.fromEntries(
       Object.entries(updates as Record<string, unknown>).filter(([key]) => !knownTopLevelKeys.has(key))
@@ -382,6 +384,9 @@ export class ConfigService {
       gemini: mergedGemini,
       anthropic: mergedAnthropic,
       typesafe: mergedTypeSafe,
+      // Merged so saving one field from Settings keeps the others set by hand.
+      ...(updates.openai || current.openai ? { openai: { ...current.openai, ...updates.openai } } : {}),
+      ...(updates.antigravity || current.antigravity ? { antigravity: { ...current.antigravity, ...updates.antigravity } } : {}),
       messageLifecycle: mergedMessageLifecycle,
     };
 
@@ -516,6 +521,14 @@ export class ConfigService {
     }
     if (server.defaultModel !== undefined && typeof server.defaultModel !== 'string') {
       throw new Error('Invalid config: server.defaultModel must be a string');
+    }
+    if (server.defaultProvider !== undefined && !['claude', 'codex', 'antigravity', 'inkling', 'endpoint'].includes(server.defaultProvider)) {
+      throw new Error('Invalid config: server.defaultProvider must be claude, codex, antigravity, inkling or endpoint');
+    }
+    for (const field of ['defaultCodexModel', 'defaultAntigravityModel', 'defaultEndpointModel'] as const) {
+      if (server[field] !== undefined && typeof server[field] !== 'string') {
+        throw new Error(`Invalid config: server.${field} must be a string`);
+      }
     }
   }
 

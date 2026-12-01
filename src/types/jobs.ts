@@ -63,12 +63,19 @@ export interface JobRecord {
   skipped?: number;
   /** Per-item errors encountered while running. */
   failedCount?: number;
+  /** A failed job the reader dismissed on Jobs: off Needs attention and the sidebar count. */
+  dismissed?: boolean;
   /** Current stage subtitle when multi-stage (e.g. `2 of 3 — Writing vectors`). */
   stage?: string | null;
   /** Optional ordered list of stages so the detail pane shows where you are and what comes next. */
   stages?: JobStageStep[];
-  /** Latest status note from the job or provider. */
+  /** Latest status note from the job or provider: what it is doing now. */
   message?: string | null;
+  /**
+   * Why the job is running, in one plain line: as given with `--why`, else the
+   * task its worker was dispatched on, else its session's purpose.
+   */
+  why?: string | null;
   /** Unix ms when the job started. */
   startedAt: number;
   /** Unix ms when progress last moved. */

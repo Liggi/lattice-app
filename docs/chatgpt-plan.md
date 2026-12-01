@@ -6,7 +6,7 @@ change how agent sessions authenticate, or enable dormant generation features.
 
 ## Local browser and server
 
-1. Open **Settings → Providers → Use your ChatGPT plan**. Choose **Continue with
+1. Open **Settings → Background** and the **ChatGPT plan** card. Choose **Continue with
    ChatGPT**. From another device, finish with paste-back (below).
 2. Complete OpenAI's sign-in and permission screen. Lattice uses an ephemeral
    `http://127.0.0.1:<port>/auth/callback` listener. No public redirect is used.

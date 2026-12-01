@@ -5,7 +5,6 @@
  */
 
 import type { InboxGlyphKind, InboxItem, InboxRequestKind } from '@/types/inbox-feed';
-import { parseAsk } from '@/types/ask-text';
 import type { StateGlyphKind } from '../shared/StateGlyph';
 
 export type InboxTab = 'priority' | 'all';
@@ -48,12 +47,10 @@ export function prRef(item: InboxItem): { repo: string; number: number; failedCh
   return match ? { repo: match[1], number: Number(match[2]), failedChecks: [] } : null;
 }
 
-/** The request kind for an ask item (`decision` or `call`), defaulting cleanly for older payloads. */
+/** The request kind of a card, defaulting cleanly for older payloads. */
 export function requestKindOf(item: InboxItem): InboxRequestKind | null {
   if (item.requestKind) return item.requestKind;
-  if (item.kind === 'decision') return 'decision';
-  if (item.kind === 'call') return 'info';
-  return null;
+  return item.kind === 'decision' ? 'decision' : null;
 }
 
 /** Human-readable label for a request kind. */
@@ -75,32 +72,19 @@ export function kindLabel(item: InboxItem): string {
       return ref ? `${ref.repo} #${ref.number}` : 'Pull request';
     }
     case 'decision': return requestKindLabel(item.requestKind ?? 'decision');
-    case 'call': return item.requestKind ? requestKindLabel(item.requestKind) : 'Question';
     case 'failed-run': return 'Failed run';
     case 'stalled-job': return 'Stalled job';
   }
 }
 
-/** The single parsed recommendation on a one-question thread ask, when present. */
-export function singleAskRecommendation(item: InboxItem): { question: string; recommendation: string; context: string } | null {
-  if (item.action?.kind !== 'thread' || !item.action.askText) return null;
-  const parsed = parseAsk(item.action.askText);
-  if (!parsed || parsed.questions.length !== 1) return null;
-  const only = parsed.questions[0];
-  if (!only.recommendation) return null;
-  return { question: only.text, recommendation: only.recommendation, context: parsed.context };
-}
-
 /** The ask an item puts to the user, when it has one. */
 export function itemQuestion(item: InboxItem): string | null {
-  return item.action?.kind === 'decision' || item.action?.kind === 'thread' ? item.action.question : null;
+  return item.action?.kind === 'decision' ? item.action.question : null;
 }
 
-/** The item's real subject: the decision's question, else the PR, thread, session or job it is about. */
+/** The item's real subject: the card's question, else the PR, session or job it is about. */
 export function itemSubject(item: InboxItem): string {
-  if (item.action?.kind === 'decision') return item.action.question;
-  if (item.action?.kind === 'thread' && item.action.question) return item.action.question;
-  return item.title;
+  return item.action?.kind === 'decision' ? item.action.question : item.title;
 }
 
 /** The line under a row's subject: the recommendation, failing checks, or fallback consequence. */
@@ -115,15 +99,9 @@ export function rowWhy(item: InboxItem): string {
       const recommended = options.find((option) => option.recommended);
       if (recommended) return `Recommended: ${recommended.label}`;
       if (item.ifUnanswered) return `If unanswered: ${item.ifUnanswered}`;
-      return options.length ? `${options.length} options` : item.reason;
-    }
-    case 'call': {
-      const single = singleAskRecommendation(item);
-      if (single) return `Recommended: ${single.recommendation}`;
-      if (item.ifUnanswered) return `If unanswered: ${item.ifUnanswered}`;
-      if (item.context?.[0]) return item.context[0];
-      const question = itemQuestion(item);
-      return question && question !== item.title ? question : item.reason;
+      if (options.length) return `${options.length} options`;
+      // An open-ended card (`info`, `access`) is answered in the user's own words.
+      return item.context?.[0] ?? item.reason;
     }
     case 'stalled-job': {
       const count = jobCount(item);

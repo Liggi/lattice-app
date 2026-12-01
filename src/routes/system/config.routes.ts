@@ -12,33 +12,47 @@ import { typeSafeKeySource } from '../../services/infrastructure/typesafe-client
 const SECRET_FIELDS = [
   ['anthropic', 'apiKey'],
   ['gemini', 'apiKey'],
+  ['openai', 'apiKey'],
   ['typesafe', 'apiKey'],
   ['slack', 'apiKey'],
 ] as const;
 
 /**
+ * Field names that hold a credential anywhere in the config. Matched by name
+ * rather than listed by path, so a secret a later feature adds to config.json
+ * is withheld from the page without anyone remembering to list it here.
+ */
+const SECRET_NAME = /^(key|token|password|secret|.*(api_?key|secret|password|private_?key|bearer_?token|access_?token|refresh_?token|auth_?token|user_?tokens))$/i;
+
+/** Every credential replaced by `<name>Configured`, at any depth, arrays included. */
+function redactSecrets(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redactSecrets);
+  if (!value || typeof value !== 'object') return value;
+  const out: Record<string, unknown> = {};
+  for (const [name, field] of Object.entries(value as Record<string, unknown>)) {
+    if (SECRET_NAME.test(name)) {
+      out[`${name}Configured`] = typeof field === 'string' ? field.trim().length > 0 : field != null;
+    } else {
+      out[name] = redactSecrets(field);
+    }
+  }
+  return out;
+}
+
+/**
  * What the browser gets: the config with every secret replaced by whether it
  * is set. The settings screen shows "Key saved" and offers Replace or Remove;
- * the value itself stays on this machine.
+ * the value itself stays on this machine. The bearer token is dropped outright.
  */
 export function publicConfig(config: LatticeConfig): Record<string, unknown> {
-  const copy: Record<string, unknown> = { ...config };
+  const { authToken: _token, ...server } = (config.server ?? {}) as unknown as Record<string, unknown>;
+  const shown = redactSecrets({ ...config, server }) as Record<string, Record<string, unknown> | undefined>;
+  // A known key section always says whether its key is set, even when it never was.
   for (const [section, field] of SECRET_FIELDS) {
-    const current = copy[section];
-    if (!current || typeof current !== 'object') continue;
-    const { [field]: value, ...rest } = current as Record<string, unknown>;
-    copy[section] = { ...rest, [`${field}Configured`]: typeof value === 'string' && value.trim().length > 0 };
+    const current = shown[section];
+    if (current && typeof current === 'object' && !(`${field}Configured` in current)) current[`${field}Configured`] = false;
   }
-  if (Array.isArray(copy.claudeEndpoints)) {
-    copy.claudeEndpoints = (copy.claudeEndpoints as Array<Record<string, unknown>>).map(({ apiKey, ...rest }) => ({
-      ...rest,
-      apiKeyConfigured: typeof apiKey === 'string' && apiKey.trim().length > 0,
-    }));
-  }
-  const server = { ...(copy.server as Record<string, unknown>) };
-  delete server.authToken;
-  copy.server = server;
-  return copy;
+  return shown as Record<string, unknown>;
 }
 
 /**
@@ -103,7 +117,8 @@ function configResponse(service: ConfigService): Record<string, unknown> {
 export function createConfigRoutes(service: ConfigService): Router {
   const router = Router();
 
-  router.get('/', asyncHandler(async (req, res) => {
+  // Carries the user's paths, endpoints and projects, so only the Lattice page itself may read it.
+  router.get('/', requireTrustedOrigin, asyncHandler(async (req, res) => {
     res.json(configResponse(service));
   }));
 

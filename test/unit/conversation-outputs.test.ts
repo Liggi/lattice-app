@@ -30,6 +30,18 @@ describe('outputsFromEvents', () => {
   });
 });
 
+describe('stepper outputs', () => {
+  it('takes one image from a stepper, since its steps are views of one figure', () => {
+    const steps = JSON.stringify({ mode: 'stepper', size: [10, 10], images: ['a', 'b', 'c', 'd'].map((n) => ({ path: `/tmp/${n}.png`, label: n })) });
+    const gallery = JSON.stringify({ images: [{ path: '/tmp/x.png' }, { path: '/tmp/y.png' }] });
+    const outputs = outputsFromEvents([
+      content(2, 'm2', `\`\`\`lattice-gallery\n${steps}\n\`\`\``),
+      content(1, 'm1', `\`\`\`lattice-gallery\n${gallery}\n\`\`\``),
+    ]);
+    expect(outputs.images.map((image) => image.path)).toEqual(['/tmp/a.png', '/tmp/x.png', '/tmp/y.png']);
+  });
+});
+
 describe('mergeOutputs', () => {
   it('puts what was just streamed first and keeps each list unique and within its limit', () => {
     const image = (path: string) => ({ path, caption: '', messageId: 'm' });

@@ -35,6 +35,13 @@ function linkHref(el: Element): string | null {
   return /^(https?:|mailto:)/i.test(href) ? href : null;
 }
 
+function katexSource(el: Element): string | null {
+  if (!el.classList.contains('katex-display') && !el.classList.contains('katex')) return null;
+  const annotation = el.querySelector('annotation[encoding="application/x-tex"]');
+  const tex = annotation?.textContent?.trim();
+  return tex || null;
+}
+
 class SelectionWriter {
   constructor(private range: Range) {}
 
@@ -76,6 +83,12 @@ class SelectionWriter {
     if (node.nodeType !== Node.ELEMENT_NODE) return '';
     const el = node as Element;
     if (skipped(el)) return '';
+    const tex = katexSource(el);
+    if (tex !== null) {
+      return el.classList.contains('katex-display')
+        ? `<p>$$${escapeHtml(tex)}$$</p>`
+        : `$${escapeHtml(tex)}$`;
+    }
     const tag = el.tagName;
     if (tag === 'PRE') return `<pre><code>${escapeHtml(this.rawText(el).replace(/\n$/, ''))}</code></pre>`;
     const inner = this.kids(el).map((c) => this.html(c, tag)).join('');
@@ -105,6 +118,12 @@ class SelectionWriter {
     if (node.nodeType !== Node.ELEMENT_NODE) return '';
     const el = node as Element;
     if (skipped(el)) return '';
+    const tex = katexSource(el);
+    if (tex !== null) {
+      return el.classList.contains('katex-display')
+        ? `\n\n$$${tex}$$\n\n`
+        : `$${tex}$`;
+    }
     const tag = el.tagName;
     const inner = (): string => this.kids(el).map((c) => this.md(c, tag)).join('');
     const block = (s: string): string => (s.trim() ? `\n\n${s.trim()}\n\n` : '');

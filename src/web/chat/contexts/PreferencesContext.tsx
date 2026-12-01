@@ -10,6 +10,10 @@ interface ServerConfig {
   port?: number;
   defaultPermissionMode?: string;
   defaultModel?: string;
+  defaultProvider?: 'claude' | 'codex' | 'antigravity' | 'inkling' | 'endpoint';
+  defaultCodexModel?: string;
+  defaultAntigravityModel?: string;
+  defaultEndpointModel?: string;
   defaultWorkingDirectory?: string;
   tailscaleIp?: string;
   /** The Tailscale CLI that answered: `tailscale`, or a full path when it is not on PATH. */

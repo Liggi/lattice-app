@@ -27,6 +27,7 @@ import { SessionStateIcon } from '../shared/session-state-icon/SessionStateIcon'
 import { WorkersByIdContext, workerGlyph } from '../shared/session-state-icon/worker-glyph';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { mathRehypePlugins, remarkMathSafe } from '../../utils/markdown-math';
 import { remarkSlackBullets } from '../../utils/slack-bullets';
 import { markdownComponents } from '../MessageList/MessageItem';
 import { AddReactionButton, ReactionChips, firstLine, type ReactionTarget } from '../MessageReactions/MessageReactions';
@@ -197,14 +198,14 @@ function AnsweredLine({ data, time }: { data: WorkerAnsweredData; time: string }
             <div className="flex flex-col gap-0.5">
               <div className="text-[11.5px] font-medium text-fg-3">Worker asked</div>
               <div className={PROSE}>
-                <ReactMarkdown remarkPlugins={[remarkGfm, remarkSlackBullets]} components={markdownComponents}>{stripWorkerQuestionMarker(data.question)}</ReactMarkdown>
+                <ReactMarkdown remarkPlugins={[remarkGfm, remarkMathSafe, remarkSlackBullets]} rehypePlugins={mathRehypePlugins} components={markdownComponents}>{stripWorkerQuestionMarker(data.question)}</ReactMarkdown>
               </div>
             </div>
           )}
           <div className="flex flex-col gap-0.5">
             <div className="text-[11.5px] font-medium text-fg-3">{data.passedOn ? 'Coordinator, passing on your answer' : 'Coordinator'}</div>
             <div className={PROSE}>
-              <ReactMarkdown remarkPlugins={[remarkGfm, remarkSlackBullets]} components={markdownComponents}>{data.text}</ReactMarkdown>
+              <ReactMarkdown remarkPlugins={[remarkGfm, remarkMathSafe, remarkSlackBullets]} rehypePlugins={mathRehypePlugins} components={markdownComponents}>{data.text}</ReactMarkdown>
             </div>
           </div>
         </div>
@@ -301,7 +302,7 @@ function ReportedBlock({
             style={expanded ? undefined : { maxHeight: REPORT_CLIP_PX, overflow: 'hidden' }}
             data-testid="worker-report-body"
           >
-            <ReactMarkdown remarkPlugins={[remarkGfm, remarkSlackBullets]} components={markdownComponents}>{data.text}</ReactMarkdown>
+            <ReactMarkdown remarkPlugins={[remarkGfm, remarkMathSafe, remarkSlackBullets]} rehypePlugins={mathRehypePlugins} components={markdownComponents}>{data.text}</ReactMarkdown>
           </div>
           {!expanded && clipped && (
             <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-bg to-transparent" />

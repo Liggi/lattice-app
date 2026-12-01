@@ -83,6 +83,15 @@ export class GeminiPlanUsageService {
     return this.cached ?? refresh;
   }
 
+  /**
+   * The last reading at once, without waiting on agy: null until the first
+   * read finishes. A missing or stale reading starts a fresh one.
+   */
+  peek(): GeminiPlanUsage | null {
+    if (!this.cached || this.now() - this.cached.checkedAt >= FRESH_MS) void this.refresh();
+    return this.cached;
+  }
+
   private refresh(): Promise<GeminiPlanUsage> {
     this.inflight ??= this.read().then((usage) => {
       this.cached = usage;

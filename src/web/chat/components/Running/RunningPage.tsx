@@ -8,10 +8,10 @@
 import { type JSX, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ChevronDown, ChevronRight, Cloud, PanelLeft, Terminal } from 'lucide-react';
 import { isActiveJobState, type JobRecord, type JobsFeedResponse } from '@/types/jobs';
-import { parseJson } from '../../../../utils/json.js';
 import { useJobsFeed } from '../../hooks/useJobsFeed';
 import { JobProgressBar } from '../shared/JobProgressBar';
 import { LatticeLogo } from '../shared/LatticeLogo';
+import { SessionStateIcon } from '../shared/session-state-icon/SessionStateIcon';
 import { useNow } from '../ConversationView/RunningJobsStrip';
 import {
   formatClock,
@@ -25,28 +25,15 @@ import {
 
 export type JobsTab = 'all' | 'active' | 'finished';
 
-const DISMISSED_FAILURES_KEY = 'lattice-dismissed-job-failures';
+/** The default tab leads on the left, as Inbox's Priority does. */
+const JOB_TABS: ReadonlyArray<{ id: JobsTab; label: string }> = [
+  { id: 'active', label: 'Active' },
+  { id: 'all', label: 'All' },
+  { id: 'finished', label: 'Finished' },
+];
+
 /** Match the server's 24h job retention window so sidebar `⊗` and `Needs attention` stay 1:1. */
 const RECENT_FAILURE_MS = 24 * 60 * 60_000;
-
-function loadDismissedFailures(): Set<string> {
-  try {
-    const raw = localStorage.getItem(DISMISSED_FAILURES_KEY);
-    if (!raw) return new Set();
-    const parsed: unknown = parseJson(raw);
-    return Array.isArray(parsed) ? new Set(parsed.filter((v): v is string => typeof v === 'string')) : new Set();
-  } catch {
-    return new Set();
-  }
-}
-
-function saveDismissedFailures(set: Set<string>): void {
-  try {
-    localStorage.setItem(DISMISSED_FAILURES_KEY, JSON.stringify([...set].slice(-100)));
-  } catch {
-    // Ignore storage failures.
-  }
-}
 
 function isDesktop(): boolean {
   return typeof window !== 'undefined' && window.matchMedia('(min-width: 768px)').matches;
@@ -66,6 +53,56 @@ function formatRowStage(job: JobRecord): string | null {
   if (active) return active.name;
   if (!job.stage) return null;
   return /^\d+\s+of\s+\d+/.test(job.stage) ? `Stage ${job.stage}` : job.stage;
+}
+
+function sameWords(a: string, b: string | null | undefined): boolean {
+  if (!b) return false;
+  const norm = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  return norm(a) === norm(b);
+}
+
+/**
+ * The one quiet line under a row's title saying why the job runs, else what
+ * it is doing now; never a string already on the row (title, project, stage).
+ */
+export function rowContext(job: JobRecord): string | null {
+  const stage = formatRowStage(job);
+  const candidates = [job.why, isActiveJobState(job.state) ? job.message : null];
+  for (const raw of candidates) {
+    const text = raw?.trim();
+    if (!text) continue;
+    if (sameWords(text, job.label) || sameWords(text, job.project?.name) || sameWords(text, stage) || sameWords(text, job.stage)) continue;
+    return text;
+  }
+  return null;
+}
+
+/** Who owns the job: its project or session with the sidebar's icon, else where it came from. */
+function JobOrigin({ job }: { job: JobRecord }): JSX.Element {
+  const isRemote = job.provider !== 'local';
+  return (
+    <>
+      {job.project?.name ? (
+        <span className="inline-flex min-w-0 items-start gap-1.5 text-fg-3">
+          <span className="mt-[1.5px] shrink-0 opacity-80">
+            <SessionStateIcon state={{ kind: 'idle' }} variant={job.project.kind === 'session' ? 'session' : 'project'} size={13} />
+          </span>
+          <span className="min-w-0 break-words">{job.project.name}</span>
+        </span>
+      ) : !isRemote ? (
+        <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-fg-3">
+          <Terminal size={11} strokeWidth={1.9} aria-hidden="true" />
+          <span>{job.providerLabel}</span>
+        </span>
+      ) : null}
+      {isRemote && (
+        <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-fg-3">
+          <Cloud size={11} strokeWidth={1.9} className="text-sky-400/75" aria-hidden="true" />
+          <span>{job.providerLabel}</span>
+        </span>
+      )}
+    </>
+  );
 }
 
 function shortErrorPreview(raw: string): string {
@@ -251,9 +288,9 @@ function JobTableRow({
     ? (job.state === 'failed' ? shortErrorPreview(rawSubReason) : rawSubReason)
     : null;
 
-  const isRemote = job.provider !== 'local';
   const showBar = job.state !== 'completed';
   const phoneStage = formatRowStage(job);
+  const context = subReason ? null : rowContext(job);
 
   return (
     <button
@@ -267,15 +304,9 @@ function JobTableRow({
       }`}
     >
       {/* Phone-only top meta row: origin on left, status + chevron on right so title spans full width */}
-      <span className="flex w-full min-w-0 items-center justify-between gap-2 text-[12px] leading-4 md:hidden">
+      <span className="flex w-full min-w-0 items-start justify-between gap-2 text-[12px] leading-4 md:hidden">
         <span className="flex min-w-0 items-center gap-2.5">
-          {job.project?.name && <span className="min-w-0 truncate text-fg-3">{job.project.name}</span>}
-          {isRemote && (
-            <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-fg-3">
-              <Cloud size={11} strokeWidth={1.9} className="text-sky-400/75" aria-hidden="true" />
-              <span>{job.providerLabel}</span>
-            </span>
-          )}
+          <JobOrigin job={job} />
         </span>
         <span className="ml-auto flex shrink-0 items-center gap-1.5 tabular-nums">
           {timing.showMark && <JobStateMark state={job.state} size={12} />}
@@ -294,16 +325,14 @@ function JobTableRow({
 
         {/* Desktop origin line */}
         <span className="hidden min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-[12px] leading-4 md:flex">
-          {job.project?.name && (
-            <span className="min-w-0 truncate text-fg-3">{job.project.name}</span>
-          )}
-          {isRemote && (
-            <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-fg-3">
-              <Cloud size={11} strokeWidth={1.9} className="text-sky-400/75" aria-hidden="true" />
-              <span>{job.providerLabel}</span>
-            </span>
-          )}
+          <JobOrigin job={job} />
         </span>
+
+        {context && (
+          <span className={`${expanded ? 'hidden md:block' : 'block'} truncate text-[12px] leading-4 text-fg-3`} data-job-context>
+            {context}
+          </span>
+        )}
 
         {/* Phone stage subtitle kept separate from exceptions so `3 failed` never drops the active stage */}
         {!expanded && phoneStage && active && (
@@ -460,15 +489,11 @@ export function RunningHeader({
       {/* Desktop controls share the exact max-w-[960px] left/right edges as the grouped tables */}
       <div className="mx-auto hidden h-full w-full max-w-[960px] items-center justify-between px-4 sm:flex sm:px-8">
         <div className="flex items-center gap-5" role="tablist" aria-label="Job status">
-          <button type="button" role="tab" aria-selected={tab === 'all'} onClick={() => onSelectTab('all')} className={tabClass(tab === 'all')}>
-            All
-          </button>
-          <button type="button" role="tab" aria-selected={tab === 'active'} onClick={() => onSelectTab('active')} className={tabClass(tab === 'active')}>
-            Active
-          </button>
-          <button type="button" role="tab" aria-selected={tab === 'finished'} onClick={() => onSelectTab('finished')} className={tabClass(tab === 'finished')}>
-            Finished
-          </button>
+          {JOB_TABS.map(({ id, label }) => (
+            <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => onSelectTab(id)} className={tabClass(tab === id)}>
+              {label}
+            </button>
+          ))}
         </div>
 
         {providers.length > 1 && (
@@ -482,15 +507,11 @@ export function RunningHeader({
 
       {/* Phone-only right-aligned tabs cleanly separated from the `Jobs` title */}
       <div className="ml-auto flex items-center gap-4 pr-4 sm:hidden" role="tablist" aria-label="Job status">
-        <button type="button" role="tab" aria-selected={tab === 'all'} onClick={() => onSelectTab('all')} className={tabClass(tab === 'all')}>
-          All
-        </button>
-        <button type="button" role="tab" aria-selected={tab === 'active'} onClick={() => onSelectTab('active')} className={tabClass(tab === 'active')}>
-          Active
-        </button>
-        <button type="button" role="tab" aria-selected={tab === 'finished'} onClick={() => onSelectTab('finished')} className={tabClass(tab === 'finished')}>
-          Finished
-        </button>
+        {JOB_TABS.map(({ id, label }) => (
+          <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => onSelectTab(id)} className={tabClass(tab === id)}>
+            {label}
+          </button>
+        ))}
       </div>
     </div>
   );
@@ -511,6 +532,7 @@ export function RunningShell({
   providerFilter,
   onSelectProvider,
   onStop,
+  onDismissFailure,
   testId = 'running-page',
 }: {
   sidebarOpen: boolean;
@@ -522,23 +544,25 @@ export function RunningShell({
   providerFilter: string;
   onSelectProvider: (id: string) => void;
   onStop?: (jobId: string) => Promise<void>;
+  onDismissFailure?: (jobId: string) => void;
   emptyFallback?: string;
   testId?: string;
 }): JSX.Element {
   const now = useNow(30_000);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [dismissedFailures, setDismissedFailures] = useState<Set<string>>(loadDismissedFailures);
+  // Dismissed here at once; the server's copy (job.dismissed) takes over on the next read.
+  const [dismissedFailures, setDismissedFailures] = useState<Set<string>>(() => new Set());
   const listRef = useRef<HTMLDivElement | null>(null);
 
   const handleDismissFailure = useCallback((jobId: string) => {
     setDismissedFailures((prev) => {
       const next = new Set(prev);
       next.add(jobId);
-      saveDismissedFailures(next);
       return next;
     });
-  }, []);
+    onDismissFailure?.(jobId);
+  }, [onDismissFailure]);
 
   const filtered = useMemo(
     () => (feed ? (providerFilter === 'all' ? feed.jobs : feed.jobs.filter((job) => job.provider === providerFilter)) : []),
@@ -547,6 +571,7 @@ export function RunningShell({
 
   const isUnseenRecentFailure = useCallback((job: JobRecord) => (
     job.state === 'failed'
+    && !job.dismissed
     && !dismissedFailures.has(job.id)
     && (job.endedAt == null || now - job.endedAt <= RECENT_FAILURE_MS)
   ), [dismissedFailures, now]);
@@ -573,6 +598,9 @@ export function RunningShell({
       .sort((a, b) => (b.endedAt ?? b.updatedAt) - (a.endedAt ?? a.updatedAt)),
     [filtered, tab, isUnseenRecentFailure],
   );
+
+  // Finished jobs the Active tab leaves out (recent failures already sit in Needs attention).
+  const hiddenFinished = tab === 'active' ? finishedJobs.length : 0;
 
   const finishedByDay = useMemo(() => {
     const todayStr = new Date(now).toDateString();
@@ -716,12 +744,23 @@ export function RunningShell({
             )}
 
             {sections.length === 0 && (
-              <div className="py-6 text-[13.5px] text-fg-3">
-                {tab === 'active'
-                  ? 'Nothing running right now'
-                  : tab === 'finished'
-                    ? 'No finished jobs in the last 24 hours'
-                    : 'No active or recent jobs'}
+              <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 py-6 text-[13.5px] text-fg-3">
+                <span>
+                  {tab === 'active'
+                    ? 'Nothing running right now'
+                    : tab === 'finished'
+                      ? 'No finished jobs in the last 24 hours'
+                      : 'No active or recent jobs'}
+                </span>
+                {tab === 'active' && hiddenFinished > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectTab('finished')}
+                    className="text-fg-2 underline-offset-4 hover:text-fg hover:underline cursor-pointer"
+                  >
+                    Show {hiddenFinished} finished
+                  </button>
+                )}
               </div>
             )}
 
@@ -769,6 +808,16 @@ export function RunningShell({
                 </section>
               );
             })}
+
+            {tab === 'active' && sections.length > 0 && hiddenFinished > 0 && (
+              <button
+                type="button"
+                onClick={() => onSelectTab('finished')}
+                className="-mt-3 self-start px-0.5 text-[12.5px] text-fg-3 underline-offset-4 hover:text-fg-2 hover:underline cursor-pointer"
+              >
+                {hiddenFinished} finished in the last 24h
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -808,7 +857,7 @@ export function RunningPage({
   onToggleSidebar: () => void;
 }): JSX.Element {
   const { data, isLoading, error, refresh } = useJobsFeed({ active: true });
-  const [tab, setTab] = useState<JobsTab>('all');
+  const [tab, setTab] = useState<JobsTab>('active');
   const [providerFilter, setProviderFilter] = useState<string>('all');
 
   const providers = useMemo(() => {
@@ -828,6 +877,10 @@ export function RunningPage({
     const body = (await res.json().catch(() => null)) as { error?: string } | null;
     if (!res.ok) throw new Error(body?.error ?? `HTTP ${res.status}`);
     refresh();
+  }, [refresh]);
+
+  const handleDismissFailure = useCallback((jobId: string) => {
+    void fetch(`/api/jobs/${encodeURIComponent(jobId)}/dismiss`, { method: 'POST' }).then(() => refresh(), () => {});
   }, [refresh]);
 
   if (!data) {
@@ -857,6 +910,7 @@ export function RunningPage({
       sidebarOpen={sidebarOpen}
       onToggleSidebar={onToggleSidebar}
       feed={data}
+      onDismissFailure={handleDismissFailure}
       tab={tab}
       onSelectTab={setTab}
       providers={providers}

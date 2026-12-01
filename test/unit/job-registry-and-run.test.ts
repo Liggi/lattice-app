@@ -168,6 +168,25 @@ describe('unified JobRegistry feed', () => {
     });
   });
 
+  it('leaves a dismissed failure out of the sidebar count but keeps its row', async () => {
+    const store = new JobProgressStore(path.join(tmpDir(), 'jobs.json'));
+    const now = 1_700_000_000_000;
+    for (const label of ['Sweep A', 'Sweep B']) {
+      store.start({ session: 'conv-a', label, source: { kind: 'events' }, total: 10, managed: true, pid: process.pid }, 0, now - 10 * MIN);
+      store.finish('conv-a', label, { exitCode: 1, done: 2 }, now - 5 * MIN);
+    }
+    const feed = await collectJobsFeed({
+      localJobs: store.all(now),
+      providers: [],
+      resolveProject: () => null,
+      dismissedFailures: new Set([encodeLocalJobId('conv-a', 'Sweep A')]),
+      now,
+    });
+    expect(feed.jobs.filter((j) => j.state === 'failed')).toHaveLength(2);
+    expect(feed.failedCount).toBe(1);
+    expect(feed.jobs.find((j) => j.label === 'Sweep A')?.dismissed).toBe(true);
+  });
+
   it('stops a running local job cleanly via JobWatch.stopJob', async () => {
     const store = new JobProgressStore(path.join(tmpDir(), 'jobs.json'));
     const watch = new JobWatch({ store, alive: () => true, liveWatch: false });

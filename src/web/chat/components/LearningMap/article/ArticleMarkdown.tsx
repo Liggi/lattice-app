@@ -26,6 +26,7 @@
 import React, { type JSX } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { mathRehypePlugins, remarkMathSafe } from '../../../utils/markdown-math';
 import { LazyCodeHighlight } from '../../CodeHighlight';
 import {
   ConceptTooltip,
@@ -159,10 +160,14 @@ export function ArticleMarkdown({
     ...components,
     strong({ children }: MarkdownComponentProps) {
       const concept = conceptTextOf(children);
+      const tooltip = normalized[concept.toLowerCase()];
+      if (!tooltip) {
+        return <strong className="font-medium text-fg">{children}</strong>;
+      }
       return (
         <ConceptTooltip
           concept={concept}
-          tooltip={normalized[concept.toLowerCase()]}
+          tooltip={tooltip}
           onLearnMore={onLearnMore}
           isCreatingArticle={isCreatingArticle}
         />
@@ -172,7 +177,7 @@ export function ArticleMarkdown({
 
   return (
     <div ref={hostRef} data-testid="km-article-body" className={MARKDOWN_CONTAINER}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={withTooltips}>
+      <ReactMarkdown remarkPlugins={[remarkGfm, remarkMathSafe]} rehypePlugins={mathRehypePlugins} components={withTooltips}>
         {content}
       </ReactMarkdown>
     </div>
@@ -186,7 +191,7 @@ export function ArticleMarkdown({
 export function NoteMarkdown({ content }: { content: string }): JSX.Element {
   return (
     <div className={MARKDOWN_CONTAINER}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+      <ReactMarkdown remarkPlugins={[remarkGfm, remarkMathSafe]} rehypePlugins={mathRehypePlugins} components={components}>
         {content}
       </ReactMarkdown>
     </div>

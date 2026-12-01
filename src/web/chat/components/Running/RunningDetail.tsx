@@ -221,6 +221,9 @@ export function RunningDetail({
 
   const canOpenConversation = Boolean(job.project && job.project.id.startsWith('conv-'));
   const openConvLabel = job.project?.kind === 'session' ? 'Open session' : 'Open project';
+  // A worker's job belongs to its project; the worker that started it opens too.
+  const workerId = job.session && job.project && job.session !== job.project.id && job.session.startsWith('conv-') ? job.session : null;
+  const why = job.why?.trim() && job.why.trim() !== job.label.trim() ? job.why.trim() : null;
   const isRemote = job.provider !== 'local';
   const showExternalInActionSlot = active && !job.canStop && Boolean(job.externalUrl);
   const showExternalInHeader = Boolean(job.externalUrl) && !showExternalInActionSlot;
@@ -313,14 +316,14 @@ export function RunningDetail({
       data-testid="running-detail"
     >
       {!compact && (
-        <div className="flex h-[38px] min-w-0 items-center justify-between gap-3 border-b border-line/60 pb-3 text-[12.5px]">
-          <div className="flex min-w-0 items-center gap-2.5">
+        <div className="flex min-h-[38px] min-w-0 items-start justify-between gap-3 border-b border-line/60 pb-3 text-[12.5px]">
+          <div className="flex min-w-0 items-start gap-2.5 pt-1">
             {job.project ? (
               <SessionStateIcon state={{ kind: 'idle' }} variant={job.project.kind === 'session' ? 'session' : 'project'} size={14} />
             ) : (
               <Cloud size={13} strokeWidth={1.9} className="shrink-0 text-sky-400/75" aria-hidden="true" />
             )}
-            <span className="min-w-0 truncate text-fg-2">{job.project?.name ?? job.providerLabel}</span>
+            <span className="min-w-0 break-words text-fg-2">{job.project?.name ?? job.providerLabel}</span>
             {isRemote && job.project && (
               <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-fg-3">
                 <Cloud size={11} strokeWidth={1.9} className="text-sky-400/75" aria-hidden="true" />
@@ -336,6 +339,16 @@ export function RunningDetail({
                 className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-fg-3 hover:text-fg cursor-pointer"
               >
                 {openConvLabel}
+                <ArrowUpRight size={13} aria-hidden="true" />
+              </button>
+            )}
+            {workerId && (
+              <button
+                type="button"
+                onClick={() => void navigate(`/c/${workerId}`)}
+                className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-fg-3 hover:text-fg cursor-pointer"
+              >
+                Open worker
                 <ArrowUpRight size={13} aria-hidden="true" />
               </button>
             )}
@@ -377,6 +390,16 @@ export function RunningDetail({
               <ArrowUpRight size={13} aria-hidden="true" />
             </button>
           )}
+          {workerId && (
+            <button
+              type="button"
+              onClick={() => void navigate(`/c/${workerId}`)}
+              className="inline-flex items-center gap-1 text-fg-3 hover:text-fg cursor-pointer"
+            >
+              Open worker
+              <ArrowUpRight size={13} aria-hidden="true" />
+            </button>
+          )}
           {job.externalUrl && (
             <a
               href={job.externalUrl}
@@ -409,7 +432,14 @@ export function RunningDetail({
             )}
           </div>
           <h2 className="text-[18px] font-medium leading-snug text-fg break-words">{job.label}</h2>
+          {why && (
+            <p className="pt-1.5 text-[13px] leading-5 text-fg-2 break-words" data-job-why>{why}</p>
+          )}
         </div>
+      )}
+
+      {compact && why && (
+        <p className="text-[13px] leading-5 text-fg-2 break-words" data-job-why>{why}</p>
       )}
 
       {compact && headerReason && job.state === 'failed' && (

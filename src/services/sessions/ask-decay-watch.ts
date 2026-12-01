@@ -9,8 +9,8 @@
  * so it leaves Your calls and the sidebar's Needs you and sits in the panel's
  * backlog, where the user can restore it. The coordinator gets one line,
  * queued for its next input rather than waking it: a turn spent only on
- * reading that line would cost more than the line is worth. A new `--ask` on
- * the thread brings it back (`foldProjectState`).
+ * reading that line would cost more than the line is worth. The coordinator
+ * brings it back by unparking it and asking again with a `lattice ask` card.
  *
  * Left alone: a thread a live worker is on (a call that holds work up never
  * drops off, as in `types/your-calls.ts`), one other work waits on (`waitedOn`),
@@ -101,7 +101,7 @@ export function decayedLine(thread: ProjectOpenThread, waited: number): string {
   const name = withoutThreadRefs(thread.label ?? thread.name ?? thread.text);
   return `You left thread [${thread.seq}] "${name}" unanswered for ${Math.floor(waited / 3_600_000)} hours,`
     + ' so it has moved to the project\'s backlog. You can restore it from there.'
-    + ' Ask again with a new --ask only if the work is truly blocked on you; otherwise leave it parked.';
+    + ` Only if the work is truly blocked on you, unpark it (\`--unpark ${thread.seq}\`) and post a new \`lattice ask --thread ${thread.seq}\` card; otherwise leave it parked.`;
 }
 
 /** Park each of one coordinator's asks that has decayed and queue its line. Returns the threads parked. Never throws. */

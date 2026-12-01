@@ -10,9 +10,8 @@ import { api } from '../../services/api';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/web/chat/components/ui/tooltip';
 import { Popover, PopoverContent, PopoverTrigger } from '@/web/chat/components/ui/popover';
 import { useConversations } from '../../contexts/ConversationsContext';
-import { SettingsDialog } from '../SettingsDialog/SettingsDialog';
 import { PlanUsageControl, PlanUsageMenuRow, usePlanUsageAlert } from './PlanUsageControl';
-import { planSignInWaiting } from '../SettingsDialog/ChatGPTPlanCard';
+import { useOpenSettings, useResumePlanSignIn } from '../Settings/settings-route';
 import { archivedSidebarQueryKey } from '../../hooks/useArchivedSidebarSessions';
 import { removeConversationFromListCache, type ConversationListCacheData } from '../../utils/conversation-list-cache';
 import { useToast } from '../Toast/Toast';
@@ -65,7 +64,8 @@ export function ConversationHeader({
   const [usageOpen, setUsageOpen] = useState(false);
   const usageAlert = usePlanUsageAlert();
   const runningJobs = useLiveJobs(sessionId);
-  const [settingsOpen, setSettingsOpen] = useState(planSignInWaiting);
+  const openSettings = useOpenSettings();
+  useResumePlanSignIn();
   // An agent's proposals appear as cards in the chat, not here.
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const { showToast } = useToast();
@@ -210,8 +210,8 @@ export function ConversationHeader({
       <div className="border-t border-line my-1" />
       <button
         onClick={() => {
-          setSettingsOpen(true);
           setMenuOpen(false);
+          openSettings();
         }}
         className={menuItem}
       >
@@ -359,8 +359,6 @@ export function ConversationHeader({
         </div>
       </div>
 
-      {/* Settings Dialog */}
-      <SettingsDialog isOpen={settingsOpen} onClose={() => setSettingsOpen(false)} />
       <FeedbackDialog
         isOpen={feedbackOpen}
         onClose={() => setFeedbackOpen(false)}

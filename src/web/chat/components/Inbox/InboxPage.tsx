@@ -87,7 +87,7 @@ function Detail({ item, outcome, run, onUndo, now }: {
   const navigate = useNavigate();
   const target = openTarget(item);
   const heading = itemQuestion(item) ?? itemSubject(item);
-  const topic = (item.kind === 'decision' || item.kind === 'call') && item.title !== heading ? item.title : null;
+  const topic = item.kind === 'decision' && item.title !== heading ? item.title : null;
   const answered = outcome?.state === 'held';
   return (
     <div className="mx-auto flex w-full max-w-[620px] flex-col px-10 pt-5 pb-10" data-testid="inbox-detail">

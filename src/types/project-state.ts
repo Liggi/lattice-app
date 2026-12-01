@@ -162,7 +162,8 @@ export interface ProjectNotedData {
   /**
    * For `open` and `update`: what the user is asked, written for them in
    * full: the context they need and each question. Required when the note
-   * makes the thread the user's and waiting on a decision.
+   * makes the thread the user's and waiting on a decision. Retired: only
+   * notes written before `lattice ask` became the one way to ask carry it.
    */
   ask?: string;
   /** For `rank`: open thread ids in the user's order of priority, most important first. */
@@ -264,7 +265,7 @@ export interface ProjectOpenThread {
    * Set while the thread is parked: kept, not being worked, and out of the
    * user's remaining-work list and the stale list until it is unparked.
    * `decayed` when the server parked it because the user left its ask
-   * unanswered; a new ask brings such a thread back on its own.
+   * unanswered; unparking it brings it back (an old `--ask` note also did).
    */
   parked?: { at: number; reason: string; by: 'coordinator' | 'user'; decayed?: true };
   /** Set on a closed thread. */
@@ -1042,7 +1043,7 @@ export function renderProjectState(state: ProjectState, options: RenderProjectSt
     lines.push('Parked (`--unpark <id>` brings one back):');
     for (const thread of parked) {
       const whose = thread.parked!.by === 'user' ? ` (${user}'s call: do not resurface it)`
-        : thread.parked!.decayed ? ' (a new --ask brings it back, only if the work is blocked on it)' : '';
+        : thread.parked!.decayed ? ' (only if the work is blocked on it: unpark it and post a new `lattice ask` card)' : '';
       lines.push(`- [${thread.seq}] ${thread.text} — ${thread.parked!.reason}${whose}`);
     }
   }

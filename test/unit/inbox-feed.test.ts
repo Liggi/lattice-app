@@ -35,7 +35,6 @@ function sources(overrides: Partial<InboxSources> = {}): InboxSources {
     openDecision: () => null,
     project: (id) => (id === 'conv-p' ? project([]) : null),
     workers: () => [],
-    repliedAt: () => new Map(),
     failure: () => null,
     runningJobs: () => [],
     shipping: () => null,
@@ -44,7 +43,7 @@ function sources(overrides: Partial<InboxSources> = {}): InboxSources {
 }
 
 describe('buildInboxFeed', () => {
-  it('lists an open card with its options, and does not repeat the thread it is about as a call', () => {
+  it('lists an open card with its options, and nothing for the threads handed to the user without one', () => {
     const feed = buildInboxFeed(sources({
       project: () => project([thread(7, 'Webhook retries'), thread(8, 'Refund copy')]),
       openDecision: (id) => (id === 'conv-p' ? {
@@ -56,29 +55,46 @@ describe('buildInboxFeed', () => {
         shownAt: NOW - 5 * 60_000,
       } : null),
     }));
-    expect(feed.items.map((item) => item.id)).toEqual(['decision:conv-p:d1', 'call:conv-p:8']);
+    expect(feed.items.map((item) => item.id)).toEqual(['decision:conv-p:d1']);
     expect(feed.items[0]).toMatchObject({
       kind: 'decision', glyph: 'decision', priority: true, projectTitle: 'Payments', title: 'Webhook retries', href: '/c/conv-p',
       action: { kind: 'decision', decisionId: 'd1', threadSeq: 7, options: [{ label: '3', description: 'Faster failure', recommended: true }, { label: '5' }] },
     });
-    expect(feed.items[1].action).toEqual({ kind: 'thread', threadSeq: 8, question: 'Pick a route for Refund copy', askText: null, canPark: true, canDismiss: true });
   });
 
-  it('keeps an old call under All, keeps one holding up a live worker in Priority, and drops one already replied to', () => {
+  it('lists no plain-text thread ask, however it waits, while cards and alerts stay', () => {
+    // 2026-11-28: a thread handed over with `session note --ask` showed as one button labelled "C", its mockups gone.
     const feed = buildInboxFeed(sources({
-      project: () => project([
-        thread(1, 'Old ask', { waitingSince: NOW - 3 * 24 * HOUR }),
-        thread(2, 'Blocking ask', { waitingSince: NOW - 3 * 24 * HOUR, workers: ['conv-w'] }),
-        thread(3, 'Answered ask'),
-        thread(4, 'Parked ask', { parked: { at: NOW, reason: 'later', by: 'user' } }),
-      ]),
+      project: (id) => (id === 'conv-p' ? project([
+        thread(1, 'Stall layout', { ask: 'Three layouts. 1. Which one? Recommendation: C', waitingOn: { kind: 'decision', text: 'a layout' } }),
+        thread(2, 'Blocking ask', { workers: ['conv-w'], waitingOn: { kind: 'decision', text: 'a call' } }),
+        thread(3, 'Try it on your phone'),
+      ]) : null),
       workers: () => [{ worker: 'conv-w', thread: 2, phase: 'working' } as WorkerState],
-      repliedAt: () => new Map([['t:3', NOW - 10 * 60_000]]),
+      failure: (id) => (id === 'conv-s' ? { message: 'boom', at: NOW - 60_000 } : null),
+      runningJobs: () => [{
+        session: 'conv-w', label: 'Turns checked', done: 4, total: 20, startedAt: NOW - 2 * HOUR, startDone: 0, reportedAt: NOW, movedAt: NOW - HOUR,
+        samples: [{ at: NOW - 80 * 60_000, done: 0 }, { at: NOW - 70 * 60_000, done: 2 }, { at: NOW - HOUR, done: 4 }],
+      } as JobProgress],
+      shipping: (id) => (id === 'conv-p' ? { unread: [], items: [
+        { key: 'o/r#5', title: 'Retry webhooks', stage: 'checks-failing', stageLabel: 'Checks failing', at: NOW - HOUR, href: 'https://github.com/o/r/pull/5' },
+      ] } : null),
+      openDecision: (id) => (id === 'conv-q' ? {
+        asked: { id: 'd2', question: 'Which address should the email come from?', requestKind: 'info', context: ['Signup emails go out next week'], options: [] },
+        seq: 3,
+        shownAt: NOW - 60_000,
+      } : null),
+      conversations: [
+        { conversationId: 'conv-p', title: 'Payments', pickedUpFrom: null, coordinator: true },
+        { conversationId: 'conv-q', title: 'Signup', pickedUpFrom: null, coordinator: true },
+        { conversationId: 'conv-w', title: 'Fix webhook', pickedUpFrom: 'conv-p', coordinator: false },
+        { conversationId: 'conv-s', title: 'Loose session', pickedUpFrom: null, coordinator: false },
+      ],
     }));
-    const calls = Object.fromEntries(feed.items.map((item) => [item.title, item]));
-    expect(Object.keys(calls).sort()).toEqual(['Blocking ask', 'Old ask']);
-    expect(calls['Old ask']).toMatchObject({ priority: false, reason: 'Waiting on you' });
-    expect(calls['Blocking ask']).toMatchObject({ priority: true, reason: 'Holding up a worker' });
+    expect(feed.items.map((item) => item.kind).sort()).toEqual(['decision', 'failed-run', 'failing-pr', 'stalled-job']);
+    expect(feed.items.find((item) => item.kind === 'decision')).toMatchObject({
+      id: 'decision:conv-q:d2', requestKind: 'info', action: { kind: 'decision', decisionId: 'd2', options: [] },
+    });
   });
 
   it('lists failed and circuit-broken runs with a retry action', () => {
@@ -154,15 +170,22 @@ describe('buildInboxFeed', () => {
   });
 
   it('puts priority items first, newest first, then the rest newest first, and counts both', () => {
+    const card = (id: string, ageHours: number) => ({
+      asked: { id, question: `${id}?`, options: [{ label: 'A', consequence: 'a' }, { label: 'B', consequence: 'b' }] },
+      seq: 1,
+      shownAt: NOW - ageHours * HOUR,
+    });
     const feed = buildInboxFeed(sources({
-      project: () => project([
-        thread(1, 'Stale', { waitingSince: NOW - 5 * 24 * HOUR }),
-        thread(2, 'Staler', { waitingSince: NOW - 6 * 24 * HOUR }),
-        thread(3, 'Fresh', { waitingSince: NOW - HOUR }),
-      ]),
+      conversations: [
+        { conversationId: 'conv-a', title: 'Fresh', pickedUpFrom: null, coordinator: false },
+        { conversationId: 'conv-b', title: 'Stale', pickedUpFrom: null, coordinator: false },
+        { conversationId: 'conv-c', title: 'Staler', pickedUpFrom: null, coordinator: false },
+        { conversationId: 'conv-s', title: 'Loose session', pickedUpFrom: null, coordinator: false },
+      ],
+      openDecision: (id) => (id === 'conv-a' ? card('Fresh', 1) : id === 'conv-b' ? card('Stale', 5 * 24) : id === 'conv-c' ? card('Staler', 6 * 24) : null),
       failure: (id) => (id === 'conv-s' ? { message: 'boom', at: NOW - 60_000 } : null),
     }));
-    expect(feed.items.map((item) => item.title)).toEqual(['Loose session', 'Fresh', 'Stale', 'Staler']);
+    expect(feed.items.map((item) => item.title)).toEqual(['Loose session', 'Fresh?', 'Stale?', 'Staler?']);
     expect(feed).toMatchObject({ priorityCount: 2, totalCount: 4, generatedAt: NOW });
   });
 
@@ -218,12 +241,17 @@ describe('buildInboxFeed', () => {
     expect(bare.items[0].detail).toBe('Migrated 3 tables; 1 table needs lock.');
   });
 
-  it('does not treat a reported idle worker as actively holding up an old ask', () => {
+  it('does not treat a reported idle worker as actively holding up an old card', () => {
     const feed = buildInboxFeed(sources({
-      project: () => project([thread(2, 'Old finished ask', { waitingSince: NOW - 3 * 24 * HOUR, workers: ['conv-w'] })]),
+      project: () => project([thread(2, 'Old finished ask', { workers: ['conv-w'] })]),
       workers: () => [{ worker: 'conv-w', thread: 2, phase: 'reported', workedSinceReport: false } as WorkerState],
+      openDecision: (id) => (id === 'conv-p' ? {
+        asked: { id: 'd3', question: 'Ship it?', thread: 2, options: [{ label: 'Ship', consequence: 'Ships' }, { label: 'Hold', consequence: 'Waits' }] },
+        seq: 4,
+        shownAt: NOW - 3 * 24 * HOUR,
+      } : null),
     }));
-    expect(feed.items[0]).toMatchObject({ priority: false, reason: 'Waiting on you' });
+    expect(feed.items[0]).toMatchObject({ priority: false, reason: 'Asks you to decide' });
   });
 
   it('demotes failing pull requests referenced only by parked or closed threads out of Priority', () => {

@@ -15,7 +15,7 @@ import { useArchivedSidebarSessions } from '../../hooks/useArchivedSidebarSessio
 import { usePlugins, pluginPagePath } from '../../plugins/PluginsContext';
 import { resolvePluginSidebarSection } from '../../plugins/plugin-sidebar-placement';
 import { useFeedbackStatus } from '../../hooks/useFeedback';
-import { SettingsDialog } from '../SettingsDialog/SettingsDialog';
+import { useOpenSettings } from '../Settings/settings-route';
 import { SessionStateIcon } from '../shared/session-state-icon/SessionStateIcon';
 import { Kbd } from '../shared/StateGlyph';
 import { conversationItem, searchPalette, type PaletteItem } from './command-palette-search';
@@ -34,7 +34,7 @@ export function useCommandPalette(): CommandPaletteApi {
 
 export function CommandPaletteProvider({ children }: { children: ReactNode }): JSX.Element {
   const [isOpen, setIsOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const openSettings = useOpenSettings();
   const returnFocus = useRef<HTMLElement | null>(null);
 
   const open = useCallback(() => {
@@ -65,8 +65,7 @@ export function CommandPaletteProvider({ children }: { children: ReactNode }): J
   return (
     <CommandPaletteContext.Provider value={api}>
       {children}
-      {isOpen && <CommandPalette onClose={close} onOpenSettings={() => setSettingsOpen(true)} />}
-      <SettingsDialog isOpen={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      {isOpen && <CommandPalette onClose={close} onOpenSettings={() => openSettings()} />}
     </CommandPaletteContext.Provider>
   );
 }

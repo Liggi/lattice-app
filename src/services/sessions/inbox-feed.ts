@@ -2,11 +2,12 @@
  * The cross-project Inbox (`GET /api/inbox`, `types/inbox-feed.ts`): what is
  * waiting on the user, or has gone wrong, across every open session.
  *
- * - an open question card (`lattice ask`), until answered, dismissed or settled;
- * - a project thread that is the user's move ("Waiting on you"), unless a
- *   card already stands for it or the user has replied since it began
- *   waiting. A fresh one (under a day) or one holding up an active worker is
- *   priority; an older one stays in the list rather than vanishing;
+ * - an open question card (`lattice ask`), until answered, dismissed or
+ *   settled. It is the only way an agent's question reaches the Inbox: a
+ *   thread handed to the user without a card is not listed, because only a
+ *   card has passed the cold-read checks (2026-11-28: a plain-text thread ask
+ *   dropped its mockups and showed as one button labelled "C"). A fresh card
+ *   (under a day) or one holding up an active worker is priority;
  * - a session whose last run failed, or whose retry circuit is open
  *   (`retry-circuit-breaker.ts`);
  * - a running job that has stopped moving or whose count cannot be read;
@@ -21,8 +22,8 @@
 
 import type { InboxFeedResponse, InboxItem } from '../../types/inbox-feed.js';
 import type { ProjectOpenThread, ProjectState } from '../../types/project-state.js';
-import { waitWords, withoutThreadRefs } from '../../types/project-state.js';
-import { isNeedsYou, threadOfWorker } from '../../types/state-of-play.js';
+import { withoutThreadRefs } from '../../types/project-state.js';
+import { threadOfWorker } from '../../types/state-of-play.js';
 import type { WorkerState } from '../../types/worker-events.js';
 import type { JobProgress } from './job-progress.js';
 import { cannotRead, isIndeterminateJob, needsLook, quietSince } from '../../types/job-stall.js';
@@ -55,8 +56,6 @@ export interface InboxSources {
   project(conversationId: string): ProjectState | null;
   /** A coordinator's workers. */
   workers(conversationId: string): WorkerState[];
-  /** When the user last replied about each thread (`t:<seq>`) and card (`d:<id>`). */
-  repliedAt(conversationId: string): ReadonlyMap<string, number>;
   failure(conversationId: string): RunFailure | null;
   /** Jobs still running. */
   runningJobs(): JobProgress[];
@@ -114,7 +113,6 @@ export function buildInboxFeed(sources: InboxSources): InboxFeedResponse {
       const hasContext = Boolean(decision.asked.context?.length || decision.asked.detail?.trim());
       const fallbackDetail = !hasContext
         ? (thread?.summary ? withoutThreadRefs(thread.summary) : null)
-          ?? (thread?.ask ? withoutThreadRefs(thread.ask) : null)
           ?? safely(() => sources.decisionContext?.(conversationId, decision.seq) ?? null, null)
         : null;
       items.push({
@@ -150,33 +148,6 @@ export function buildInboxFeed(sources: InboxSources): InboxFeedResponse {
           ...(thread && !thread.parked ? { canPark: true } : {}),
         },
       });
-    }
-
-    // 2. Threads that are the user's move.
-    if (project) {
-      const replied = safely(() => sources.repliedAt(conversationId), new Map<string, number>());
-      for (const thread of open) {
-        if (!isNeedsYou(thread) || thread.seq === cardThread) continue;
-        const since = thread.waitingSince ?? thread.updatedAt;
-        // Answered since it began waiting: done with until a new ask.
-        if ((replied.get(`t:${thread.seq}`) ?? 0) >= since) continue;
-        const workers = carrying.get(thread.seq) ?? 0;
-        const question = threadAsk(thread, open) ?? threadName(thread) ?? 'Waiting on you';
-        const holdingReason = workers > 0 ? `Holding up ${workers === 1 ? 'a worker' : `${workers} workers`}` : null;
-        items.push({
-          ...base,
-          id: `call:${conversationId}:${thread.seq}`,
-          kind: 'call',
-          glyph: 'decision',
-          priority: now - since < DAY_MS || workers > 0,
-          ...(holdingReason ? { priorityReason: holdingReason } : {}),
-          title: threadName(thread) || question,
-          reason: holdingReason ?? 'Waiting on you',
-          detail: thread.summary ? withoutThreadRefs(thread.summary) : null,
-          since,
-          action: { kind: 'thread', threadSeq: thread.seq, question, askText: thread.ask ?? null, canPark: true, canDismiss: true },
-        });
-      }
     }
 
     // 3. A failed run, or one that stopped retrying.
@@ -285,14 +256,6 @@ function pullRef(key: string, failedChecks: string[] | undefined): InboxItem['pr
 function threadName(thread: ProjectOpenThread): string | null {
   const name = thread.name ? withoutThreadRefs(thread.name).trim() : '';
   return name || null;
-}
-
-/** The thread's ask: its label, else what the decision waits on, else its next step (as Your calls words it). */
-function threadAsk(thread: ProjectOpenThread, open: readonly ProjectOpenThread[]): string | null {
-  const ask = thread.label
-    ?? (thread.waitingOn?.kind === 'decision' ? `Waiting on ${waitWords(thread.waitingOn, open)}` : null)
-    ?? thread.nextAction;
-  return ask ? withoutThreadRefs(ask) : null;
 }
 
 /** One session's unreadable record leaves its items out, logged, rather than failing the whole feed. */

@@ -27,12 +27,10 @@ import {
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import type { InboxArtifact, InboxItem } from '@/types/inbox-feed';
-import { parseAsk } from '@/types/ask-text';
 import { StateGlyph } from '../shared/StateGlyph';
 import { holdReply, threadAction, undoReply } from '../InsightsPanel/YourCalls';
-import { AskAnswers, AskWords } from '../InsightsPanel/AskAnswers';
 import { api } from '../../services/api';
-import { inboxGlyph, jobCount, prRef, requestKindOf, singleAskRecommendation } from './inbox-view';
+import { inboxGlyph, jobCount, prRef, requestKindOf } from './inbox-view';
 
 /** What happened to an item the user acted on, until the feed catches up. */
 export type InboxOutcome =
@@ -107,10 +105,6 @@ export function primaryAction(item: InboxItem, run: RunAction, open: (item: Inbo
     const recommended = action.options.find((option) => option.recommended);
     return recommended ? () => void run(item, recommended.label, answerDecision(item, action.decisionId, recommended.label)) : null;
   }
-  if (action?.kind === 'thread') {
-    const single = singleAskRecommendation(item);
-    return single ? () => void run(item, single.recommendation, answerThread(item, action.threadSeq, single.recommendation)) : null;
-  }
   if (action?.kind === 'retry') return () => void run(item, 'Retrying', () => retryRun(item.conversationId));
   return () => open(item);
 }
@@ -122,14 +116,7 @@ function answerDecision(item: InboxItem, decisionId: string, text: string, kind:
   };
 }
 
-function answerThread(item: InboxItem, seq: number, text: string) {
-  return async (): Promise<() => Promise<void>> => {
-    const held = await holdReply(item.conversationId, { kind: 'thread', thread: seq }, text);
-    return () => undoReply(item.conversationId, held.id);
-  };
-}
-
-function putAway(item: InboxItem, seq: number, word: 'park' | 'dismiss') {
+function putAway(item: InboxItem, seq: number, word: 'park') {
   return async (): Promise<() => Promise<void>> => {
     await threadAction(item.conversationId, seq, word);
     return () => threadAction(item.conversationId, seq, 'restore');
@@ -160,7 +147,6 @@ export function openTarget(item: InboxItem): { to: string; label: string } {
 const PRIMARY = 'flex shrink-0 whitespace-nowrap h-9 md:h-8 items-center gap-1.5 rounded-lg border border-line-2 bg-surface-2 px-3.5 text-[13.5px] font-medium text-fg hover:bg-white/[0.12] disabled:opacity-50 cursor-pointer';
 const OUTLINED = 'flex shrink-0 whitespace-nowrap h-9 md:h-8 items-center gap-1.5 rounded-lg border border-line px-3 text-[13.5px] text-fg-2 hover:border-line-2 hover:text-fg hover:bg-surface/60 disabled:opacity-60 cursor-pointer';
 const QUIET = 'flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-md px-2 py-1.5 text-[13px] text-fg-3 hover:text-fg-2 disabled:opacity-50 cursor-pointer';
-const WHITE_SEND = 'shrink-0 whitespace-nowrap rounded-lg border border-line-2 bg-surface-2 px-3.5 py-1.5 text-[13.5px] font-medium text-fg hover:bg-white/[0.12] disabled:opacity-40 cursor-pointer';
 const LINK_AS_BUTTON = { color: 'var(--color-fg)', textDecoration: 'none' } as const;
 const ENTER = <CornerDownLeft size={13} className="hidden md:block opacity-50" aria-hidden="true" />;
 
@@ -527,7 +513,7 @@ export function InboxBody({ item, outcome, run, onUndo, compact = false }: {
             onDraftChange={item.artifact.editable ? setDraftText : undefined}
           />
         )}
-        {answered || (
+        {answered || (action.options.length > 0 && (
           <div className="flex flex-col gap-2" role="group" aria-label="Options">
             {action.options.map((option, idx) => {
               const carriesEdit = Boolean(draftEdited && draftText && (option.recommended || (!action.options.some((o) => o.recommended) && idx === 0)));
@@ -560,91 +546,16 @@ export function InboxBody({ item, outcome, run, onUndo, compact = false }: {
               );
             })}
           </div>
-        )}
+        ))}
         {error}
-        {!held && <InboxReply item={item} run={run} placeholder={`Answer ${item.projectTitle} in your own words…`} />}
+        {!held && (
+          <InboxReply
+            item={item}
+            run={run}
+            placeholder={action.options.length > 0 ? `Answer ${item.projectTitle} in your own words…` : `Reply to ${item.projectTitle}…`}
+          />
+        )}
         <StakesFooter ifUnanswered={item.ifUnanswered} controls={controls} />
-      </div>
-    );
-  }
-
-  if (action?.kind === 'thread') {
-    const single = singleAskRecommendation(item);
-    const ask = !single && action.askText ? parseAsk(action.askText) : null;
-    const send = (text: string) => void go(text, answerThread(item, action.threadSeq, text))();
-    const controls = !held && (action.canPark || action.canDismiss) ? (
-      <>
-        {action.canPark && (
-          <button
-            type="button"
-            disabled={busy}
-            title="Move to project backlog without stopping work"
-            onClick={go('Parked', putAway(item, action.threadSeq, 'park'))}
-            className={QUIET}
-          >
-            <Clock3 size={13} strokeWidth={1.75} aria-hidden="true" />Park
-          </button>
-        )}
-        {action.canDismiss && (
-          <button
-            type="button"
-            disabled={busy}
-            title="Close this thread and stop any worker on it"
-            onClick={go('Dismissed', putAway(item, action.threadSeq, 'dismiss'))}
-            className={QUIET}
-          >
-            <X size={13} strokeWidth={1.75} aria-hidden="true" />Dismiss
-          </button>
-        )}
-      </>
-    ) : null;
-
-    // Single-question ask with a recommendation: unified calm option card (same chrome as Go-ahead / Decision).
-    if (single) {
-      return (
-        <div className={`flex flex-col ${gap}`} data-testid="inbox-body">
-          {openLink}
-          <ContextBlock bullets={item.context} fallback={item.detail ?? single.context} />
-          {item.artifact && <ArtifactBlock artifact={item.artifact} />}
-          {answered || (
-            <div className="flex flex-col gap-3">
-              <button
-                type="button"
-                disabled={busy}
-                data-testid="inbox-accept-rec"
-                onClick={go(single.recommendation, answerThread(item, action.threadSeq, single.recommendation))}
-                className="flex w-full items-start gap-3 rounded-lg border border-line-2 bg-surface/90 px-3.5 py-2.5 text-left transition-colors hover:bg-surface disabled:opacity-60 cursor-pointer"
-              >
-                <span className="min-w-0 flex-1">
-                  <span className="block text-[14px] font-medium leading-snug text-fg break-words">{single.recommendation}</span>
-                  {single.question.trim().toLowerCase() !== action.question.trim().toLowerCase() && (
-                    <span className="block pt-0.5 text-[13px] leading-[1.45] text-fg-2 break-words">{single.question}</span>
-                  )}
-                </span>
-                <span className="flex shrink-0 items-center gap-1.5 pt-0.5 text-[12px] text-fg-2">Recommended{ENTER}</span>
-              </button>
-              <InboxReply item={item} run={run} placeholder={`Or reply to ${item.projectTitle} in your own words…`} />
-            </div>
-          )}
-          {error}
-          <StakesFooter ifUnanswered={item.ifUnanswered} controls={controls} />
-        </div>
-      );
-    }
-
-    // Multi-question ask (2+ numbered questions) or unstructured Access/Info/Review ask.
-    const multiAsk = ask && ask.questions.length >= 2 ? ask : null;
-    const inlineFooter = !item.ifUnanswered ? controls : undefined;
-    return (
-      <div className={`flex flex-col ${gap}`} data-testid="inbox-body">
-        {openLink}
-        <ContextBlock bullets={item.context} fallback={item.detail} />
-        {item.artifact && <ArtifactBlock artifact={item.artifact} />}
-        {answered || (multiAsk
-          ? <AskAnswers ask={item.context?.length ? { ...multiAsk, context: '' } : multiAsk} sending={busy} onSend={send} footer={inlineFooter} sendClassName={WHITE_SEND} />
-          : <AskWords text={action.askText ?? ''} sending={busy} onSend={send} footer={inlineFooter} sendClassName={WHITE_SEND} placeholder={`Answer ${item.projectTitle}…`} />)}
-        {error}
-        {item.ifUnanswered && <StakesFooter ifUnanswered={item.ifUnanswered} controls={controls} />}
       </div>
     );
   }
@@ -695,7 +606,6 @@ export function InboxBody({ item, outcome, run, onUndo, compact = false }: {
 export function replyPerformer(item: InboxItem, text: string): (() => Promise<(() => Promise<void>) | null>) | null {
   const action = item.action;
   if (action?.kind === 'decision') return answerDecision(item, action.decisionId, text);
-  if (action?.kind === 'thread') return answerThread(item, action.threadSeq, text);
   return null;
 }
 

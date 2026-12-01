@@ -31,5 +31,9 @@ export function galleryGuidance(readsImages = true): string[] {
       : []),
     '- Captions are the reader\'s words for what the image shows. Notes are short: one point each, a sentence at most.',
     '  Keep your explanation in the message; the notes point at the evidence for it.',
+    '- For pixel-locked views of one diagram (such as a multi-view figkit flow), add `"mode": "stepper"`, a shared',
+    '  top-level `"size": [w, h]`, and a short `"label"` per image ("Today", "Build order"); Lattice shows one fixed',
+    '  frame with tabs above it and opens the full-screen viewer at the active step. When figkit writes a `.stepper.json`,',
+    '  paste its JSON straight into a ```lattice-gallery fence.',
   ];
 }

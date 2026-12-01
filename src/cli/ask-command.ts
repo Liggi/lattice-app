@@ -25,11 +25,18 @@ export const ASK_USAGE = `  lattice ask "<question>" --session <conv-id> [--thre
         [--image "<abs-path-or-url>[::<caption>]" ...]
         [--if-unanswered "<what happens and when>"]
         --option "<label>" --because "<what choosing it sets in motion>" [--recommended]
-        --option … (${DECISION_MIN_OPTIONS} to ${DECISION_MAX_OPTIONS} options)
+        --option … (${DECISION_MIN_OPTIONS} to ${DECISION_MAX_OPTIONS} options; none for an open-ended --kind info or access)
       Put a decision that is the user's to make in front of them as a card
       they answer with a tap, or in their own words. Use it rarely: only when
       you cannot go on without their call (do reversible prep like drafting a
       message or low-stakes internal plumbing first without asking).
+      This is the only way a question reaches the user's Inbox: a coordinator
+      posts it with --thread before handing that thread to them
+      (lattice session note --thread <id> --owner user --waiting-on decision:...).
+      --kind go-ahead, decision and review need ${DECISION_MIN_OPTIONS} to ${DECISION_MAX_OPTIONS} options. --kind info and
+      --kind access may have none when the answer is open-ended ("Which
+      address should the email come from?", "Link the publisher, then reply
+      here"): the card shows a reply box instead. One option is never a choice.
       Cards are read cold in Inbox without opening chat, so Lattice enforces:
       - --kind and 1-3 plain-English --context bullets (no raw hashes, conv IDs,
         file paths, or "see chat" pointers);
@@ -38,7 +45,9 @@ export const ASK_USAGE = `  lattice ask "<question>" --session <conv-id> [--thre
         when comparing layouts or mockups);
       - one decision per card (split unrelated calls into separate asks).
       The card replaces the closing question in your message; do not ask it in
-      prose as well. Post it, write that message, then end your turn: the card
+      prose as well. If the user writes to the thread while the card is open,
+      their message settles it; if you still need their call after that, ask
+      again with a new card (mockups, drafts and options included). Post it, write that message, then end your turn: the card
       shows below the message once the turn ends, not before. The answer
       arrives as a message from the user.
       --because and --recommended belong to the --option before them. Asking

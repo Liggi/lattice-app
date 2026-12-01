@@ -219,6 +219,7 @@ function buildSyntheticFeed(now: number): JobsFeedResponse {
       provider: 'local',
       providerLabel: 'Local',
       label: 'Historical conversation embeddings backfill (staging slice)',
+      why: 'Backfill embeddings for the 90-day retention cohort so the churn clusters can be compared week over week',
       state: 'stalled',
       stateReason: 'No progress for 16 min',
       session: 'conv-eval-1',
@@ -293,9 +294,10 @@ function buildSyntheticFeed(now: number): JobsFeedResponse {
       provider: 'local',
       providerLabel: 'Local',
       label: 'Scoring candidate conversations against rubric v128',
+      why: 'Check whether rubric v128 still separates strong and weak onboarding replies before the Monday readout',
       state: 'working',
       stateReason: null,
-      session: 'conv-jpv-2',
+      session: 'conv-jpv-worker-7',
       project: { id: 'conv-jpv-2', name: 'Onboarding v3 evaluation', kind: 'project' },
       done: 178,
       total: 575,
@@ -329,6 +331,7 @@ function buildSyntheticFeed(now: number): JobsFeedResponse {
       provider: 'ci-runner',
       providerLabel: 'CI runner',
       label: 'Adapter build — November training set',
+      why: 'Train the v4 adapter on the relabelled November set for the canary next week',
       state: 'working',
       stateReason: null,
       session: 'conv-det-3',
@@ -392,6 +395,7 @@ function buildSyntheticFeed(now: number): JobsFeedResponse {
       provider: 'local',
       providerLabel: 'Local',
       label: 'Rebuilding local semantic index for benchmark corpus',
+      why: 'Rebuild after the tokenizer change so recall@10 is measured on the same corpus as last week',
       state: 'starting',
       stateReason: null,
       session: 'conv-idx-4',
@@ -431,7 +435,7 @@ function buildSyntheticFeed(now: number): JobsFeedResponse {
 
 export function RunningLab(): JSX.Element {
   const { sidebarOpen, openSidebar, closeSidebar, toggleSidebar } = useSessionsSidebarState();
-  const [tab, setTab] = useState<JobsTab>('all');
+  const [tab, setTab] = useState<JobsTab>('active');
   const [providerFilter, setProviderFilter] = useState<string>('all');
   const [feed, setFeed] = useState<JobsFeedResponse>(() => buildSyntheticFeed(Date.now()));
 

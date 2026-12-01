@@ -9,7 +9,6 @@ import { SessionInfoService } from './session-info-service.js';
 import { openDecision } from './open-decision.js';
 import { readProjectState } from './project-state.js';
 import { foldedWorkerStates } from './worker-events.js';
-import { repliesOf } from './held-replies.js';
 import { jobWatch } from './job-watch.js';
 import { shippingWatch } from './shipping-watch.js';
 import { inboxDismissals } from './inbox-dismissals.js';
@@ -149,7 +148,6 @@ export async function readInboxSources(now = Date.now()): Promise<InboxSources> 
     openDecision,
     project: readProjectState,
     workers: foldedWorkerStates,
-    repliedAt: repliesOf,
     failure: failureOf,
     runningJobs: () => jobWatch().store.running(now),
     shipping: (conversationId) => shippingWatch().peek(conversationId),

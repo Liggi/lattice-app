@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import { foldDecisions, isOpenDecision, placeDecisionsAtTurnEnd, shownOpenDecision } from '../../src/types/decisions.js';
-import { checkColdReadQuality, DecisionError, screenAgentAsk } from '../../src/services/sessions/decisions.js';
+import { checkColdReadQuality, checkQuestion, DecisionError, screenAgentAsk } from '../../src/services/sessions/decisions.js';
 import type { JudgeVerdict } from '../../src/services/sessions/ask-judge.js';
 import type { DecisionJudgedData } from '../../src/types/decisions.js';
 import { ClaudeQuestionCoordinator } from '../../src/services/process/claude-question-coordinator.js';
@@ -430,5 +430,37 @@ describe('screenAgentAsk', () => {
     const { log, deps: d } = deps(new Error('No Anthropic API key is configured'));
     await expect(screenAgentAsk('conv-error', card, d)).resolves.toBeUndefined();
     expect(log).toEqual([{ question: card.question, outcome: 'judge-error', secondTry: false, error: 'No Anthropic API key is configured' }]);
+  });
+});
+
+describe('checkQuestion: how many options a card has', () => {
+  const two = [{ label: 'Ship', consequence: 'Ships tonight' }, { label: 'Hold', consequence: 'Waits a week' }];
+  const one = [two[0]];
+  const five = ['A', 'B', 'C', 'D', 'E'].map((label) => ({ label, consequence: label }));
+
+  it('lets an open-ended info or access card go without options', () => {
+    expect(() => checkQuestion('Which address should signup email come from?', [], 'info')).not.toThrow();
+    expect(() => checkQuestion('Link the publisher, then reply here?', [], 'access')).not.toThrow();
+  });
+
+  it('keeps 2 to 4 options for go-ahead, decision and review cards, and for a card with no kind', () => {
+    for (const kind of ['go-ahead', 'decision', 'review', undefined]) {
+      expect(() => checkQuestion('Ship it?', [], kind)).toThrow(/Only --kind info and --kind access can go without options/);
+      expect(() => checkQuestion('Ship it?', two, kind)).not.toThrow();
+      expect(() => checkQuestion('Ship it?', five, kind)).toThrow(/2 to 4 options; this has 5/);
+    }
+  });
+
+  it('never takes one option, whatever the kind', () => {
+    for (const kind of ['go-ahead', 'decision', 'review', 'info', 'access', undefined]) {
+      expect(() => checkQuestion('Ship it?', one, kind)).toThrow(/One option is not a choice/);
+    }
+  });
+
+  it('holds an open-ended card to the same cold-read bar', () => {
+    const meta = { requestKind: 'info' as const, context: ['Signup emails start going out next week.'] };
+    expect(() => checkColdReadQuality('Which address should signup email come from?', [], meta)).not.toThrow();
+    expect(() => checkColdReadQuality('Which address should signup email come from?', [], { requestKind: 'info' })).toThrow(/Missing orientation/);
+    expect(() => checkColdReadQuality('Which layout looks better?', [], meta)).toThrow(/no image is attached/);
   });
 });

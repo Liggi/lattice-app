@@ -75,7 +75,9 @@ export class OutputCollector {
     for (const match of text.matchAll(GALLERY_FENCE)) {
       const parsed = parseGalleryBlock(match[1] ?? '');
       if (!parsed.ok) continue;
-      for (const image of parsed.images) found.push({ path: image.path, caption: image.caption, messageId });
+      // A stepper's images are views of one figure: its first stands for it.
+      const shown = parsed.mode === 'stepper' ? parsed.images.slice(0, 1) : parsed.images;
+      for (const image of shown) found.push({ path: image.path, caption: image.caption, messageId });
     }
     for (const match of text.matchAll(MARKDOWN_IMAGE)) {
       found.push({ path: match[2]!, caption: match[1] ?? '', messageId });

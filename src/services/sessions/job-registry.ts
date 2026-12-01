@@ -4,21 +4,48 @@
  * into one consistent `JobsFeedResponse` for `/api/jobs` and `Running now`.
  */
 
+import fs from 'node:fs';
+import path from 'node:path';
 import type { LatticeJobProvider, LatticeJobRecord } from '@liggi/lattice-plugin-kit';
+import { configDirNow } from '@/utils/constants.js';
+import { parseJson } from '@/utils/json.js';
 import { createLogger } from '@/services/infrastructure/logger.js';
 import { pluginJobProviders } from '@/services/plugins/plugin-registry.js';
 import { cannotRead, hasStarted, isIndeterminateJob, isStalled, jobRate, quietSince } from '@/types/job-stall.js';
 import { isActiveJobState, type JobLifecycleState, type JobProjectRef, type JobProviderWarning, type JobRecord, type JobsFeedResponse } from '@/types/jobs.js';
+import { InsightsEngine } from '@/services/insights/insights-engine.js';
 import { ConversationService } from './conversation-service.js';
 import { describeSource } from './job-count.js';
-import { endedAt, type JobProgress } from './job-progress.js';
+import { endedAt, oneLineWhy, type JobProgress } from './job-progress.js';
 import { jobWatch } from './job-watch.js';
+import { dispatchedTaskLookup, type WorkerTaskAt } from './sender-identity.js';
 import { SessionInfoService } from './session-info-service.js';
 
 const logger = createLogger('JobRegistry');
 
 /** Show ended jobs in Running now's Recent list for 24 hours. */
 const RECENT_WINDOW_MS = 24 * 60 * 60_000;
+
+const MAX_DISMISSED = 200;
+
+function dismissedFile(): string {
+  return path.join(configDirNow(), 'jobs-dismissed-failures.json');
+}
+
+/** Failed jobs the reader dismissed on Jobs, kept on the server so every device agrees. */
+export function readDismissedFailures(): Set<string> {
+  try {
+    const ids = parseJson(fs.readFileSync(dismissedFile(), 'utf8'));
+    return new Set(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+
+export function dismissFailure(jobId: string): void {
+  const ids = [...readDismissedFailures().add(jobId)].slice(-MAX_DISMISSED);
+  fs.writeFileSync(dismissedFile(), JSON.stringify(ids));
+}
 
 export function encodeLocalJobId(session: string, label: string): string {
   return `local:${encodeURIComponent(session)}:${encodeURIComponent(label)}`;
@@ -40,32 +67,108 @@ export function decodeLocalJobId(id: string): { session: string; label: string }
 }
 
 export type ProjectResolver = (sessionId: string) => JobProjectRef | null;
+/** Why a session's job started at `startedAt` runs when the job does not say: its worker's task then, else the session's purpose. */
+export type WhyResolver = (sessionId: string, startedAt: number) => string | null;
 
-function defaultProjectResolver(): ProjectResolver {
+const MAX_PROJECT_NAME = 72;
+
+function firstLine(text: string | null | undefined): string | undefined {
+  return text?.split('\n').map((line) => line.trim()).find(Boolean);
+}
+
+function comparable(text: string): string {
+  return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+/** True when `text` says nothing `other` does not already say on the same row. */
+function repeats(text: string, other: string | null | undefined): boolean {
+  if (!other) return false;
+  const a = comparable(text);
+  const b = comparable(other);
+  return a.length === 0 || a === b || (b.length > 0 && (b.startsWith(a) || a.startsWith(b)));
+}
+
+/** The job's reason: its own `--why`, else the session's, unless that only repeats the title or project name. */
+export function jobWhy(own: string | null | undefined, fallback: string | null | undefined, label: string, projectName?: string | null): string | null {
+  const given = oneLineWhy(own);
+  if (given) return given;
+  const derived = oneLineWhy(fallback);
+  if (!derived || repeats(derived, label) || repeats(derived, projectName)) return null;
+  return derived;
+}
+
+/** What naming a feed's owners reads, per session id: one batch read each. */
+export interface JobOwnerData {
+  conversations: ReadonlyMap<string, { pickedUpFrom?: string | null; coordinator?: boolean; initialPrompt?: string | null } | null | undefined>;
+  info: ReadonlyMap<string, { custom_name?: string | null; project_name?: string | null }>;
+  insights: ReadonlyMap<string, { context?: { mission?: string | null } | null; purpose?: string | null }>;
+  /** The task a worker was on at a moment. */
+  taskAt: WorkerTaskAt;
+}
+
+/**
+ * Names each job's owner the way the sidebar names it (`conversationTitle`):
+ * the user's name, the project's, the mission, the purpose, the first line of
+ * the prompt. A worker's job belongs to the project that dispatched it.
+ */
+export function resolversFrom(data: JobOwnerData): { resolveProject: ProjectResolver; resolveWhy: WhyResolver } {
+  const { conversations: convs, info, insights, taskAt } = data;
+  const ownerOf = (id: string): string => {
+    const parent = convs.get(id)?.pickedUpFrom;
+    return parent && convs.get(parent) ? parent : id;
+  };
+  const title = (id: string): string => {
+    const row = info.get(id);
+    const read = insights.get(id);
+    return row?.custom_name?.trim() || row?.project_name?.trim() || read?.context?.mission?.trim()
+      || read?.purpose?.trim() || firstLine(convs.get(id)?.initialPrompt) || id;
+  };
+  return {
+    resolveProject: (sessionId) => {
+      const ownerId = ownerOf(sessionId);
+      if (!convs.get(ownerId)) return null;
+      const name = title(ownerId);
+      const kind: 'project' | 'session' = convs.get(ownerId)?.coordinator ? 'project' : 'session';
+      return { id: ownerId, name: name.length > MAX_PROJECT_NAME ? `${name.slice(0, MAX_PROJECT_NAME - 1).trimEnd()}…` : name, kind };
+    },
+    resolveWhy: (sessionId, startedAt) => {
+      const task = convs.get(sessionId)?.pickedUpFrom ? taskAt(sessionId, startedAt) : null;
+      if (task) return task;
+      const purpose = insights.get(sessionId)?.purpose?.trim();
+      return purpose && !repeats(purpose, title(sessionId)) ? purpose : null;
+    },
+  };
+}
+
+async function defaultResolvers(sessionIds: readonly string[]): Promise<{ resolveProject: ProjectResolver; resolveWhy: WhyResolver }> {
   const convService = ConversationService.getInstance();
-  const infoService = SessionInfoService.getInstance();
-  const cache = new Map<string, JobProjectRef | null>();
-  return (sessionId: string): JobProjectRef | null => {
-    if (cache.has(sessionId)) return cache.get(sessionId) ?? null;
+  const conversations = new Map<string, ReturnType<typeof convService.getConversation> | null>();
+  const load = (id: string) => {
+    if (conversations.has(id)) return;
     try {
-      const conv = convService.getConversation(sessionId);
-      // For a worker conversation, link up to its parent coordinator project.
-      const ownerId = conv?.pickedUpFrom && convService.getConversation(conv.pickedUpFrom)
-        ? conv.pickedUpFrom
-        : sessionId;
-      const ownerConv = ownerId === sessionId ? conv : convService.getConversation(ownerId);
-      const info = infoService.getSessionInfoBatch([ownerId], { includeIdentityImage: false }).get(ownerId);
-      const prompt = ownerConv?.initialPrompt?.split('\n').map((line) => line.trim()).find(Boolean);
-      const name = info?.custom_name?.trim() || info?.project_name?.trim() || prompt || ownerId;
-      const kind: 'project' | 'session' = ownerConv?.coordinator ? 'project' : 'session';
-      const ref: JobProjectRef = { id: ownerId, name: name.length > 72 ? `${name.slice(0, 71).trimEnd()}…` : name, kind };
-      cache.set(sessionId, ref);
-      return ref;
+      conversations.set(id, convService.getConversation(id));
     } catch {
-      cache.set(sessionId, null);
-      return null;
+      conversations.set(id, null);
     }
   };
+  const ids = [...new Set(sessionIds)];
+  for (const id of ids) {
+    load(id);
+    const parent = conversations.get(id)?.pickedUpFrom;
+    if (parent) load(parent);
+  }
+  const named = [...conversations.keys()];
+  const info = SessionInfoService.getInstance().getSessionInfoBatch(named, { includeIdentityImage: false });
+  const insights = await InsightsEngine.getInstance().getCachedInsightsForSessions(named).catch(() => new Map());
+  let taskAt: WorkerTaskAt = () => null;
+  if (ids.some((id) => conversations.get(id)?.pickedUpFrom)) {
+    try {
+      taskAt = dispatchedTaskLookup();
+    } catch (error) {
+      logger.warn('Could not read dispatched worker tasks', { error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return resolversFrom({ conversations, info, insights, taskAt });
 }
 
 function durationShort(ms: number): string {
@@ -74,7 +177,7 @@ function durationShort(ms: number): string {
   return `${Math.round(minutes / 30) / 2} hr`;
 }
 
-export function mapLocalJob(job: JobProgress, now: number, resolveProject: ProjectResolver): JobRecord {
+export function mapLocalJob(job: JobProgress, now: number, resolveProject: ProjectResolver, resolveWhy: WhyResolver = () => null): JobRecord {
   const ended = endedAt(job);
   const ratePerMs = jobRate(job);
   const ratePerMin = ratePerMs > 0 ? ratePerMs * 60_000 : null;
@@ -134,6 +237,7 @@ export function mapLocalJob(job: JobProgress, now: number, resolveProject: Proje
     ? formatProvenance(describeSource(job.source), job.totalFrom, job.command)
     : 'Legacy hand-reported count';
 
+  const project = resolveProject(job.session);
   return {
     id: encodeLocalJobId(job.session, job.label),
     provider: 'local',
@@ -142,7 +246,7 @@ export function mapLocalJob(job: JobProgress, now: number, resolveProject: Proje
     state,
     stateReason,
     session: job.session,
-    project: resolveProject(job.session),
+    project,
     done: job.done,
     total: job.total > 0 ? job.total : null,
     unit: job.unit ?? 'items',
@@ -150,6 +254,7 @@ export function mapLocalJob(job: JobProgress, now: number, resolveProject: Proje
     ...(job.failedCount !== undefined ? { failedCount: job.failedCount } : {}),
     stage: job.stage ?? null,
     message: job.message ?? null,
+    why: jobWhy(job.why, resolveWhy(job.session, job.startedAt), job.label, project?.name),
     startedAt: job.startedAt,
     movedAt: job.movedAt,
     updatedAt: job.reportedAt,
@@ -198,30 +303,26 @@ export interface CollectJobsDeps {
   localJobs?: JobProgress[];
   providers?: LatticeJobProvider[];
   resolveProject?: ProjectResolver;
+  resolveWhy?: WhyResolver;
   now?: number;
+  dismissedFailures?: Set<string>;
 }
 
 export async function collectJobsFeed(deps: CollectJobsDeps = {}): Promise<JobsFeedResponse> {
   const now = deps.now ?? Date.now();
-  const resolveProject = deps.resolveProject ?? defaultProjectResolver();
-  const localRaw = deps.localJobs ?? jobWatch().store.all(now);
-  const localRecords: JobRecord[] = localRaw
-    .filter((job) => {
-      const ended = endedAt(job);
-      return ended === undefined || now - ended <= RECENT_WINDOW_MS;
-    })
-    .map((job) => mapLocalJob(job, now, resolveProject));
+  const localRaw = (deps.localJobs ?? jobWatch().store.all(now)).filter((job) => {
+    const ended = endedAt(job);
+    return ended === undefined || now - ended <= RECENT_WINDOW_MS;
+  });
 
   const providers = deps.providers ?? pluginJobProviders();
   const warnings: JobProviderWarning[] = [];
-  const providerRecords: JobRecord[] = [];
+  const snapshots: Array<{ provider: LatticeJobProvider; jobs: LatticeJobRecord[] }> = [];
 
   await Promise.all(providers.map(async (provider) => {
     try {
       const snapshot = await provider.list();
-      for (const job of snapshot.jobs) {
-        providerRecords.push(normalizeProviderJob(job, provider, resolveProject));
-      }
+      snapshots.push({ provider, jobs: snapshot.jobs });
       if (snapshot.warning) {
         warnings.push({ provider: provider.id, providerLabel: provider.label, message: snapshot.warning });
       }
@@ -231,6 +332,16 @@ export async function collectJobsFeed(deps: CollectJobsDeps = {}): Promise<JobsF
       warnings.push({ provider: provider.id, providerLabel: provider.label, message: msg });
     }
   }));
+
+  const sessions = [
+    ...localRaw.map((job) => job.session),
+    ...snapshots.flatMap(({ jobs }) => jobs.flatMap((job) => (job.session ? [job.session] : []))),
+  ];
+  const defaults = deps.resolveProject ? null : await defaultResolvers(sessions);
+  const resolveProject = deps.resolveProject ?? defaults?.resolveProject ?? (() => null);
+  const resolveWhy = deps.resolveWhy ?? defaults?.resolveWhy ?? (() => null);
+  const localRecords = localRaw.map((job) => mapLocalJob(job, now, resolveProject, resolveWhy));
+  const providerRecords = snapshots.flatMap(({ provider, jobs }) => jobs.map((job) => normalizeProviderJob(job, provider, resolveProject, resolveWhy)));
 
   const jobs = [...localRecords, ...providerRecords].sort((a, b) => {
     const rankDiff = stateSortRank(a.state) - stateSortRank(b.state);
@@ -242,7 +353,11 @@ export async function collectJobsFeed(deps: CollectJobsDeps = {}): Promise<JobsF
 
   const active = jobs.filter((job) => isActiveJobState(job.state));
   const stalledCount = active.filter((job) => job.state === 'stalled').length;
-  const failedCount = jobs.filter((job) => job.state === 'failed' && job.endedAt != null && now - job.endedAt <= RECENT_WINDOW_MS).length;
+  // The sidebar's red count: recent failures nobody has dismissed on Jobs.
+  const dismissed = deps.dismissedFailures ?? readDismissedFailures();
+  for (const job of jobs) if (job.state === 'failed' && dismissed.has(job.id)) job.dismissed = true;
+  const failedCount = jobs.filter((job) => job.state === 'failed' && !job.dismissed
+    && job.endedAt != null && now - job.endedAt <= RECENT_WINDOW_MS).length;
 
   return {
     jobs,
@@ -254,13 +369,14 @@ export async function collectJobsFeed(deps: CollectJobsDeps = {}): Promise<JobsF
   };
 }
 
-function normalizeProviderJob(job: LatticeJobRecord, provider: LatticeJobProvider, resolveProject: ProjectResolver): JobRecord {
+function normalizeProviderJob(job: LatticeJobRecord, provider: LatticeJobProvider, resolveProject: ProjectResolver, resolveWhy: WhyResolver): JobRecord {
   const project = job.project ?? (job.session ? resolveProject(job.session) : null);
   return {
     ...job,
     provider: job.provider || provider.id,
     providerLabel: job.providerLabel || provider.label,
     project,
+    why: jobWhy(job.why, job.session ? resolveWhy(job.session, job.startedAt) : null, job.label, project?.name),
   };
 }
 

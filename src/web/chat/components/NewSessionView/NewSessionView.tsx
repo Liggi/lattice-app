@@ -39,8 +39,7 @@ import { useCommandPalette } from '../CommandPalette/CommandPalette';
 import { Contained } from '../ErrorBoundary';
 import { useToast } from '../Toast/Toast';
 import { TooltipProvider } from '../ui/tooltip';
-import { SettingsDialog } from '../SettingsDialog/SettingsDialog';
-import { planSignInWaiting } from '../SettingsDialog/ChatGPTPlanCard';
+import { useOpenSettings, useResumePlanSignIn } from '../Settings/settings-route';
 import { useProviderSignIn } from '../../hooks/useProviderSignIn';
 import { useInklingStatus } from '../../hooks/useInklingStatus';
 import { DEFAULT_INKLING_MODEL_ID, INKLING_MODELS } from '@/constants/inkling-models.js';
@@ -74,6 +73,13 @@ interface NewSessionViewProps {
 
 /** Header attention count refresh cadence; pauses while the tab is hidden. */
 
+/** The provider Settings names for new sessions; an endpoint is a Claude session on that server's model. */
+function settingsDefaultProvider(value: string | undefined, inklingInstalled: boolean): Provider {
+  if (value === 'codex' || value === 'antigravity') return value;
+  if (value === 'inkling' && inklingInstalled) return 'inkling';
+  return 'claude';
+}
+
 function createPendingLaunchId(): string {
   return `pending-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -94,7 +100,8 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
   const { data: signIn } = useProviderSignIn();
   const { data: inkling } = useInklingStatus();
   const claudeModels = useClaudeModels();
-  const [settingsOpen, setSettingsOpen] = useState(planSignInWaiting);
+  const openSettings = useOpenSettings();
+  useResumePlanSignIn();
   const [menuOpen, setMenuOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
   const usageAlert = usePlanUsageAlert();
@@ -118,13 +125,22 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
     : _paramProvider === 'claude' ? 'claude'
     : _paramProvider === 'antigravity' ? 'antigravity'
     : _paramProvider === 'inkling' && !coordinator ? 'inkling'
-    : coordinator ? coordinatorProviderFor(coordinatorSettings, signIn) : 'claude';
+    : coordinator ? coordinatorProviderFor(coordinatorSettings, signIn)
+    : settingsDefaultProvider(serverConfig?.defaultProvider, inkling?.installed === true);
   const [provider, setProvider] = useState<Provider>(searchParamProvider);
   const [goalObjective, setGoalObjective] = useState('');
   const [selectedModel, setSelectedModel] = useState<string | null>(null);
   // A saved endpoint picked beside Claude and Codex: a Claude session on that
   // server's model. Null is Claude on the sign-in.
   const [endpointModel, setEndpointModel] = useState<string | null>(null);
+  // Settings can make a saved endpoint the default; it applies once config has
+  // loaded, only when the address named no provider.
+  const defaultEndpointModel = !coordinator && !_paramProvider && serverConfig?.defaultProvider === 'endpoint'
+    ? claudeEndpoints.find((candidate) => candidate.model === serverConfig.defaultEndpointModel)?.model ?? null
+    : null;
+  useEffect(() => {
+    if (defaultEndpointModel) setEndpointModel(defaultEndpointModel);
+  }, [defaultEndpointModel]);
   const endpoint = claudeEndpoints.find((candidate) => candidate.model === endpointModel) ?? null;
   const [selectedEffort, setSelectedEffort] = useState<string | null>(null);
 
@@ -152,7 +168,8 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
     : serverConfig?.defaultModel?.trim() || CLAUDE_CLI_DEFAULT_MODEL;
   const effectiveDefaultModel = endpoint ? endpoint.model : claudeDefaultModel;
   const coordinatorCodexDefaults = coordinatorCodexDefaultsFrom(coordinatorSettings);
-  const codexDefaultModel = coordinator ? coordinatorCodexDefaults.model : DEFAULT_CODEX_MODEL_ID;
+  const codexDefaultModel = coordinator ? coordinatorCodexDefaults.model : serverConfig?.defaultCodexModel?.trim() || DEFAULT_CODEX_MODEL_ID;
+  const antigravityDefaultModel = antigravityModelEntry(serverConfig?.defaultAntigravityModel)?.id ?? DEFAULT_ANTIGRAVITY_PICKER_ID;
   const codexDefaultEffort = coordinator ? coordinatorCodexDefaults.reasoningEffort : DEFAULT_CODEX_EFFORT;
 
   // Reasoning-effort options depend on the selected model. If the current
@@ -160,14 +177,14 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
   useEffect(() => {
     if (selectedEffort === null) return;
     const efforts: readonly string[] = provider === 'antigravity'
-      ? antigravityModelEntry(selectedModel ?? DEFAULT_ANTIGRAVITY_PICKER_ID)?.efforts ?? []
+      ? antigravityModelEntry(selectedModel ?? antigravityDefaultModel)?.efforts ?? []
       : provider === 'codex'
         ? effortsForCodexModel(selectedModel ?? codexDefaultModel)
         : effortsForClaudeModel(selectedModel ?? claudeDefaultModel);
     if (!efforts.includes(selectedEffort)) {
       setSelectedEffort(null);
     }
-  }, [provider, selectedModel, selectedEffort, codexDefaultModel, claudeDefaultModel]);
+  }, [provider, selectedModel, selectedEffort, codexDefaultModel, claudeDefaultModel, antigravityDefaultModel]);
 
   const claudeAvailableModels = React.useMemo(() => {
     const claudeMark = <ModelMark kind="claude" />;
@@ -251,7 +268,7 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
         id: m.id,
         label: m.label,
         description: m.description,
-        isDefault: m.id === DEFAULT_ANTIGRAVITY_PICKER_ID,
+        isDefault: m.id === antigravityDefaultModel,
         icon: antigravityMark,
         group: 'Google',
         efforts: m.efforts,
@@ -267,11 +284,11 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
       })) : []),
       ...claudeEndpoints.map((option) => ({ ...endpointModelOption(option, false), icon: endpointMark, group: 'Your endpoints' })),
     ];
-  }, [claudeAvailableModels, codexAvailableModels, claudeEndpoints, inkling, coordinator]);
+  }, [claudeAvailableModels, codexAvailableModels, claudeEndpoints, inkling, coordinator, antigravityDefaultModel]);
   const pickerSelectedModel = endpoint
     ? endpoint.model
     : provider === 'codex' ? selectedModel ?? codexDefaultModel
-    : provider === 'antigravity' ? antigravityModelEntry(selectedModel)?.id ?? DEFAULT_ANTIGRAVITY_PICKER_ID
+    : provider === 'antigravity' ? antigravityModelEntry(selectedModel)?.id ?? antigravityDefaultModel
     : provider === 'inkling' ? DEFAULT_INKLING_MODEL_ID
     : selectedModel ?? claudeDefaultModel;
 
@@ -415,7 +432,7 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
       : targetProvider === 'opencode'
         ? DEFAULT_OPENCODE_MODEL_ID
         : targetProvider === 'antigravity'
-          ? DEFAULT_ANTIGRAVITY_PICKER_ID
+          ? antigravityDefaultModel
           : targetProvider === 'inkling'
             ? DEFAULT_INKLING_MODEL_ID
             : effectiveDefaultModel;
@@ -508,6 +525,7 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
     codexDefaultModel,
     codexDefaultEffort,
     effectiveDefaultModel,
+    antigravityDefaultModel,
     addOptimisticSession,
     addPendingLaunch,
     removePendingLaunch,
@@ -602,7 +620,7 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
               <div className="border-t border-line my-1" />
               <button
                 type="button"
-                onClick={() => { setSettingsOpen(true); setMenuOpen(false); }}
+                onClick={() => { setMenuOpen(false); openSettings(); }}
                 data-testid="new-session-settings-phone"
                 className={phoneMenuItem}
               >
@@ -646,15 +664,18 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
             />
           )}
           <Contained name="PlanUsage"><PlanUsageControl /></Contained>
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            aria-label="Settings"
-            data-testid="new-session-settings"
-            className="p-1.5 ui-icon-btn"
-          >
-            <Settings size={18} />
-          </button>
+          {/* The open sidebar has Settings at its foot; the gear stands in only while it is closed. */}
+          {!sidebarOpen && (
+            <button
+              type="button"
+              onClick={() => openSettings()}
+              aria-label="Settings"
+              data-testid="new-session-settings"
+              className="p-1.5 ui-icon-btn"
+            >
+              <Settings size={18} />
+            </button>
+          )}
         </div>
       </div>
 
@@ -688,7 +709,7 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
               <ProviderSignInStatus
                 status={signIn}
                 provider={provider === 'codex' ? 'codex' : 'claude'}
-                onOpenProviders={() => setSettingsOpen(true)}
+                onOpenProviders={() => openSettings('models')}
               />
             </div>
           )}
@@ -733,7 +754,6 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
           </div>
         </div>
       </div>
-        <SettingsDialog isOpen={settingsOpen} onClose={() => setSettingsOpen(false)} />
       </div>
     </TooltipProvider>
   );

@@ -50,6 +50,7 @@ const getManualChunk = (id: string): string | undefined => {
     || id.includes('mdast-util')
     || id.includes('hast-util')
     || id.includes('unist-')
+    || id.includes('/katex/')
   ) {
     return 'vendor-markdown'
   }

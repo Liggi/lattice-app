@@ -323,7 +323,7 @@ export const SESSION_VERBS: VerbSpec[] = [
       { name: 'summary', kind: 'string', value: 'TEXT', desc: 'With --thread: where that work has actually got to, replacing the last summary.' },
 
       { name: 'label', kind: 'string', value: 'TEXT', desc: 'With --open/--thread: the next step in a few words, as the user\'s panel lists it ("Publish 0.4.1?").' },
-      { name: 'ask', kind: 'string', value: 'TEXT', desc: 'With --open/--thread: what you are asking the user, in plain words, no ids, paths or commit hashes. One or two sentences of context, then each question on its own numbered line: one sentence, detail only where it changes the answer, ending "Recommendation: <a few words>" where you have one. Their row in Waiting on you lays the questions out with each recommendation as the answer they can change; Lattice refuses context over 240 characters, a question over 160 or a recommendation over 60. Required when the note makes the thread theirs and waiting on a decision; a change of owner or wait clears it.' },
+      { name: 'ask', kind: 'string', value: 'TEXT', desc: 'Retired: refused with how to move to `lattice ask --thread <id>`, the one way a question reaches the user.' },
       { name: 'rank', kind: 'string', value: 'IDS', desc: 'Open thread ids in the user\'s order of priority, most important first; restate the whole order each time.' },
       { name: 'evidence', kind: 'string', value: 'TEXT', desc: 'With --open/--thread: where to look for what established that — a branch, a commit, a report seq.' },
       { name: 'owner', kind: 'string', value: 'WHO', desc: 'With --open/--thread: you | user | a worker conv id | any other name.' },
@@ -369,6 +369,14 @@ export const SESSION_VERBS: VerbSpec[] = [
         '  --reconcile <seq> --as handled|superseded|open --with "<what happened>" is\n' +
         '  how each one gets a disposition. There is no blanket clear, and nothing is\n' +
         '  inferred from the text of a note.',
+      'Every question to the user goes through `lattice ask --thread <id>` (a\n' +
+        '  decision, go-ahead, review, or an open-ended --kind info or --kind access with\n' +
+        '  no options) BEFORE --thread <id> --owner user --waiting-on decision:"…" hands\n' +
+        '  the thread to them: Lattice refuses that hand-over without an open card on the\n' +
+        '  thread, and --open cannot hand a new thread over at all (open it, ask, then\n' +
+        '  hand it over). If the user writes to you while the card is open, their\n' +
+        '  message settles it; if you still need their call, post the card again (with\n' +
+        '  its mockups, draft and options) before handing the thread back.',
       'A decision binds until something says otherwise, by seq. --decide "<the new\n' +
         '  rule>" --replaces <seq> records the correction and takes the old one out of\n' +
         '  the active set in the same note; --retire <seq> --with "<why>" withdraws one\n' +

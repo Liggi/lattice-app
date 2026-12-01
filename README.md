@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  A self-hosted workspace for running Claude Code and Codex agents on your projects.
+  A self-hosted workspace for running Claude Code, Codex and Antigravity agents on your projects.
   <br>
   <a href="#install">Install</a>
   ·
@@ -20,16 +20,30 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/desktop.png" alt="Lattice in a desktop browser, showing a project's coordinator conversation with its workers" width="100%">
+  <img src="docs/images/desktop.png" alt="Lattice in a desktop browser: a project's coordinator conversation with a decision card and the project side panel" width="100%">
 </p>
 
 ## About
 
 Each project in Lattice has a coordinator: one conversation you talk to about the outcome you want. It agrees the goal with you, starts worker sessions to do the work, keeps a record of what has been decided and what is still open, and reports back in the same thread. You can leave for a day and come back to a project that still knows where it was.
 
-Lattice runs on your own machine and drives the Claude Code and Codex CLIs you already have, signed in with your own accounts. A coordinator can move from Claude to Codex, or back, and keep the project's context. The interface works in a desktop or phone browser, and Tailscale is the simplest way to reach it from your phone.
+Lattice runs on your own machine and drives the agent CLIs you already have, signed in with your own accounts: Claude Code, Codex and Google's Antigravity. Sessions can also run on a local model or any server that speaks the Anthropic or OpenAI API. A coordinator can move from one provider to another and keep the project's context. The interface works in a desktop or phone browser, and Tailscale is the simplest way to reach it from your phone.
 
 There is no hosted service. Lattice is pre-release software.
+
+## What's in the workspace
+
+- **Projects.** Each project's side panel shows its track (the steps agreed with you, and which one it is on), the workers and jobs running now, and the pull requests and releases it has shipped.
+- **Inbox.** Decisions, go-aheads and alerts from every project, in one list. A coordinator asks with a card you can answer in one tap, and each card is checked before it reaches you, so a question you could not answer without opening the project is sent back to be rewritten.
+- **Jobs.** Long-running work an agent starts with `lattice run` shows in Jobs and in its project's panel, with live progress, recent output, why it is running and a Stop button.
+- **Search.** `⌘K` (Ctrl+K on Linux) jumps to any chat, project or page.
+- **Model & Effort.** The composer picks the model and how hard it thinks; Claude chats can change effort mid-conversation, and Antigravity chats take a thinking level.
+- **Plan usage.** Rings in the header show how much of your Claude plan and Gemini spend you have used, and whether you will run out before the reset.
+- **Rich replies.** Agents can show images, step through a series of annotated screenshots, and write maths, which renders as LaTeX.
+
+<p align="center">
+  <img src="docs/images/inbox.png" alt="The Inbox, with decisions and go-aheads from three projects and one decision card open" width="100%">
+</p>
 
 ## Requirements
 
@@ -38,8 +52,11 @@ There is no hosted service. Lattice is pre-release software.
 - At least one of these agent CLIs, installed on the same machine:
   - [Claude Code](https://code.claude.com/docs/en/setup) (`claude`) 2.1.71 or newer
   - [Codex](https://learn.chatgpt.com/docs/codex/cli) (`codex`)
+  - Google's Antigravity CLI (`agy`)
 
 You sign each CLI in with your own account. Lattice never sees a password; it runs the CLIs you already have.
+
+You can also run sessions on models you host or rent: add a custom endpoint in **Settings → Models** for llama.cpp, Ollama, LM Studio, OpenRouter or any server that speaks the Anthropic or OpenAI API. If the Inkling local agent (`inkling`) is installed, it shows under **Local** there too.
 
 ## Install
 
@@ -62,35 +79,38 @@ To work on Lattice itself, build it from a clone instead; see [Development](#dev
 
 ## Your first project
 
-1. **Sign in.** The start screen shows whether Claude and Codex are signed in. Click one that isn't to open **Settings → Providers**. For Claude, **Connect** opens Claude Code's own sign-in in a terminal inside the page: tap the link it prints, sign in to Claude, then paste the code back at its prompt. The CLI does the exchange and keeps the login; Lattice only carries what you type, like a web terminal. Signing in from a terminal with `claude` or `codex login` works too, and **Sign in again** renews an expired login the same way. You need one provider; Lattice works with just Claude or just Codex.
+1. **Sign in.** The start screen shows whether your providers are signed in. Click one that isn't to open **Settings → Models**, which lists Claude, OpenAI (Codex), Google (Antigravity) and Local. For Claude, **Connect** opens Claude Code's own sign-in in a terminal inside the page: tap the link it prints, sign in to Claude, then paste the code back at its prompt. The CLI does the exchange and keeps the login; Lattice only carries what you type, like a web terminal. Signing in from a terminal with `claude` or `codex login` works too, and **Sign in again** in a provider's menu renews an expired login the same way. You need one provider; Lattice works with any one of them on its own.
 
-   Claude conversations run on that sign-in, that is, your Claude subscription. If you would rather be billed per token by Anthropic, choose **API key** under the Claude card and save a key; it is stored on this machine and never shown again. The same key powers summaries and other background features, and saving it for those does not switch conversations to it unless you choose that.
-2. **Set the folder.** Every session starts in one launch folder, your home folder until you change it under **Settings → General → Launch folder**. Point it at the folder your projects live in; a coordinator finds the repositories under it. Agents read and change files there.
-3. **Start a project.** Click **New project** in the sidebar, pick whether its coordinator runs on Claude or Codex, describe the outcome you want and send it.
+   Claude conversations run on that sign-in, that is, your Claude subscription. If you would rather be billed per token by Anthropic, set **Billing** on the Claude row to **API key** and save a key; it is stored on this machine and never shown again. The same key can power summaries and other background features, and saving it for those does not switch conversations to it unless you choose that. **Settings → Background** chooses where those background calls run.
+2. **Set the folder.** Every session starts in one launch folder, your home folder until you change it under **Settings → General → Launch folder**. The default model for new sessions is set there too. Point it at the folder your projects live in; a coordinator finds the repositories under it. Agents read and change files there.
+3. **Start a project.** Click **+** next to **Projects** in the sidebar, pick the model its coordinator runs on, describe the outcome you want and send it.
 
-The coordinator is the conversation you talk to. It agrees the goal with you, starts worker sessions (Claude or Codex) to do the work, and reports back in the same thread. It starts workers with a `lattice` command that the server writes to `~/.lattice-app/bin/lattice` each time it starts, so you don't need to install anything on your PATH.
+The coordinator is the conversation you talk to. It agrees the goal with you, starts worker sessions to do the work, and reports back in the same thread. When it needs a decision from you, it puts a card in your **Inbox**. It starts workers with a `lattice` command that the server writes to `~/.lattice-app/bin/lattice` each time it starts, so you don't need to install anything on your PATH.
 
-To run a single agent without a coordinator, click **New session** and choose **Claude** or **Codex**.
+To run a single agent without a coordinator, click **+** next to **Sessions** and pick a model.
 
 ### Setting up keys from a file
 
-If someone sends you API keys to use, they can send them as a small JSON file. Either key can be left out:
+If someone sends you API keys to use, they can send them as a small JSON file. Any key can be left out:
 
 ```json
 {
   "anthropic": "sk-ant-...",
-  "typesafe": "..."
+  "typesafe": "...",
+  "slack": "xoxp-..."
 }
 ```
 
-Save it anywhere (your Downloads folder is fine) and ask your project to set up your keys from it. Its agent runs `lattice keys import <file>`, which saves the keys exactly as **Save** in **Settings → Providers** does, prints only which keys it saved, and deletes the file. If the file is malformed or the save fails, it says why and leaves the file where it was. Send the file privately, for example as a 1Password share, not in a chat.
+`anthropic` is the Anthropic API key under Claude in **Settings → Models**, `typesafe` the TypeSafe key in **Settings → System**, and `slack` your own Slack user token, which a plugin that drafts Slack messages posts with when you tap Send.
+
+Save it anywhere (your Downloads folder is fine) and ask your project to set up your keys from it. Its agent runs `lattice keys import <file>`, which saves the keys exactly as **Save** in Settings does, prints only which keys it saved, and deletes the file. If the file is malformed or the save fails, it says why and leaves the file where it was. Send the file privately, for example as a 1Password share, not in a chat.
 
 > [!WARNING]
 > Claude workers run in Claude's `auto` mode by default: a classifier reviews each action and blocks risky ones. Coordinators and sessions you start yourself run with permission prompts off (Claude's `bypassPermissions` mode), and Codex runs with full access. They can run any command your user account can, in any folder. Point them only at work you're happy for an agent to do unattended.
 
 ## Use it from your phone with Tailscale
 
-<img src="docs/images/phone.png" alt="A coordinator's report on a phone" width="260" align="right">
+<img src="docs/images/phone.png" alt="A coordinator's report on a phone, with a decision card to answer above the reply box" width="260" align="right">
 
 The server only listens on this machine (`127.0.0.1`). To reach it from your phone or another computer, use [Tailscale](https://tailscale.com):
 
@@ -101,14 +121,14 @@ The server only listens on this machine (`127.0.0.1`). To reach it from your pho
    tailscale serve --bg 3001
    ```
 
-   With the Mac App Store version of Tailscale, `tailscale` is not on your PATH; use `/Applications/Tailscale.app/Contents/MacOS/Tailscale` in its place. **Settings → Access** shows the command with the right path for your machine; if something else is already served on your Tailscale address, it gives an `--https=<port>` form that leaves it alone.
+   With the Mac App Store version of Tailscale, `tailscale` is not on your PATH; use `/Applications/Tailscale.app/Contents/MacOS/Tailscale` in its place. **Settings → System → Access** shows the command with the right path for your machine; if something else is already served on your Tailscale address, it gives an `--https=<port>` form that leaves it alone.
 
    It prints an address like `https://your-machine.your-tailnet.ts.net`. Tailscale forwards it to Lattice, over HTTPS, and only devices on your tailnet can reach it.
 3. Open that address on your phone. In Safari or Chrome you can add it to your home screen.
 
 Anyone on your tailnet who can open that address can run agents as you, so check your tailnet's sharing and access rules. `tailscale serve reset` turns it off. Lattice has no login of its own yet: don't bind it to `0.0.0.0` or put it on the public internet.
 
-**Settings → Access** shows the addresses Lattice can see and the command for your port.
+**Settings → System → Access** shows the addresses Lattice can see and the command for your port.
 
 ## Configuration
 
@@ -122,20 +142,20 @@ Anyone on your tailnet who can open that address can run agents as you, so check
 | `server.defaultPermissionMode` | Claude permission mode: `default` (ask), `acceptEdits`, `bypassPermissions`, `plan`, `auto` |
 | `server.workerPermissionMode` | Permission mode for Claude workers a coordinator starts (default `auto`) |
 | `coordinator.provider` | `claude` or `codex`: which one the Coordinator choice starts on |
-| `feedback.enabled` | Whether you can send feedback about Lattice (default on; the switch in Settings → General) |
+| `feedback.enabled` | Whether you can send feedback about Lattice (default on; the switch in Settings → System) |
 | `feedback.collectorUrl` | Where feedback goes; a fork running its own feedback collector points this at it |
 
 Asking for permission (`default` mode) needs Lattice to register hooks in `~/.claude/settings.json`. It only does that for the instance you allow; see [docs/host-integration-marker.md](docs/host-integration-marker.md).
 
 ## Feedback
 
-Feedback is on by default and nothing is sent until you press Send. The first send runs one check that you are a person; after that each message sends with one click. Switch it off in Settings → General. The Feedback button on a session, the phone menu and Settings → General open a form that shows exactly what will be sent. Agents can propose feedback with `lattice feedback "…" --session <conv-id>`; that only saves a draft, which appears as a card in your chat (a worker's in its project's chat) for you to send, edit or reject.
+Feedback is on by default and nothing is sent until you press Send. The first send runs one check that you are a person; after that each message sends with one click. Switch it off in Settings → System. The Feedback button on a session, the phone menu and Settings → System open a form that shows exactly what will be sent. Agents can propose feedback with `lattice feedback "…" --session <conv-id>`; that only saves a draft, which appears as a card in your chat (a worker's in its project's chat) for you to send, edit or reject.
 
-Whoever runs the collector reads what arrives in their own Lattice: put `{"collectorUrl": "https://…", "readToken": "…"}` in `~/.lattice-app/feedback-inbox.json` with mode 600, and a Feedback inbox appears in the sidebar. Without that file there is no inbox.
+Whoever runs the collector reads what arrives in their own Lattice: put `{"collectorUrl": "https://…", "readToken": "…"}` in `~/.lattice-app/feedback-inbox.json` with mode 600, and a Feedback tab appears in the Inbox. Without that file there is no Feedback tab.
 
 ## Plugins
 
-A plugin adds a feature to your own Lattice without it being part of Lattice for everyone: a page with a sidebar link, server routes and background work, sessions it starts, and confirm cards whose answer runs its code. Install one into `~/.lattice-app/plugins` (`npm install --prefix ~/.lattice-app/plugins <package>`), name it in `config.json` as `"plugins": ["<package>"]`, and restart Lattice. Settings → General lists the plugins Lattice found, and why any did not load.
+A plugin adds a feature to your own Lattice without it being part of Lattice for everyone: a page with a sidebar link, server routes and background work, sessions it starts, and confirm cards whose answer runs its code. Install one into `~/.lattice-app/plugins` (`npm install --prefix ~/.lattice-app/plugins <package>`), name it in `config.json` as `"plugins": ["<package>"]`, and restart Lattice. Settings → System lists the plugins Lattice found, and why any did not load.
 
 A plugin runs with all of Lattice's access to your sessions, files and keys, so install only ones you trust. Lattice loads only the plugins `config.json` names, and only from `~/.lattice-app/plugins`. To write one, see [packages/plugin-kit](packages/plugin-kit/README.md).
 
@@ -188,7 +208,7 @@ pnpm test             # Playwright behavioural tests (needs `npx playwright inst
 pnpm dev              # server with reload on change, from source
 ```
 
-`pnpm dev` runs from `src/` under `tsx` and reloads on changes. A clone never checks for new versions; start it with `LATTICE_UPDATE_PREVIEW=0.11.0` to see the update notice, with sample notes and an Update button that installs nothing. On Linux, `pnpm service:setup` installs optional systemd user services; the other `service:*` scripts manage them.
+`pnpm dev` runs from `src/` under `tsx` and reloads on changes. A clone never checks for new versions; start it with `LATTICE_UPDATE_PREVIEW=0.12.0` to see the update notice, with sample notes and an Update button that installs nothing. On Linux, `pnpm service:setup` installs optional systemd user services; the other `service:*` scripts manage them.
 
 ## Licence
 

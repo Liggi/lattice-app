@@ -18,6 +18,7 @@ import { MapCanvasPage } from './components/LearningMap/MapCanvasPage';
 import { InboxPage } from './components/Inbox/InboxPage';
 import { RunningPage } from './components/Running/RunningPage';
 import { RunningLab } from './components/Running/RunningLab';
+import { SettingsIndexRedirect, SettingsPage } from './components/Settings/SettingsPage';
 import { PluginsProvider } from './plugins/PluginsContext';
 import { PluginPageView } from './plugins/PluginPageView';
 import { CommandPaletteProvider } from './components/CommandPalette/CommandPalette';
@@ -281,6 +282,14 @@ function ChatApp(): JSX.Element {
                       <Route path="/running" element={
                         <Layout>
                           <RunningWrapper />
+                        </Layout>
+                      } />
+                      <Route path="/settings" element={
+                        <SettingsIndexRedirect />
+                      } />
+                      <Route path="/settings/:section" element={
+                        <Layout>
+                          <SettingsPage />
                         </Layout>
                       } />
                       <Route path="/p/run-monitor" element={

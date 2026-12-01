@@ -45,8 +45,10 @@ export interface AppConfig {
   generation?: GenerationConfig;
   coordinator?: CoordinatorConfig;
   gemini?: SecretKeyConfig;
+  openai?: SecretKeyConfig;
+  antigravity?: { googleCloudProject?: string; googleCloudLocation?: string };
   /** Runtime-only `keySource`: where the key Lattice uses comes from, set here or outside Settings. */
-  typesafe?: SecretKeyConfig & { keySource?: 'config' | 'env' | 'file' | null };
+  typesafe?: SecretKeyConfig & { keySource?: 'config' | 'env' | 'file' | 'missing-file' | null; apiKeyFile?: string };
   server?: {
     systemPrompt?: string;
     host?: string;
@@ -55,6 +57,10 @@ export interface AppConfig {
     claudeAuthMode?: 'cli' | 'api-key';
     defaultPermissionMode?: string;
     defaultModel?: string;
+    defaultProvider?: 'claude' | 'codex' | 'antigravity' | 'inkling' | 'endpoint';
+    defaultCodexModel?: string;
+    defaultAntigravityModel?: string;
+    defaultEndpointModel?: string;
     defaultWorkingDirectory?: string;
     tailscaleIp?: string;
     tailscaleCli?: string;

@@ -177,7 +177,7 @@ function budgetTone(gemini: PlanUsage['gemini'], b: GeminiBudget): { text: strin
 const RING_STROKE = { 'text-fg': 'stroke-fg-2', 'text-amber-400': 'stroke-amber-400', 'text-rose-300': 'stroke-rose-400' } as Record<string, string>;
 
 /** Header ring sizes in CSS pixels: the outer ring, the inner ring inside it, and the logo in the middle. */
-const RING = { size: 40, outer: { radius: 18.5, width: 2.5 }, inner: { radius: 13.75, width: 2.5 }, logo: 14, soloLogo: 16 };
+const RING = { size: 40, outer: { radius: 18.875, width: 1.75 }, inner: { radius: 15.125, width: 1.75 }, logo: 14, soloLogo: 16 };
 
 interface Arc { percent: number; stroke: string; radius: number; width: number }
 

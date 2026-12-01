@@ -5,7 +5,7 @@
 
 import { Router } from 'express';
 import { asyncHandler } from '@/middleware/error-handler.js';
-import { collectJobsFeed, stopUnifiedJob } from '@/services/sessions/job-registry.js';
+import { collectJobsFeed, dismissFailure, stopUnifiedJob } from '@/services/sessions/job-registry.js';
 import { ProgressError } from '@/services/sessions/job-progress.js';
 
 export function createJobsRoutes(): Router {
@@ -13,6 +13,11 @@ export function createJobsRoutes(): Router {
 
   router.get('/', asyncHandler(async (_req, res) => {
     res.json(await collectJobsFeed());
+  }));
+
+  router.post('/:id/dismiss', asyncHandler(async (req, res) => {
+    dismissFailure(req.params.id);
+    res.json({ ok: true });
   }));
 
   router.post('/:id/stop', asyncHandler(async (req, res) => {

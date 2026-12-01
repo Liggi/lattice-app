@@ -4,8 +4,11 @@
  * mention, replaces one it did, and removes one sent as null.
  */
 
+import express from 'express';
+import request from 'supertest';
 import { describe, expect, it } from 'vitest';
-import { normalizeSecretUpdates, publicConfig } from '../../src/routes/system/config.routes.js';
+import { createConfigRoutes, normalizeSecretUpdates, publicConfig } from '../../src/routes/system/config.routes.js';
+import type { ConfigService } from '../../src/services/infrastructure/config-service.js';
 import type { LatticeConfig } from '../../src/types/config.js';
 
 const SAVED_KEY = 'sk-ant-MARKER-saved-key';
@@ -66,5 +69,44 @@ describe('config secrets', () => {
     expect(edit({ ...base, apiKey: ' new-key ' })).toEqual([{ ...base, apiKey: 'new-key' }]);
     expect(edit({ ...base, apiKey: null })).toEqual([base]);
     expect(edit({ ...base, id: 'ep-b' })).toEqual([{ ...base, id: 'ep-b' }]);
+  });
+});
+
+describe('secrets anywhere in the config', () => {
+  // Shapes a real config.json carries outside the typed surface: plugins and integrations add their own.
+  const sprawling = {
+    ...current,
+    openai: { apiKey: 'sk-MARKER-openai', model: 'gpt-x' },
+    openaiLive: { apiKey: 'sk-MARKER-live' },
+    license: { key: 'MARKER-license' },
+    x: { bearerToken: 'MARKER-x-bearer', clientId: 'public-client', clientSecret: 'MARKER-x-secret', userTokens: { accessToken: 'MARKER-a', refreshToken: 'MARKER-r', expiresAt: 1 } },
+    interface: { colorScheme: 'dark', language: 'en', notifications: { webPush: { vapidPublicKey: 'public-vapid', vapidPrivateKey: 'MARKER-vapid' } } },
+    claudeEndpoints: [{ id: 'ep-a', baseUrl: 'http://127.0.0.1:8080', model: 'qwen3-coder', apiKey: 'MARKER-endpoint', contextWindow: 200000 }],
+  } as unknown as LatticeConfig;
+
+  it('withholds every credential, wherever it sits, and keeps what is public', () => {
+    const shown = publicConfig(sprawling) as Record<string, Record<string, unknown>>;
+    expect(JSON.stringify(shown)).not.toContain('MARKER');
+    expect(shown.openai).toEqual({ apiKeyConfigured: true, model: 'gpt-x' });
+    expect(shown.license).toEqual({ keyConfigured: true });
+    expect(shown.x).toEqual({ bearerTokenConfigured: true, clientId: 'public-client', clientSecretConfigured: true, userTokensConfigured: true });
+    expect((shown.interface.notifications as { webPush: unknown }).webPush).toEqual({ vapidPublicKey: 'public-vapid', vapidPrivateKeyConfigured: true });
+    expect((shown.claudeEndpoints as unknown as Array<Record<string, unknown>>)[0]).toMatchObject({ contextWindow: 200000, apiKeyConfigured: true });
+  });
+
+  it('keeps a saved OpenAI key the page did not mention', () => {
+    expect(normalizeSecretUpdates({ openai: { model: 'gpt-y' } } as Partial<LatticeConfig>, sprawling).openai)
+      .toEqual({ apiKey: 'sk-MARKER-openai', model: 'gpt-y' });
+  });
+
+  it('serves the config only to the Lattice page or a non-browser caller', async () => {
+    const service = { getConfig: () => sprawling } as unknown as ConfigService;
+    const app = express().use('/api/config', createConfigRoutes(service));
+    const crossSite = await request(app).get('/api/config').set('Sec-Fetch-Site', 'cross-site');
+    expect(crossSite.status).toBe(403);
+    expect(JSON.stringify(crossSite.body)).not.toContain('qwen3');
+    const page = await request(app).get('/api/config').set('Sec-Fetch-Site', 'same-origin');
+    expect(page.status).toBe(200);
+    expect(JSON.stringify(page.body)).not.toContain('MARKER');
   });
 });

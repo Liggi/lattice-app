@@ -4,9 +4,9 @@
  * server builds it (`services/sessions/inbox-feed.ts`); the Inbox page draws it.
  */
 
-export type InboxItemKind = 'decision' | 'call' | 'stalled-job' | 'failed-run' | 'failing-pr';
+export type InboxItemKind = 'decision' | 'stalled-job' | 'failed-run' | 'failing-pr';
 export type InboxGlyphKind = 'decision' | 'failed' | 'stalled' | 'waiting';
-/** What the human has to supply on an ask (`decision` or `call`), following Ash Fleet's five request kinds. */
+/** What the human has to supply on a `decision` card, one of five request kinds. */
 export const INBOX_REQUEST_KINDS = ['go-ahead', 'decision', 'review', 'access', 'info'] as const;
 export type InboxRequestKind = (typeof INBOX_REQUEST_KINDS)[number];
 
@@ -45,7 +45,7 @@ export interface InboxArtifact {
 export interface InboxItem {
   id: string;
   kind: InboxItemKind;
-  /** What the user needs to supply when `kind` is `decision` or `call`. */
+  /** What the user needs to supply when `kind` is `decision`. */
   requestKind?: InboxRequestKind;
   glyph: InboxGlyphKind;
   priority: boolean;
@@ -76,17 +76,10 @@ export interface InboxItem {
         kind: 'decision';
         decisionId: string;
         question: string;
+        /** Empty on an `info` or `access` card the user answers in their own words. */
         options: InboxOption[];
         threadSeq?: number;
         canPark?: boolean;
-      }
-    | {
-        kind: 'thread';
-        threadSeq: number;
-        question: string;
-        askText?: string | null;
-        canPark: boolean;
-        canDismiss: boolean;
       }
     | {
         kind: 'retry';

@@ -191,6 +191,7 @@ export function formatJobDetail(job: JobRecord, now = Date.now()): string {
   lines.push(`State:      ${stateTag(job.state)}${job.stateReason ? ` — ${job.stateReason}` : ''}`);
   lines.push(`ID:         ${job.id}`);
   lines.push(`Source:     ${job.providerLabel}`);
+  if (job.why) lines.push(`Why:        ${job.why}`);
   if (job.project) {
     lines.push(`Project:    ${job.project.name}${job.session ? ` (${job.session})` : ''}`);
   } else if (job.session) {

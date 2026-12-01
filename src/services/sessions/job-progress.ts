@@ -74,6 +74,8 @@ export interface JobProgress {
   total: number;
   /** Optional unit name ("conversations", "files", "examples"). */
   unit?: string;
+  /** Why the job is running, in one plain line, as the agent said when it started it. */
+  why?: string;
   /** Items cleanly skipped or filtered out during the run. */
   skipped?: number;
   /** Per-item failures recorded during the run. */
@@ -126,6 +128,7 @@ export interface JobStart {
   source: JobSource;
   total: number;
   unit?: string;
+  why?: string;
   totalFrom?: string;
   pid?: number;
   pgid?: number;
@@ -168,6 +171,8 @@ const KEEP_UNREPORTED_MS = 3 * 60 * 60_000;
 /** Moves kept per job: enough for the recent rate, small enough for the file. */
 const MAX_SAMPLES = 60;
 const MAX_LABEL = 80;
+/** A reason is one line under the job's title; longer is cut at a word. */
+export const MAX_WHY = 200;
 /** Why an open hand-reported job ended when Lattice started counting jobs itself. */
 export const HAND_REPORTED_REASON = 'Its count was typed in by hand, which Lattice no longer follows.';
 
@@ -177,6 +182,16 @@ export const PROGRESS_GONE = 'lattice progress no longer takes counts: Lattice c
   + 'Start it once with lattice job start, naming where its count lives (--files, --lines or --command) and its total, '
   + 'and Lattice reads it every 30 seconds (lattice job --help). '
   + 'Work with nothing Lattice can read, such as items you do by hand in your own turn, stays off Running: do not report it.';
+
+/** A reason as one trimmed line of at most MAX_WHY characters, or undefined when blank. */
+export function oneLineWhy(why: string | undefined | null): string | undefined {
+  const line = why?.replace(/\s+/g, ' ').trim();
+  if (!line) return undefined;
+  if (line.length <= MAX_WHY) return line;
+  const cut = line.slice(0, MAX_WHY - 1);
+  const space = cut.lastIndexOf(' ');
+  return `${(space > MAX_WHY / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
+}
 
 export class JobProgressStore {
   /**
@@ -208,6 +223,7 @@ export class JobProgressStore {
       source: input.source,
       total: input.total,
       ...(input.unit ? { unit: input.unit } : {}),
+      ...(oneLineWhy(input.why) ? { why: oneLineWhy(input.why) } : {}),
       ...(input.totalFrom ? { totalFrom: input.totalFrom } : {}),
       ...(input.pid !== undefined ? { pid: input.pid } : {}),
       ...(input.pgid !== undefined ? { pgid: input.pgid } : {}),

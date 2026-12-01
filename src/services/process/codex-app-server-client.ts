@@ -110,7 +110,7 @@ export function isCodexRpcRefusal(error: unknown): boolean {
 
 /**
  * Models marked apiKeyBilled run on this provider: the OpenAI API with the key
- * saved in Settings → Providers, passed in an env var of its own because
+ * saved in Settings → Models, passed in an env var of its own because
  * OPENAI_API_KEY is removed to keep every other model on the ChatGPT plan.
  */
 const API_KEY_ENV = 'LATTICE_CODEX_OPENAI_API_KEY';

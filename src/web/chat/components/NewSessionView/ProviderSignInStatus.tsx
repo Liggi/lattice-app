@@ -1,6 +1,6 @@
 /**
  * One line on the first screen when the provider about to start is not ready,
- * linking to Settings → Providers. Nothing is shown when it is signed in.
+ * linking to Settings → Models. Nothing is shown when it is signed in.
  */
 
 import React, { type JSX } from 'react';

@@ -3,8 +3,9 @@
 /**
  * The Inbox lists what waits on the user across projects. Priority shows only
  * the priority rows, All shows every one; the detail pane carries real
- * actions: an answer is held with Undo, a failed run retries, and a thread can
- * be parked.
+ * actions: an answer is held with Undo, a failed run retries, and a card's
+ * thread can be parked. Every question is a `lattice ask` card; an open-ended
+ * one (`info`, `access`) has no options and is answered in the reply box.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -29,9 +30,10 @@ const items: InboxItem[] = [
     action: { kind: 'retry', errorMessage: 'spawn ENOENT' },
   },
   {
-    id: 't1', kind: 'call', glyph: 'waiting', priority: false, conversationId: 'conv-c', projectTitle: 'Billing',
-    title: 'Billing webhook', reason: 'Cut-over date', since: NOW - 5 * 3_600_000,
-    action: { kind: 'thread', threadSeq: 42, question: 'When do we cut over?', askText: 'Either Monday or Thursday.', canPark: true, canDismiss: true },
+    id: 't1', kind: 'decision', requestKind: 'info', glyph: 'decision', priority: false, conversationId: 'conv-c', projectTitle: 'Billing',
+    title: 'Billing webhook', reason: 'Asks you to decide', since: NOW - 5 * 3_600_000,
+    context: ['The new webhook is ready; only the cut-over day is open'],
+    action: { kind: 'decision', decisionId: 'dec-2', question: 'When do we cut over?', options: [], threadSeq: 42, canPark: true },
   },
 ];
 const feed: InboxFeedResponse = { items, priorityCount: 2, totalCount: 3, generatedAt: NOW };
@@ -41,12 +43,6 @@ const failingPr: InboxItem = {
   title: 'Report session length percentiles', reason: 'Checks failing', since: NOW - 30 * 60_000,
   href: 'https://github.com/o/web-app/pull/3575', pr: { repo: 'web-app', number: 3575, failedChecks: ['typecheck', 'lint'] },
   action: { kind: 'open', label: 'Open PR' },
-};
-const structuredCall: InboxItem = {
-  id: 't2', kind: 'call', glyph: 'decision', priority: true, conversationId: 'conv-e', projectTitle: 'Alerts',
-  title: 'Stall alerts', reason: 'Waiting on you', since: NOW - 60_000,
-  action: { kind: 'thread', threadSeq: 7, question: 'Two calls on stall alerts', canPark: true, canDismiss: true,
-    askText: 'Before the worker ships. 1. Reset the stall timer on restart? Recommendation: Yes. 2. Page on the first stall? Recommendation: After two in a row' },
 };
 const stalledJob: InboxItem = {
   id: 's1', kind: 'stalled-job', glyph: 'stalled', priority: true, conversationId: 'conv-f', projectTitle: 'Release Board',
@@ -107,7 +103,8 @@ describe('inbox view helpers', () => {
     expect(rowWhy(failingPr)).toBe('Checks failing: typecheck, lint');
     expect(kindLabel(items[0])).toBe('Decision');
     expect(rowWhy(items[0])).toBe('Recommended: Keep 5m cap');
-    expect(rowWhy(items[2])).toBe('When do we cut over?');
+    expect(kindLabel(items[2])).toBe('Info');
+    expect(rowWhy(items[2])).toBe('The new webhook is ready; only the cut-over day is open');
     expect(rowWhy(stalledJob)).toBe(`Stopped moving at ${(1254).toLocaleString()} of ${(1723).toLocaleString()}`);
     expect(jobCount(stalledJob)).toEqual({ done: 1254, total: 1723 });
   });
@@ -161,26 +158,25 @@ describe('InboxView', () => {
     await waitFor(() => expect(calls[0]?.url).toBe('/api/conv/conv-b/retry'));
   });
 
-  it('answers a free-text thread ask in its own box, held under the words sent', async () => {
+  it('shows an open-ended card as context and a reply box, with no options, and sends the words as its answer', async () => {
     renderInbox();
     fireEvent.click(screen.getByRole('tab', { name: /All/ }));
     fireEvent.click(document.querySelector('[data-inbox-row="t1"]')!);
     const detail = screen.getByTestId('inbox-detail');
-    expect(within(detail).getByText('Either Monday or Thursday.')).toBeTruthy();
-    expect(within(detail).queryByTestId('inbox-reply')).toBeNull();
-    fireEvent.change(within(detail).getByLabelText('Answer Billing…'), { target: { value: 'Thursday' } });
-    fireEvent.click(within(detail).getByTestId('ask-send'));
-    await waitFor(() => expect(calls[0]?.body).toEqual({ target: { kind: 'thread', thread: 42 }, text: 'Thursday' }));
+    expect(within(detail).getByRole('heading', { name: 'When do we cut over?' })).toBeTruthy();
+    expect(within(detail).getByTestId('inbox-context').textContent).toContain('only the cut-over day is open');
+    expect(within(detail).queryByRole('group', { name: 'Options' })).toBeNull();
+    expect(within(detail).queryAllByTestId('inbox-option')).toHaveLength(0);
+    expect(within(detail).getByRole('button', { name: 'Park' })).toBeTruthy();
+    expect(within(detail).getByRole('button', { name: 'Dismiss' })).toBeTruthy();
+    // Enter on the list has nothing to take blind: there is no recommended option.
+    fireEvent.keyDown(window, { key: 'Enter' });
+    expect(calls).toEqual([]);
+    const reply = within(detail).getByLabelText('Reply to Billing');
+    fireEvent.change(reply, { target: { value: 'Thursday' } });
+    fireEvent.keyDown(reply, { key: 'Enter' });
+    await waitFor(() => expect(calls[0]).toEqual({ url: '/api/conv/conv-c/project/replies', body: { target: { kind: 'answer', decision: 'dec-2' }, text: 'Thursday' } }));
     await waitFor(() => expect(screen.getByTestId('inbox-outcome').textContent).toContain('Thursday'));
-  });
-
-  it('lays a numbered thread ask out as questions and sends the recommendations', async () => {
-    const detail = renderOne(structuredCall);
-    expect(within(detail).getAllByTestId('ask-question')).toHaveLength(2);
-    fireEvent.click(within(detail).getByTestId('ask-send'));
-    await waitFor(() => expect(calls[0]?.url).toBe('/api/conv/conv-e/project/replies'));
-    expect(calls[0]?.body).toMatchObject({ target: { kind: 'thread', thread: 7 } });
-    expect(String((calls[0]?.body as { text: string }).text)).toMatch(/^1\. Yes\n2\. After two in a row$/);
   });
 
   it('names a failing pull request\'s checks, links to it, asks the project to fix it and clears the card with Undo', async () => {
@@ -198,7 +194,7 @@ describe('InboxView', () => {
     await waitFor(() => expect(inboxCalls()[1]).toEqual({ url: '/api/inbox/restore', body: { id: 'p1' } }));
   });
 
-  it('parks a thread with Park', async () => {
+  it('parks the thread a card is about with Park', async () => {
     renderInbox();
     fireEvent.click(screen.getByRole('tab', { name: /All/ }));
     fireEvent.click(document.querySelector('[data-inbox-row="t1"]')!);
@@ -239,24 +235,6 @@ describe('InboxView', () => {
     await waitFor(() => expect(calls[0]).toEqual({
       url: '/api/conv/conv-r/project/replies',
       body: { target: { kind: 'answer', decision: 'dec-draft' }, text: 'Send DM to Sam\n\nEdited draft:\nEdited draft text' },
-    }));
-  });
-
-  it('parses a single-question numbered thread ask onto a unified one-click Recommended card', async () => {
-    const singleCall: InboxItem = {
-      id: 't-single', kind: 'call', glyph: 'decision', priority: true,
-      conversationId: 'conv-s', projectTitle: 'Sandbox', title: 'Merge pacing', reason: 'Waiting on you',
-      since: NOW - 60_000,
-      action: {
-        kind: 'thread', threadSeq: 14, question: 'Drop the 6m merge gap?', canPark: true, canDismiss: true,
-        askText: 'CI queue stayed empty for 48h. 1. Drop the 6-minute merge gap? Recommendation: Verify and drop 6m gap',
-      },
-    };
-    const detail = renderOne(singleCall);
-    fireEvent.click(within(detail).getByTestId('inbox-accept-rec'));
-    await waitFor(() => expect(calls[0]).toEqual({
-      url: '/api/conv/conv-s/project/replies',
-      body: { target: { kind: 'thread', thread: 14 }, text: 'Verify and drop 6m gap' },
     }));
   });
 

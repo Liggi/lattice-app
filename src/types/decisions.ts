@@ -70,6 +70,13 @@ export interface DecisionJudgedData {
 
 export const DECISION_MIN_OPTIONS = 2;
 export const DECISION_MAX_OPTIONS = 4;
+/** Request kinds whose card may carry no options: an open-ended question answered in the user's own words. */
+export const OPEN_ENDED_REQUEST_KINDS = ['info', 'access'] as const;
+
+/** Whether a card of this kind may be asked with no options. */
+export function allowsNoOptions(requestKind: string | undefined): boolean {
+  return (OPEN_ENDED_REQUEST_KINDS as readonly string[]).includes(requestKind ?? '');
+}
 
 /** Pending questions from Claude's AskUserQuestion, answered through the SDK permission bridge. */
 export const CLAUDE_QUESTION_ID_PREFIX = 'claude-question-';

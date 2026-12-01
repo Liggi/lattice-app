@@ -51,35 +51,75 @@ function sendersTo(conversationId: string): string[] {
  * cost 2.5s a boot from a cold cache (2026-09-30), so the map is built once
  * and rebuilt only when the index count of dispatch events changes.
  */
-let dispatchCache: { db: Database.Database; count: number; tasks: Map<string, string> } | null = null;
+let dispatchCache: {
+  db: Database.Database;
+  count: number;
+  tasks: Map<string, string>;
+  /** Every task each worker was given, oldest first, with when it was given. */
+  history: Map<string, Array<{ at: number; task: string }>>;
+} | null = null;
 
 function dispatchedTasks(senders: readonly string[]): Map<string, string> {
   if (senders.length === 0) return new Map();
+  const cache = readDispatches();
+  const tasks = new Map<string, string>();
+  for (const sender of senders) {
+    const task = cache.tasks.get(sender);
+    if (task) tasks.set(sender, task);
+  }
+  return tasks;
+}
+
+function readDispatches(): NonNullable<typeof dispatchCache> {
   const database = db();
   const { count } = database.prepare(
     `SELECT COUNT(*) AS count FROM harness_events WHERE type IN ('worker:started', 'worker:reassigned')`,
   ).get() as { count: number };
   if (dispatchCache?.db !== database || dispatchCache.count !== count) {
     const rows = database.prepare(
-      `SELECT json_extract(data, '$.worker') AS worker, json_extract(data, '$.task') AS task FROM harness_events
+      `SELECT json_extract(data, '$.worker') AS worker, json_extract(data, '$.task') AS task, timestamp AS at FROM harness_events
         WHERE type IN ('worker:started', 'worker:reassigned')
         ORDER BY seq ASC`,
-    ).all() as Array<{ worker: string | null; task: string | null }>;
+    ).all() as Array<{ worker: string | null; task: string | null; at: number }>;
     const latest = new Map<string, string | null>();
-    for (const row of rows) if (row.worker) latest.set(row.worker, row.task);
+    const history = new Map<string, Array<{ at: number; task: string }>>();
+    for (const row of rows) {
+      if (!row.worker) continue;
+      latest.set(row.worker, row.task);
+      const trimmed = row.task?.trim();
+      if (trimmed) history.set(row.worker, [...(history.get(row.worker) ?? []), { at: row.at, task: trimmed }]);
+    }
+    for (const given of history.values()) given.sort((a, b) => a.at - b.at);
     const tasks = new Map<string, string>();
     for (const [worker, task] of latest) {
       const trimmed = task?.trim();
       if (trimmed) tasks.set(worker, trimmed);
     }
-    dispatchCache = { db: database, count, tasks };
+    dispatchCache = { db: database, count, tasks, history };
   }
-  const tasks = new Map<string, string>();
-  for (const sender of senders) {
-    const task = dispatchCache.tasks.get(sender);
-    if (task) tasks.set(sender, task);
-  }
-  return tasks;
+  return dispatchCache;
+}
+
+/**
+ * The task a worker was on at a moment: the last one it was given by then, or
+ * its first when the moment is before any. Null for a session no coordinator
+ * dispatched.
+ */
+export type WorkerTaskAt = (sessionId: string, at: number) => string | null;
+
+/** Reads the dispatch events once and answers `WorkerTaskAt` from them. */
+export function dispatchedTaskLookup(): WorkerTaskAt {
+  const { history } = readDispatches();
+  return (sessionId, at) => {
+    const given = history.get(sessionId);
+    if (!given?.length) return null;
+    let task = given[0].task;
+    for (const entry of given) {
+      if (entry.at > at) break;
+      task = entry.task;
+    }
+    return task;
+  };
 }
 
 /**

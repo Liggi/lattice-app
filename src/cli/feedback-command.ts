@@ -59,6 +59,6 @@ export async function runFeedbackCommand(args: string[]): Promise<void> {
   if (!response.ok) fail(body.error ?? `the server answered ${response.status}.`);
   process.stdout.write(
     `Saved feedback draft ${body.id} for the user to review. Nothing has been sent; only the user can send it. `
-    + (session ? 'It appears as a card in the chat they are reading.\n' : 'It is listed in Settings → General.\n'),
+    + (session ? 'It appears as a card in the chat they are reading.\n' : 'It is listed in Settings → System.\n'),
   );
 }

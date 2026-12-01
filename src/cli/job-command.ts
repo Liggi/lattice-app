@@ -9,7 +9,7 @@ import { serverAuthHeaders } from './server-auth.js';
 import { readServerAddress } from './session-commands.js';
 
 export const JOB_USAGE = `  lattice job start --session <conv-id> "<label>" (--files '<glob>' | --lines <file> [--match <regex>] | --command '<prints a number>' [--every 2m])
-                    (--total <n> | --total-lines <input file>) [--pid <pid>] [--each <time>]
+                    (--total <n> | --total-lines <input file>) [--pid <pid>] [--each <time>] [--why "<reason>"]
   lattice job stop --session <conv-id> "<label>" "<why>"
       Start a long job (a backfill, a scan, a batch of runs: anything that
       takes more than a few minutes and finishes items one at a time) that
@@ -44,11 +44,27 @@ export const JOB_USAGE = `  lattice job start --session <conv-id> "<label>" (--f
       rather than counting by hand. Work with nothing Lattice can read, such
       as items you do yourself in your own turn, stays off Running: do not
       start a job for it.
+      --why (or --context) says in one plain line why the job is running,
+      such as "Checks the new prompt against last week's failures"; the user
+      sees it under the job's title. Without it, Jobs shows the task you
+      were dispatched on.
       Stop a job you give up on or replace with lattice job stop, saying why.
       A job still running when your turn ends with nothing running or armed
       and no "Waiting on:" in your report is marked stopped, unless its
       --pid process is still running.
 `;
+
+/** Flags that take the one-line reason a job is running; `--context` is an alias of `--why`. */
+export const WHY_FLAGS = ['--why', '--context'] as const;
+
+/** The reason given with --why or --context, trimmed; an error message when both are given and differ. */
+export function whyFromFlags(flags: Record<string, string>): { why?: string; error?: string } {
+  const why = flags['--why']?.trim();
+  const context = flags['--context']?.trim();
+  if (why && context && why !== context) return { error: 'give the reason once: --why or --context, not both.' };
+  const reason = why || context;
+  return reason ? { why: reason } : {};
+}
 
 function fail(message: string): never {
   process.stderr.write(`lattice job: ${message}\n`);
@@ -99,7 +115,7 @@ export async function runJobCommand(args: string[]): Promise<void> {
   if (verb !== 'start' && verb !== 'stop') fail(`unknown verb ${verb}.\n\nUsage:\n${JOB_USAGE}`);
   const flags: Record<string, string> = {};
   const words: string[] = [];
-  const withValue = new Set(['--session', '--files', '--lines', '--match', '--command', '--every', '--total', '--total-lines', '--pid', '--each']);
+  const withValue = new Set(['--session', '--files', '--lines', '--match', '--command', '--every', '--total', '--total-lines', '--pid', '--each', ...WHY_FLAGS]);
   for (let i = 1; i < args.length; i++) {
     const arg = args[i];
     if (withValue.has(arg)) {
@@ -123,10 +139,13 @@ export async function runJobCommand(args: string[]): Promise<void> {
 
   const label = words.join(' ');
   if (!label.trim()) fail(`no label.\n\nUsage:\n${JOB_USAGE}`);
+  const reason = whyFromFlags(flags);
+  if (reason.error) fail(reason.error);
   const cwd = process.cwd();
   const at = (file: string) => path.resolve(cwd, file);
   const answer = await post(session, 'jobs', {
     label,
+    ...(reason.why ? { why: reason.why } : {}),
     ...(flags['--files'] !== undefined ? { files: at(flags['--files']) } : {}),
     ...(flags['--lines'] !== undefined ? { lines: at(flags['--lines']) } : {}),
     ...(flags['--match'] !== undefined ? { match: flags['--match'] } : {}),

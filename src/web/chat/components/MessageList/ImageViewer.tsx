@@ -99,6 +99,10 @@ export function ViewableImage({ src, alt, children, className, notes, size }: {
         onClick={(e) => {
           if (!src || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
           e.preventDefault();
+          const sel = window.getSelection();
+          if (sel && !sel.isCollapsed && (e.currentTarget.contains(sel.anchorNode) || !sel.toString().trim())) {
+            sel.removeAllRanges();
+          }
           setSeries(seriesFor(e.currentTarget));
         }}
       >

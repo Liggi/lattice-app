@@ -103,7 +103,7 @@ const logger = createLogger('CodexProcessAdapter');
 const DEFAULT_CODEX_MODEL = DEFAULT_CODEX_MODEL_ID;
 const DEFAULT_REASONING_EFFORT = 'xhigh';
 export const CODEX_NOT_SIGNED_IN_MESSAGE =
-  'Codex is not signed in. Sign in from Settings → Providers → Codex, then send again.';
+  'Codex is not signed in. Sign in from Settings → Models → OpenAI, then send again.';
 
 /**
  * `account/read` answers with no account when auth.json is missing or empty.

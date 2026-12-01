@@ -121,36 +121,70 @@ describe('the note route', () => {
     expect((await note({ kind: 'update', text: long, ref: id })).status).toBe(200);
     // A decision someone else owes is not the user's move.
     expect((await note({ kind: 'update', text: long, ref: id, waitingOn: { kind: 'decision', text: "Gui's OK" } })).status).toBe(200);
-    const refused = await note({ kind: 'update', text: long, ref: id, owner: { kind: 'user' } });
+    const refused = await note({ kind: 'update', text: long, ref: id, owner: { kind: 'user' }, waitingOn: null });
     expect(refused.status).toBe(400);
-    expect(refused.body.error).toContain('--ask');
-    await note({ kind: 'update', text: '', ref: id, owner: { kind: 'user' }, ask: 'Is Gui happy with the beta?' });
+    expect(refused.body.error).toContain('lattice ask --thread');
+    await note({ kind: 'update', text: '', ref: id, owner: { kind: 'user' }, waitingOn: null });
     expect((await note({ kind: 'update', text: long, ref: id })).status).toBe(400);
     expect((await note({ kind: 'update', text: 'x'.repeat(160), ref: id })).status).toBe(200);
   });
 
-  it('refuses a hand-over to the user on a decision without an ask, and nothing else for want of one', async () => {
+  it('refuses --ask as retired, saying how to ask with a card instead', async () => {
     const id = (await note({ kind: 'open', text: 'the war redesign', owner: { kind: 'coordinator' } })).body.seq as number;
-    const handOver = { kind: 'update', text: 'draft 2', ref: id, owner: { kind: 'user' }, waitingOn: { kind: 'decision', text: 'five answers' } };
-    const refused = await note(handOver);
-    expect(refused.status).toBe(400);
-    expect(refused.body.error).toContain('--ask');
-    expect((await note({ ...handOver, ask: '1. Backstop? 2. Sleep or destroy?' })).status).toBe(200);
-    expect((await note({ kind: 'update', text: 'truce checked', ref: id })).status).toBe(200);
-    expect((await note({ kind: 'open', text: 'try it on your phone', owner: { kind: 'user' } })).status).toBe(200);
-    const other = (await note({ kind: 'open', text: 'the beta', owner: { kind: 'coordinator' } })).body.seq as number;
-    expect((await note({ kind: 'update', text: '', ref: other, ask: 'Ship it?' })).status).toBe(400);
+    for (const body of [
+      { kind: 'update', text: '', ref: id, owner: { kind: 'user' }, waitingOn: { kind: 'decision', text: 'answers' }, ask: '1. Backstop? 2. Sleep?' },
+      { kind: 'update', text: '', ref: id, ask: 'Ship it?' },
+      { kind: 'open', text: 'the beta', owner: { kind: 'user' }, ask: 'Ship it?' },
+    ]) {
+      const refused = await note(body);
+      expect(refused.status).toBe(400);
+      expect(refused.body.error).toContain('--ask is retired');
+      expect(refused.body.error).toContain('lattice ask');
+      expect(refused.body.error).toContain('--thread <id>');
+      expect(refused.body.error).toContain('--kind info or --kind access');
+    }
+    expect(storedEvents.get(coordinator)?.filter((event) => event.type === 'project:noted')).toHaveLength(1);
   });
 
-  it('refuses an ask too long to read at a glance, saying how to shorten it', async () => {
-    const id = (await note({ kind: 'open', text: 'the war redesign', owner: { kind: 'coordinator' } })).body.seq as number;
-    const handOver = { kind: 'update', text: '', ref: id, owner: { kind: 'user' }, waitingOn: { kind: 'decision', text: 'answers' } };
-    const longQuestion = await note({ ...handOver, ask: `It ends when an empire breaks.\n1. ${'Should it '.repeat(17)}end?\n2. Sleep? Recommendation: yes.` });
-    expect(longQuestion.status).toBe(400);
-    expect(longQuestion.body.error).toContain('question 1');
-    expect(longQuestion.body.error).toContain('one sentence');
-    expect((await note({ ...handOver, ask: 'x'.repeat(401) })).status).toBe(400);
-    expect((await note({ ...handOver, ask: 'It ends when an empire breaks.\n1. A backstop? Recommendation: no backstop.\n2. Sleep? Recommendation: yes.' })).status).toBe(200);
+  it('hands a thread to the user on a decision only while an open card is about it', async () => {
+    const id = (await note({ kind: 'open', text: 'the stall alert layout', owner: { kind: 'coordinator' } })).body.seq as number;
+    const other = (await note({ kind: 'open', text: 'the beta', owner: { kind: 'coordinator' } })).body.seq as number;
+    const handOver = { kind: 'update', text: 'three mockups', ref: id, owner: { kind: 'user' }, waitingOn: { kind: 'decision', text: 'a layout' } };
+    const card = (cardId: string, thread: number) => push(coordinator, 'decision:asked', {
+      id: cardId, question: 'Which stall layout?', thread, requestKind: 'decision', context: ['Three layouts for the stall line'],
+      options: [{ label: 'A', consequence: 'a' }, { label: 'B', consequence: 'b' }, { label: 'C', consequence: 'c' }],
+    });
+
+    const none = await note(handOver);
+    expect(none.status).toBe(400);
+    expect(none.body.error).toContain(`lattice ask --thread ${id}`);
+
+    card('card-other', other);
+    const wrong = await note(handOver);
+    expect(wrong.status).toBe(400);
+    expect(wrong.body.error).toContain(`the open card is about thread [${other}]`);
+
+    // Asked earlier in the same turn: the card shows only at the turn's end, but it counts.
+    card('card-1', id);
+    expect((await note(handOver)).status).toBe(200);
+    expect((await note({ kind: 'update', text: 'checked the misfire rate', ref: id })).status).toBe(200);
+
+    // The user's follow-up message settled the card; handing the thread back needs a new one.
+    push(coordinator, 'decision:settled', { id: 'card-1' });
+    expect((await note({ kind: 'update', text: '', ref: id, owner: { kind: 'coordinator' }, waitingOn: null })).status).toBe(200);
+    const settled = await note(handOver);
+    expect(settled.status).toBe(400);
+    expect(settled.body.error).toContain('settled');
+    card('card-2', id);
+    expect((await note(handOver)).status).toBe(200);
+  });
+
+  it('refuses to open a thread already handed to the user on a decision, and leaves other hand-overs alone', async () => {
+    const refused = await note({ kind: 'open', text: 'the war redesign', owner: { kind: 'user' }, waitingOn: { kind: 'decision', text: 'answers' } });
+    expect(refused.status).toBe(400);
+    expect(refused.body.error).toContain('Open the thread without --owner user');
+    expect((await note({ kind: 'open', text: 'try it on your phone', owner: { kind: 'user' } })).status).toBe(200);
+    expect((await note({ kind: 'open', text: 'link the publisher', owner: { kind: 'user' }, waitingOn: { kind: 'resource', text: 'the publisher link' } })).status).toBe(200);
   });
 
   it('keeps a thread name to a few words, and takes one on its own as an update', async () => {

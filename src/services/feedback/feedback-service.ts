@@ -275,7 +275,7 @@ export class FeedbackService {
   private requireSendableOrigin(): string {
     if (this.getConfig()?.enabled === false) {
       throw new FeedbackError(
-        'Feedback is switched off in this Lattice, in Settings → General. Nothing was saved.',
+        'Feedback is switched off in this Lattice, in Settings → System. Nothing was saved.',
         403,
         'feedback_disabled',
       );

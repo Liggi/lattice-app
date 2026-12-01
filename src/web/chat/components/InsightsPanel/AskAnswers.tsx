@@ -10,6 +10,7 @@ import React, { type JSX, useState } from 'react';
 import { Check, Pencil, Undo2 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { mathRehypePlugins, remarkMathSafe } from '../../utils/markdown-math';
 import { remarkSlackBullets } from '../../utils/slack-bullets';
 import { markdownComponents } from '../MessageList/MessageItem';
 import { askAnswers, type ParsedAsk } from '@/types/ask-text';
@@ -59,7 +60,7 @@ export function AskWords({ text, sending, onSend, footer, sendClassName, placeho
   return (
     <div className="flex flex-col">
       <div data-testid="call-ask" className="prose prose-sm max-w-none text-[13.5px] leading-[1.55] text-fg-2 dark:prose-invert break-words">
-        <ReactMarkdown remarkPlugins={[remarkGfm, remarkSlackBullets]} components={markdownComponents}>{text}</ReactMarkdown>
+        <ReactMarkdown remarkPlugins={[remarkGfm, remarkMathSafe, remarkSlackBullets]} rehypePlugins={mathRehypePlugins} components={markdownComponents}>{text}</ReactMarkdown>
       </div>
       <textarea
         rows={3}
