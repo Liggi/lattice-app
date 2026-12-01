@@ -33,13 +33,19 @@ There is no hosted service. Lattice is pre-release software.
 
 ## What's in the workspace
 
-- **Projects.** Each project's side panel shows its track (the steps agreed with you, and which one it is on), the workers and jobs running now, and the pull requests and releases it has shipped.
+- **Projects.** Each project's side panel shows its track (the steps agreed with you, and which one it is on), the workers and jobs running now, and the pull requests and releases it has shipped. Its Outputs shelf keeps the screenshots, diagrams and mockups the project's agents have shown you in one place, so you can find them again without scrolling back through chats.
 - **Inbox.** Decisions, go-aheads and alerts from every project, in one list. A coordinator asks with a card you can answer in one tap, and each card is checked before it reaches you, so a question you could not answer without opening the project is sent back to be rewritten.
 - **Jobs.** Long-running work an agent starts with `lattice run` shows in Jobs and in its project's panel, with live progress, recent output, why it is running and a Stop button.
 - **Search.** `⌘K` (Ctrl+K on Linux) jumps to any chat, project or page.
 - **Model & Effort.** The composer picks the model and how hard it thinks; Claude chats can change effort mid-conversation, and Antigravity chats take a thinking level.
 - **Plan usage.** Rings in the header show how much of your Claude plan and Gemini spend you have used, and whether you will run out before the reset.
 - **Rich replies.** Agents can show images, step through a series of annotated screenshots, and write maths, which renders as LaTeX.
+- **Margin notes.** Highlight a passage in a reply, or open an image and drag a box over part of it, and leave a note as you read. Your notes collect above the reply box and go back to the agent together in your next message, each tied to the words or the spot it is about.
+- **Side chats.** In Claude chats, select a passage and ask a quick question about it in a side thread. The side chat stays out of the main conversation unless you choose to add it.
+
+<p align="center">
+  <img src="docs/images/annotations.png" alt="Notes on two passages of a reply and on part of a screenshot, listed together above the reply box, ready to send" width="100%">
+</p>
 
 <p align="center">
   <img src="docs/images/inbox.png" alt="The Inbox, with decisions and go-aheads from three projects and one decision card open" width="100%">
