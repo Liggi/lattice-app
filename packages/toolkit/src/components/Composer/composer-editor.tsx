@@ -46,6 +46,8 @@ export interface ComposerInputHandle {
 export interface ComposerEditorProps {
   value: string;
   placeholder?: string;
+  /** Set on the editable element after the defaults; changes apply live. */
+  inputAttributes?: Record<string, string>;
   disabled?: boolean;
   maxHeight: number;
   /** A change the person made (not one from `value`), with the caret after it. */
@@ -339,16 +341,31 @@ const editorKeymap = [
   ...historyKeymap,
 ];
 
+/** The editable element's attributes: the textarea-like defaults, then the host's. */
+function contentAttributes(placeholder: string | undefined, host: Record<string, string> | undefined): Record<string, string> {
+  return {
+    'data-testid': 'composer-input',
+    'aria-label': placeholder || 'Message',
+    'aria-multiline': 'true',
+    // The textarea's defaults: a prose box, so spelling and phone autocorrect stay on.
+    spellcheck: 'true',
+    autocorrect: 'on',
+    autocapitalize: 'sentences',
+    ...host,
+  };
+}
+
 /** Marks a change that came from `value`, so it is not reported back as typing. */
 const fromValue = Transaction.userEvent.of('composer.value');
 
 export const ComposerEditor = forwardRef<ComposerInputHandle, ComposerEditorProps>(function ComposerEditor(
-  { value, placeholder, disabled = false, maxHeight, onChange, onKeyDown, onPaste, onFocus },
+  { value, placeholder, inputAttributes, disabled = false, maxHeight, onChange, onKeyDown, onPaste, onFocus },
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const editable = useRef(new Compartment()).current;
+  const attributes = useRef(new Compartment()).current;
   const handlers = useRef({ onChange, onKeyDown, onPaste, onFocus });
   handlers.current = { onChange, onKeyDown, onPaste, onFocus };
 
@@ -391,15 +408,7 @@ export const ComposerEditor = forwardRef<ComposerInputHandle, ComposerEditorProp
           markdownDecorations,
           EditorView.lineWrapping,
           editable.of(EditorView.editable.of(!disabled)),
-          EditorView.contentAttributes.of({
-            'data-testid': 'composer-input',
-            'aria-label': placeholder || 'Message',
-            'aria-multiline': 'true',
-            // The textarea's defaults: a prose box, so spelling and phone autocorrect stay on.
-            spellcheck: 'true',
-            autocorrect: 'on',
-            autocapitalize: 'sentences',
-          }),
+          attributes.of(EditorView.contentAttributes.of(contentAttributes(placeholder, inputAttributes))),
           theme,
           EditorView.theme({ '.cm-scroller': { maxHeight: `${maxHeight}px` } }),
           // Ahead of the keymap: the Composer's keys (send, menu navigation) come first.
@@ -456,6 +465,14 @@ export const ComposerEditor = forwardRef<ComposerInputHandle, ComposerEditorProp
   useEffect(() => {
     viewRef.current?.dispatch({ effects: editable.reconfigure(EditorView.editable.of(!disabled)) });
   }, [disabled, editable]);
+
+  // Compared by content, so a host that builds the object on each render does not reconfigure each time.
+  const attributesKey = JSON.stringify(contentAttributes(placeholder, inputAttributes));
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: attributes.reconfigure(EditorView.contentAttributes.of(JSON.parse(attributesKey) as Record<string, string>)),
+    });
+  }, [attributesKey, attributes]);
 
   return (
     <div className="relative w-full min-h-[40px]">

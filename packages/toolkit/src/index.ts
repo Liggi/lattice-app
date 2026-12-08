@@ -29,6 +29,16 @@ export {
 } from './utils/tool-utils.js';
 
 // ── Main entry points ──
+export { MarkdownTable } from './components/MarkdownTable/MarkdownTable.js';
+export {
+  emptyToolCallCounts,
+  tallyToolCall,
+  toolCallKind,
+  summariseToolCalls,
+  toolCallHint,
+  type ToolCallCounts,
+  type ToolCallKind,
+} from './utils/tool-summary.js';
 export { ToolUseRenderer } from './components/ToolUseRenderer.js';
 export type { ToolUseRendererProps } from './components/ToolUseRenderer.js';
 export { ToolContent } from './components/ToolContent.js';
@@ -98,7 +108,8 @@ export { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 export { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from './components/ui/tooltip.js';
 
 // ── Composer ──
-export { Composer } from './components/Composer/index.js';
+export { Composer, ModelMenu, resolveModelSelection } from './components/Composer/index.js';
+export type { ModelMenuConfig, ModelMenuModel } from './components/Composer/index.js';
 export type {
   ComposerProps,
   ComposerRef,

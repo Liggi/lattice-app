@@ -151,6 +151,13 @@ export const LatticeComposer = forwardRef<ComposerRef, LatticeComposerProps>(
     React.useImperativeHandle(ref, () => ({
       focusInput: () => composerRef.current?.focusInput(),
       insertText: (text: string) => composerRef.current?.insertText(text),
+      get selectionStart() {
+        return composerRef.current?.selectionStart ?? 0;
+      },
+      get selectionEnd() {
+        return composerRef.current?.selectionEnd ?? 0;
+      },
+      setSelectionRange: (start: number, end: number) => composerRef.current?.setSelectionRange(start, end),
     }));
 
     // The toolkit's emoji table; until its chunk arrives `:` simply opens nothing.

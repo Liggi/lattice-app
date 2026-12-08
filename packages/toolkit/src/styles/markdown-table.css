@@ -1,0 +1,111 @@
+/*
+ * Styles for MarkdownTable, shipped as `@liggi/agent-ui-toolkit/markdown-table.css`.
+ * Plain CSS, so it works with or without Tailwind. Colours read the host's
+ * --color-line, --color-fg and --color-fg-3 when it defines them; cell padding
+ * and the cells' own colours belong to the host's th/td.
+ */
+
+.md-table {
+  margin: 0.75rem 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+.md-table table {
+  min-width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A short cell with no spaces (an
+   id, a model name, a number) stays on one line; only a word longer than its
+   column, such as a long path or URL, breaks. */
+.md-table th,
+.md-table td {
+  overflow-wrap: normal;
+  word-break: normal;
+}
+.md-table td[data-long-word] {
+  overflow-wrap: anywhere;
+}
+.md-table td[data-token],
+.md-table code[data-short] {
+  white-space: nowrap;
+}
+.md-table code {
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.md-table[data-more-right] {
+  -webkit-mask-image: linear-gradient(to left, transparent, #000 2.5rem);
+  mask-image: linear-gradient(to left, transparent, #000 2.5rem);
+}
+@media (max-width: 639px) {
+  .md-table th:not(:last-child),
+  .md-table td:not(:last-child) {
+    padding-right: 0.75rem;
+  }
+}
+
+/* Too wide for a narrow column: each row becomes a block, its first cell the
+   block's title and every other value set beside its header's name. */
+.md-table[data-stacked] {
+  overflow-x: visible;
+}
+.md-table[data-stacked] table,
+.md-table[data-stacked] tbody,
+.md-table[data-stacked] tr,
+.md-table[data-stacked] td {
+  display: block;
+  width: 100%;
+}
+.md-table[data-stacked] thead {
+  display: none;
+}
+.md-table[data-stacked] tr {
+  padding: 10px 0 12px;
+}
+.md-table[data-stacked] tr:first-child {
+  border-top: 1px solid var(--color-line, rgba(127, 127, 127, 0.25));
+}
+.md-table[data-stacked] tr:last-child {
+  border-bottom: 1px solid var(--color-line, rgba(127, 127, 127, 0.25));
+}
+.md-table[data-stacked] {
+  /* Wide enough for the longest header, but never more than a third of the row:
+     past that the label wraps and its row grows with it. */
+  --md-label-width: min(calc(var(--md-label-chars, 14) * 0.4rem + 0.25rem), 34cqw);
+  container-type: inline-size;
+  --md-label-gap: 1rem;
+}
+.md-table[data-stacked] td {
+  display: flow-root; /* holds the floated label, so a label on two lines makes the row two lines */
+  text-align: left !important; /* markdown column alignment arrives as an inline style */
+  min-height: calc(1lh + 6px); /* an empty value still holds its label's line */
+  padding: 3px 0 3px calc(var(--md-label-width) + var(--md-label-gap));
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.md-table[data-stacked] td::before {
+  content: attr(data-label);
+  float: left;
+  width: var(--md-label-width);
+  margin-left: calc(-1 * (var(--md-label-width) + var(--md-label-gap)));
+  font-size: 12.5px;
+  line-height: inherit;
+  font-weight: 400;
+  color: var(--color-fg-3, #6b7280);
+  overflow-wrap: break-word;
+}
+/* A row with nothing in this column says nothing, so its label goes too. */
+.md-table[data-stacked] td:empty:not(:first-child) {
+  display: none;
+}
+.md-table[data-stacked] td:first-child {
+  padding: 0 0 4px;
+  color: var(--color-fg, inherit);
+  font-weight: 500;
+}
+.md-table[data-stacked] td:first-child::before {
+  content: none;
+}

@@ -23,7 +23,8 @@ export interface EmojiSuggestion {
 
 export interface ComposerCoreConfig {
   value?: string;
-  onChange?: (value: string) => void;
+  /** Called with the new text and where the caret sits in it after the change. */
+  onChange?: (value: string, cursor: number) => void;
   onSubmit: (
     message: string,
     options?: {
@@ -45,6 +46,12 @@ export interface ComposerCoreConfig {
    * the host receives an empty string and supplies the content itself.
    */
   allowEmptySubmit?: boolean;
+  /**
+   * Attributes set on the editable text element, after the toolkit's own, so a
+   * host can name it, give it an id or make it a combobox for its own
+   * suggestion list. Changes apply live.
+   */
+  inputAttributes?: Record<string, string>;
 }
 
 export interface ComposerFeatureConfig {
@@ -221,4 +228,10 @@ export interface ComposerRef {
   focusInput: () => void;
   /** Insert text at the caret, replacing any selection, and refocus the input. */
   insertText: (text: string) => void;
+  /** Start of the selection, as an offset into the text (the caret when nothing is selected). */
+  readonly selectionStart: number;
+  /** End of the selection, as an offset into the text. */
+  readonly selectionEnd: number;
+  /** Select from `start` to `end` (equal for a caret), clamped to the text. Does not move focus. */
+  setSelectionRange: (start: number, end: number) => void;
 }

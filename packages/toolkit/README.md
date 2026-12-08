@@ -201,13 +201,18 @@ One known gap: a few `scrollbar-*` classes in the tokens reference a Tailwind pl
 
 `Composer` is an input surface for driving an agent session — text entry, file autocomplete, slash commands, attachments, and a status bar. Props are grouped:
 
-- **`core`** — `onSubmit(message, { workingDirectory, attachments })` (required), plus `value` / `onChange` for controlled use, `placeholder`, `isLoading`, `disabled`, `sessionId`.
+- **`core`** — `onSubmit(message, { workingDirectory, attachments })` (required), plus `value` / `onChange(value, cursor)` for controlled use, `placeholder`, `isLoading`, `disabled`, `sessionId`, and `inputAttributes` (attributes set on the editable element, such as an `id`, an `aria-label` or combobox state, updated live).
 - **`features`** — toggles: `enableAttachments`, `enableFileAutocomplete`, `showStatusBar`, `showMenu`.
 - **`runtimeConfig`** — what the status bar reports and what the autocompletes offer: `isSessionActive`, `isSessionConnected`, `isStopRequested`, `isInitializing`, `hasBackgroundTasks`, `scheduledWakeup`, `sessionStartTime`, `sessionUsage` (token counts), `sessionModel` / `sessionModelFallback` (the model actually serving, flagged when it differs from the configured one), `queuedMessages`, and the file/command sources `fileSystemEntries` / `onFetchFileSystem` / `availableCommands` / `onFetchCommands`.
 - **`permissionConfig`** — `onStop`, `onInterrupt`.
 - **`renderMenu`** — render prop for the menu area below the input, called with `{ onClose }` when `showMenu` is on.
 
-`ComposerRef` exposes `focusInput()`.
+`ComposerRef` exposes `focusInput()`, `selectionStart`, `selectionEnd` and `setSelectionRange(start, end)`, so a host can run its own suggestion list (an @-mention, say) on the message box. A host that takes a key in the capture phase, such as Enter on a suggestion, should call `stopPropagation()` as well as `preventDefault()`, so the editor never sees it.
+
+## Markdown tables and tool summaries
+
+- **`MarkdownTable`** — a `table` renderer for react-markdown. It keeps the grid while it fits; on a narrow column a table of sentences shows each row as a block with every value beside its header, and a table of short values scrolls sideways with its right edge faded. Import `@liggi/agent-ui-toolkit/markdown-table.css` (plain CSS, no Tailwind needed). Cell padding and colours stay with your own `th`/`td`; the stacked view reads `--color-line`, `--color-fg` and `--color-fg-3` when you define them.
+- **`toolCallKind(name)`**, **`tallyToolCall(counts, name)`**, **`summariseToolCalls(counts)`** and **`toolCallHint(name, input)`** — for folding a run of tool calls into one line ("Ran 6 commands, read 2 files") with a detail line per call. Which calls to fold is up to the app.
 
 ## Reactions and emoji
 

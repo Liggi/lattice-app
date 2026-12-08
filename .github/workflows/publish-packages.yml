@@ -1,0 +1,51 @@
+name: Publish workspace packages to npm
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+
+      - name: Check npm version supports OIDC Trusted Publishing
+        run: npm --version
+
+      - name: Install dependencies (builds harness and toolkit)
+        run: pnpm install --frozen-lockfile
+
+      - name: Build and test workspace packages
+        run: |
+          pnpm run build:packages
+          pnpm run test:packages
+
+      - name: Publish @liggi/agent-ui-harness via Trusted Publishing
+        working-directory: packages/harness
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          if npm view "@liggi/agent-ui-harness@${VERSION}" version >/dev/null 2>&1; then
+            echo "@liggi/agent-ui-harness@${VERSION} already published, skipping"
+          else
+            npm publish --provenance --access public
+          fi
+
+      - name: Publish @liggi/agent-ui-toolkit via Trusted Publishing
+        working-directory: packages/toolkit
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          if npm view "@liggi/agent-ui-toolkit@${VERSION}" version >/dev/null 2>&1; then
+            echo "@liggi/agent-ui-toolkit@${VERSION} already published, skipping"
+          else
+            npm publish --provenance --access public
+          fi

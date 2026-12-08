@@ -1,4 +1,6 @@
 export { Composer } from './Composer.js';
+export { ModelMenu, resolveModelSelection } from './ModelMenu.js';
+export type { ModelMenuConfig, ModelMenuModel } from './ModelMenu.js';
 export type {
   ComposerProps,
   ComposerRef,

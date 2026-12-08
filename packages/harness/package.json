@@ -3,6 +3,11 @@
   "version": "0.2.7",
   "description": "Manages the lifecycle of an interactive CLI agent process connected to a browser UI",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Liggi/lattice-app.git",
+    "directory": "packages/harness"
+  },
   "type": "module",
   "exports": {
     "./protocol": {
