@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { deriveStatus, deriveActivity, deriveProcessAlive, deriveUsage, deriveBackgroundTasks, hasRunningBackgroundTasks, deriveScheduledWakeup, derivePlanOutcomes } from '../../src/protocol/derive.js'
+import { deriveStatus, deriveActivity, deriveProcessAlive, deriveUsage, deriveBackgroundTasks, deriveBackgroundTaskStates, deriveUnfinishedTasks, isTerminalTaskPatch, hasRunningBackgroundTasks, deriveScheduledWakeup, derivePlanOutcomes } from '../../src/protocol/derive.js'
 import { makeEvent, makeContentEvent, resetSeq } from '../helpers/events.js'
 import type { EventType } from '../../src/protocol/events.js'
 
@@ -1350,5 +1350,44 @@ describe('deriveScheduledWakeup', () => {
       makeEvent('run:end', { code: 0, reason: 'completed' }),
     ]
     expect(deriveScheduledWakeup(events)).toBeNull()
+  })
+})
+
+describe('a task:updated patch with no status', () => {
+  const started = () => makeEvent('task:started', { taskId: 't1', toolUseId: 'tu1', taskType: 'local_bash', description: 'slow query' })
+  const backgrounded = () => makeEvent('task:updated', { taskId: 't1', patch: { is_backgrounded: true } })
+  const returned = () => makeEvent('result', { blocks: [{ type: 'tool_result', tool_use_id: 'tu1', content: 'moved to the background' }] })
+
+  it('leaves the task running in every derivation', () => {
+    const events = [makeEvent('run:start'), started(), backgrounded(), returned(), makeEvent('turn:end')]
+    expect(deriveBackgroundTasks(events).get('t1')?.status).toBe('running')
+    expect(hasRunningBackgroundTasks(events)).toBe(true)
+    expect(deriveUnfinishedTasks(events)).toEqual([{ taskId: 't1', taskType: 'local_bash', description: 'slow query' }])
+    expect(deriveBackgroundTaskStates(events)).toEqual({ tu1: 'running' })
+  })
+
+  it('still ends the task on a later terminal status', () => {
+    const events = [
+      makeEvent('run:start'), started(), backgrounded(), returned(),
+      makeEvent('task:updated', { taskId: 't1', patch: { status: 'failed' } }),
+    ]
+    expect(hasRunningBackgroundTasks(events)).toBe(false)
+    expect(deriveUnfinishedTasks(events)).toEqual([])
+    expect(deriveBackgroundTaskStates(events)).toEqual({ tu1: 'finished' })
+  })
+
+  it('counts as lost when the process ends before a status arrives', () => {
+    const events = [makeEvent('run:start'), started(), backgrounded(), returned(), makeEvent('run:end', { reason: 'process_lost', code: null })]
+    expect(deriveBackgroundTaskStates(events)).toEqual({ tu1: 'lost' })
+  })
+})
+
+describe('isTerminalTaskPatch', () => {
+  it('is true only for a status other than running', () => {
+    expect(isTerminalTaskPatch({ status: 'completed' })).toBe(true)
+    expect(isTerminalTaskPatch({ status: 'killed' })).toBe(true)
+    expect(isTerminalTaskPatch({ status: 'running' })).toBe(false)
+    expect(isTerminalTaskPatch({ is_backgrounded: true })).toBe(false)
+    expect(isTerminalTaskPatch(undefined)).toBe(false)
   })
 })

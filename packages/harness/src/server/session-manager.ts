@@ -47,8 +47,10 @@ function stripTransientTurnData(config: StartConfig): StartConfig {
   return { ...config, extra }
 }
 
+/** The `source` a caller gave its input in `extra.inputSource` (start() or send()), copied onto input:sent. */
 function inputSource(extra: Record<string, unknown> | undefined): InputSentData['source'] | undefined {
-  return extra?.inputSource === 'command' ? 'command' : undefined
+  const source = extra?.inputSource
+  return typeof source === 'string' && source ? source : undefined
 }
 
 /** Read the model a config would spawn with: the `--model=` CLI arg for
@@ -389,8 +391,10 @@ export class SessionManager {
     session.process!.write(input + '\n', extra)
     const sendBlocks = attachmentBlocksFromExtra(extra)
     const sendPastes = pastedSpansFromExtra(extra)
+    const sendSource = inputSource(extra)
     const data: InputSentData = {
       text: input,
+      ...(sendSource ? { source: sendSource } : {}),
       ...(sendBlocks.length > 0 ? { blocks: sendBlocks } : {}),
       ...(sendPastes.length > 0 ? { pastes: sendPastes } : {}),
     }

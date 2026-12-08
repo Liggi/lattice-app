@@ -1,4 +1,4 @@
-import type { ContentBlock, ResultBlock } from '../protocol/events.js'
+import type { ContentBlock, ResultBlock, TaskUpdatedData } from '../protocol/events.js'
 
 export interface NormalizedEvent {
   type: string
@@ -147,7 +147,7 @@ export function normalizeClaude(raw: unknown): NormalizedEvent | null {
           type: 'task:updated',
           data: {
             taskId: msg.task_id as string,
-            patch: msg.patch as { status: string; end_time?: number },
+            patch: msg.patch as TaskUpdatedData['patch'],
           },
         }
       }

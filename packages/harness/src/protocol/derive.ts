@@ -299,6 +299,17 @@ export interface BackgroundTask {
 }
 
 /**
+ * Whether a task:updated patch ends its task: any status but 'running'
+ * ('completed', 'failed', 'killed', ...). A patch with no status changes
+ * something else about a task still running, such as the
+ * `{ is_backgrounded: true }` Claude sends when it moves a command past its
+ * timeout into the background.
+ */
+export function isTerminalTaskPatch(patch: TaskUpdatedData['patch'] | undefined): boolean {
+  return typeof patch?.status === 'string' && patch.status !== 'running'
+}
+
+/**
  * Derives the set of background tasks from the event log.
  * Returns a map of taskId → BackgroundTask with current status.
  */
@@ -329,11 +340,7 @@ export function deriveBackgroundTasks(events: readonly SessionEvent[]): Map<stri
       const d = e.data as TaskUpdatedData
       const task = tasks.get(d.taskId)
       if (!task) continue
-      // Any terminal status means the task is done. Only 'running' keeps it alive.
-      // This covers 'completed', 'failed', 'error', 'cancelled', etc.
-      if (d.patch.status !== 'running') {
-        task.status = 'completed'
-      }
+      if (isTerminalTaskPatch(d.patch)) task.status = 'completed'
     } else if (e.type === 'task:notification') {
       // task_notification also signals completion
       const d = e.data as TaskNotificationData
@@ -377,7 +384,7 @@ export function deriveUnfinishedTasks(events: readonly SessionEvent[]): LostTask
       })
     } else if (e.type === 'task:updated') {
       const d = e.data as TaskUpdatedData
-      if (d.patch?.status !== 'running') running.delete(d.taskId)
+      if (isTerminalTaskPatch(d.patch)) running.delete(d.taskId)
     } else if (e.type === 'task:notification') {
       running.delete((e.data as TaskNotificationData).taskId)
     }
@@ -407,7 +414,7 @@ export function deriveBackgroundTaskStates(events: readonly SessionEvent[]): Rec
       states[d.toolUseId] = 'running'
     } else if (e.type === 'task:updated' || e.type === 'task:notification') {
       const taskId = (e.data as TaskNotificationData).taskId
-      if (e.type === 'task:updated' && (e.data as TaskUpdatedData).patch?.status === 'running') continue
+      if (e.type === 'task:updated' && !isTerminalTaskPatch((e.data as TaskUpdatedData).patch)) continue
       const toolUseId = running.get(taskId)
       if (toolUseId === undefined) continue
       states[toolUseId] = 'finished'

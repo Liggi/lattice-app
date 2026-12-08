@@ -270,8 +270,9 @@ export interface ContextCompactionData {
 
 export interface InputSentData {
   text: string
-  /** Where this input originated. Omitted (or 'user') for normal user messages. */
-  source?: 'user' | 'scheduled_wakeup' | 'command'
+  /** Where this input originated. Omitted (or 'user') for normal user messages.
+   *  A host may name its own source by passing `extra.inputSource` to start() or send(). */
+  source?: 'user' | 'scheduled_wakeup' | 'command' | (string & {})
   /** Attachments that rode with this input, copied from the `extra` bag passed
    *  to `SessionManager.send()` / `SpawnConfig.extra` (see ATTACHMENTS_EXTRA_KEY).
    *  Present only when the caller supplied them, so text-only input keeps its
@@ -294,8 +295,11 @@ export interface TaskStartedData {
 export interface TaskUpdatedData {
   taskId: string
   patch: {
-    status: string
+    /** Absent when the patch changes something else, such as `is_backgrounded`. */
+    status?: string
     end_time?: number
+    /** Claude moved a command that outran its timeout into the background. */
+    is_backgrounded?: boolean
   }
 }
 

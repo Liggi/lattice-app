@@ -262,3 +262,42 @@ describe('SessionManager — multi-run lifecycle', () => {
     expect(manager.getStatus('s1')).toBe('streaming')
   })
 })
+
+describe('SessionManager — a host-named input source', () => {
+  const inputs = () => manager.getLog('s1')!.all().filter((e) => e.type === 'input:sent').map((e) => e.data)
+
+  it('records extra.inputSource from start() on input:sent, not on run:start', async () => {
+    await manager.start('s1', { prompt: 'carry on', extra: { inputSource: 'restart_recovery' } })
+
+    expect(inputs()).toEqual([{ text: 'carry on', source: 'restart_recovery' }])
+    const runStart = manager.getLog('s1')!.all().find((e) => e.type === 'run:start')!
+    expect((runStart.data as { config: { extra?: Record<string, unknown> } }).config.extra?.inputSource).toBeUndefined()
+  })
+
+  it('records it from send() to a live process', async () => {
+    await manager.start('s1', { prompt: 'hello' })
+    adapter.latest.emitLine(JSON.stringify(INIT_EVENT))
+    await vi.advanceTimersByTimeAsync(0)
+
+    await manager.send('s1', 'nudge', { inputSource: 'reminder' })
+    expect(inputs()[1]).toEqual({ text: 'nudge', source: 'reminder' })
+  })
+
+  it('records it from send() that spawns a new run, and not on the next plain send', async () => {
+    await manager.start('s1', { prompt: 'hello' })
+    const fake1 = adapter.latest
+    fake1.emitLine(JSON.stringify(INIT_EVENT))
+    fake1.emitLine(JSON.stringify(RESULT_SUCCESS))
+    await vi.advanceTimersByTimeAsync(0)
+    fake1.exit(0)
+    await vi.advanceTimersByTimeAsync(0)
+
+    await manager.send('s1', 'nudge', { inputSource: 'reminder' })
+    expect(inputs()[1]).toEqual({ text: 'nudge', source: 'reminder' })
+
+    adapter.latest.emitLine(JSON.stringify(INIT_EVENT))
+    await vi.advanceTimersByTimeAsync(0)
+    await manager.send('s1', 'plain')
+    expect(inputs()[2]).toEqual({ text: 'plain' })
+  })
+})
