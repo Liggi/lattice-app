@@ -85,6 +85,9 @@
  * than a jobless worker's. When the job has stopped moving the cube goes
  * still, even if the worker is busy with something else: the stuck job is
  * what the row has to say first.
+ * The job is its own tap target under the worker's button: it opens that
+ * job in Jobs, and the task above it opens the worker (a tapped job used to
+ * open the session that started it).
  *
  * A pending question shows its first four lines, with "Show full question"
  * when there is more (2026-09-22: one worker's question made its card over
@@ -95,8 +98,9 @@ import React, { type JSX, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronUp } from 'lucide-react';
 import { WaitText, type WaitTextContext } from './WaitText';
 import { SessionStateIcon, type StateIconState } from '@/web/chat/components/shared/session-state-icon/SessionStateIcon';
-import { workerGlyph } from '@/web/chat/components/shared/session-state-icon/worker-glyph';
+import { contextUsed, workerGlyph } from '@/web/chat/components/shared/session-state-icon/worker-glyph';
 import type { WorkerJobs } from './NarrowPanel';
+import { markMorphOrigin } from '@/web/chat/utils/depth-morph';
 import { stripWorkerQuestionMarker, workerPendingState, workerResumedAfterReport, workerRuntimeWord, workerWaitingOn, type WorkerCardState } from '@/types/worker-events';
 
 /** The state line: one word for where the worker stands, or what a reported worker is waiting on. */
@@ -207,17 +211,19 @@ export function WorkerRow({
       data-testid="worker-card"
       data-worker={worker.worker}
       data-worker-phase={worker.phase}
+      data-morph-worker={worker.worker}
+      data-morph-surface="panel"
       data-pointed={pointed || undefined}
-      className={`group rounded-sm bg-[var(--panel-bg,var(--color-bg))] transition-colors ${pointing ? '' : 'hover:bg-surface-2'}`}
+      className={`group rounded-sm bg-[var(--panel-bg,var(--color-bg))] transition-colors ${pointing || jobs ? '' : 'hover:bg-surface-2'}`}
     >
       <div className="flex items-start">
       <button
         type="button"
-        onClick={onOpen ? () => onOpen(worker.worker) : undefined}
-        className="flex min-w-0 flex-1 items-start gap-2.5 px-2 py-1.5 text-left"
+        onClick={onOpen ? (event) => { markMorphOrigin(event.currentTarget); onOpen(worker.worker); } : undefined}
+        className={`flex min-w-0 flex-1 items-start gap-2.5 rounded-sm px-2 py-1.5 text-left transition-colors ${jobs && !pointing ? 'hover:bg-surface-2' : ''}`}
       >
-        <span className={`flex h-7 w-7 shrink-0 items-center justify-center ${pointed ? 'text-fg-2' : 'text-fg-3'}`}>
-          <SessionStateIcon state={icon} variant="session" glyph={workerGlyph(worker)} />
+        <span data-morph-part="cube" className={`flex h-7 w-7 shrink-0 items-center justify-center ${pointed ? 'text-fg-2' : 'text-fg-3'}`}>
+          <SessionStateIcon state={icon} variant="session" glyph={workerGlyph(worker)} context={contextUsed(worker)} />
         </span>
         <span className="flex min-h-7 min-w-0 flex-1 flex-col justify-center">
           <span className="flex items-start gap-3">
@@ -225,7 +231,8 @@ export function WorkerRow({
               title={working && worker.activity ? worker.activity : undefined}
               className={`min-w-0 flex-1 break-words text-pretty text-[13.5px] leading-[20px] ${working || jobs || pointed ? 'text-fg' : 'text-fg-2'}`}
             >
-              {worker.role?.chiefOfStaff ? worker.role.label : worker.task}
+              {/* A box hugging the text, so the task can travel into the top bar when the worker is opened. */}
+              <span data-morph-part="title" className="block w-fit max-w-full">{worker.role?.chiefOfStaff ? worker.role.label : worker.task}</span>
             </span>
             {age && <span className="shrink-0 text-[12px] tabular-nums leading-[20px] text-fg-3">{age}</span>}
           </span>
@@ -240,10 +247,11 @@ export function WorkerRow({
               {question}
             </span>
           )}
-          {jobs?.content}
         </span>
       </button>
       </div>
+      {/* The worker's jobs sit under its row, not inside its button, so each opens its own job in Jobs. */}
+      {jobs && <div data-testid="worker-jobs" className="-mt-1 flex flex-col pb-1.5 pl-[46px] pr-2">{jobs.content}</div>}
       {question && (questionClipped || questionOpen) && (
         <button
           type="button"

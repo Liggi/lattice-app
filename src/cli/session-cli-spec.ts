@@ -341,7 +341,7 @@ export const SESSION_VERBS: VerbSpec[] = [
       { name: 'account-from-now', kind: 'boolean', desc: 'Start accounting for worker results here. Once only; everything earlier becomes history to reconcile.' },
       { name: 'reconcile', kind: 'string', value: 'SEQS', desc: 'Say what happened to reports from before accounting started, by seq; needs --as and --with.' },
       { name: 'as', kind: 'string', value: 'D', desc: 'With --reconcile: handled | superseded | open (open makes it wait on you from now).' },
-      { name: 'now', kind: 'string', value: 'TEXT', desc: 'What this turn is doing; cleared when the turn ends.' },
+      { name: 'now', kind: 'string', value: 'TEXT', desc: 'What this turn is doing; cleared when the turn ends. With --thread: the thread you are working on yourself this turn, shown in progress in the user\'s Track until the turn ends.' },
       { name: 'host', kind: 'string', value: 'H', desc: 'Server host (default: from config).' },
       { name: 'port', kind: 'int', value: 'N', desc: 'Server port (default: from config).' },
       JSON_FLAG,

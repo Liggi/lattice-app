@@ -26,8 +26,16 @@ interface CachedSessionState {
 
 const sessionCache = new Map<string, CachedSessionState>()
 
-function trimEvents(events: SessionEvent[]): SessionEvent[] {
-  return events.length > MAX_CLIENT_EVENTS
+/**
+ * The most events a single history request returns (the server caps `limit`
+ * at 200), so paging back to a seq asks for full pages.
+ */
+const HISTORY_PAGE_MAX = 200
+
+function trimEvents(events: SessionEvent[], keepOlder = false): SessionEvent[] {
+  // Once the reader has paged back, the older events are what they are reading:
+  // evicting them on the next live event would pull the page out from under them.
+  return !keepOlder && events.length > MAX_CLIENT_EVENTS
     ? events.slice(events.length - MAX_CLIENT_EVENTS)
     : events
 }
@@ -45,7 +53,7 @@ function readCachedSession(sessionId: string | null): CachedSessionState | null 
 
 function writeCachedSession(
   sessionId: string | null,
-  state: State,
+  state: SessionReducerState,
   hydrationPhase: HydrationPhase,
 ): void {
   if (!sessionId) return
@@ -62,7 +70,7 @@ function writeCachedSession(
   }
 }
 
-function initialStateForSession(sessionId: string | null): State {
+function initialStateForSession(sessionId: string | null): SessionReducerState {
   const cached = readCachedSession(sessionId)
   if (!cached) return { ...initialState, sessionId }
   return {
@@ -78,7 +86,7 @@ function initialStateForSession(sessionId: string | null): State {
 
 export interface ActionTraceEntry {
   /** Reducer action type */
-  action: Action['type']
+  action: SessionReducerAction['type']
   /** Wall-clock timestamp */
   ts: number
   /** Action-specific detail for diagnostics */
@@ -89,7 +97,7 @@ export interface ActionTraceEntry {
 class ActionTrace {
   private entries: ActionTraceEntry[] = []
 
-  record(action: Action): void {
+  record(action: SessionReducerAction): void {
     let detail: string | undefined
     switch (action.type) {
       case 'EVENT':
@@ -179,15 +187,23 @@ export interface SessionHandle {
    *  updates (e.g., showing a user message immediately before the server echoes
    *  it back via SSE). The event is treated identically to a server-delivered event. */
   injectEvent: (event: SessionEvent) => void
-  /** Load older events from the server's persistent storage.
-   *  Events are prepended to the front of the events array.
-   *  Returns { hasMore } indicating if more history is available. */
-  fetchHistory: (opts?: { limit?: number }) => Promise<{ hasMore: boolean }>
+  /**
+   * Load older events from the server's persistent storage, prepended to the
+   * front of the events array; `hasMore` says whether older ones remain. With `untilSeq`, keeps paging back until the event with
+   * that seq is loaded (or the log runs out) and prepends them all at once.
+   */
+  fetchHistory: (opts?: { limit?: number; untilSeq?: number }) => Promise<{ hasMore: boolean }>
+  /**
+   * The reader is following the live end again: history they paged back to
+   * stops being held, and the usual cap on loaded events applies at once.
+   * Returns whether older events were dropped (so there is history to page back to again).
+   */
+  releaseHistory: () => boolean
 }
 
 // ---- Reducer ----
 
-interface State {
+export interface SessionReducerState {
   events: SessionEvent[]
   lastSeq: number
   connected: boolean
@@ -197,17 +213,22 @@ interface State {
    *  a stale-state render on the first commit after a session switch can't
    *  write session A's events under session B's key. */
   sessionId: string | null
+  /** Set once older history is loaded on request; live events then stop evicting it. */
+  keepOlder?: boolean
 }
 
-type Action =
+export type SessionReducerAction =
   | { type: 'EVENT'; event: SessionEvent }
   | { type: 'CONNECTED' }
   | { type: 'DISCONNECTED' }
   | { type: 'ERROR'; message: string }
   | { type: 'RESET'; events: SessionEvent[]; sessionId: string | null }
-  | { type: 'PREPEND_HISTORY'; events: SessionEvent[] }
+  /** `requested`: the reader asked for these (scroll-up or a jump), not the cold-load backfill. */
+  | { type: 'PREPEND_HISTORY'; events: SessionEvent[]; requested?: boolean }
+  | { type: 'RELEASE_HISTORY' }
 
-function reducer(state: State, action: Action): State {
+/** Exported for tests: the event-array rules (dedup, ordering, the cap and when it is held off). */
+export function sessionReducer(state: SessionReducerState, action: SessionReducerAction): SessionReducerState {
   switch (action.type) {
     case 'EVENT': {
       // Dedup by identity, not by seq watermark. Initial replay and the
@@ -219,7 +240,7 @@ function reducer(state: State, action: Action): State {
 
       if (action.event.seq > state.lastSeq) {
         const next = [...state.events, action.event]
-        const trimmed = trimEvents(next)
+        const trimmed = trimEvents(next, state.keepOlder)
         return {
           ...state,
           events: trimmed,
@@ -229,7 +250,7 @@ function reducer(state: State, action: Action): State {
 
       const combined = [...state.events, action.event]
       combined.sort((a, b) => a.seq - b.seq)
-      const trimmed = trimEvents(combined)
+      const trimmed = trimEvents(combined, state.keepOlder)
       const maxSeq = trimmed.at(-1)?.seq ?? state.lastSeq
       return {
         ...state,
@@ -243,12 +264,16 @@ function reducer(state: State, action: Action): State {
       return { ...state, connected: false }
     case 'ERROR':
       return { ...state, error: action.message }
+    case 'RELEASE_HISTORY':
+      if (!state.keepOlder) return state
+      return { ...state, keepOlder: false, events: trimEvents(state.events) }
     case 'RESET':
       return {
         ...state,
         events: action.events,
         lastSeq: action.events.at(-1)?.seq ?? 0,
         sessionId: action.sessionId,
+        keepOlder: false,
       }
     case 'PREPEND_HISTORY':
       // Merge older events, deduping by seq and sorting by seq ascending.
@@ -264,12 +289,12 @@ function reducer(state: State, action: Action): State {
         const combined = [...novel, ...state.events]
         combined.sort((a, b) => a.seq - b.seq)
         const maxSeq = combined.at(-1)?.seq ?? state.lastSeq
-        return { ...state, events: combined, lastSeq: Math.max(state.lastSeq, maxSeq) }
+        return { ...state, events: combined, lastSeq: Math.max(state.lastSeq, maxSeq), keepOlder: state.keepOlder || action.requested === true }
       }
   }
 }
 
-const initialState: State = {
+const initialState: SessionReducerState = {
   events: [],
   lastSeq: 0,
   connected: false,
@@ -283,7 +308,7 @@ export function useSession(
   sessionId: string | null,
   options: SessionOptions,
 ): SessionHandle {
-  const [state, dispatch] = useReducer(reducer, sessionId, initialStateForSession)
+  const [state, dispatch] = useReducer(sessionReducer, sessionId, initialStateForSession)
   const clientRef = useRef<SSEClient | null>(null)
   const prevStatusRef = useRef<Status>('idle')
   const initialCachedState = readCachedSession(sessionId)
@@ -293,7 +318,7 @@ export function useSession(
 
   // Diagnostic action trace — lives outside React state to avoid re-renders.
   const actionTraceRef = useRef(new ActionTrace())
-  const tracedDispatch = useCallback((action: Action) => {
+  const tracedDispatch = useCallback((action: SessionReducerAction) => {
     actionTraceRef.current.record(action)
     dispatch(action)
   }, [])
@@ -619,7 +644,7 @@ export function useSession(
   }, [tracedDispatch])
 
   const fetchHistory = useCallback(
-    (opts?: { limit?: number }): Promise<{ hasMore: boolean }> => {
+    (opts?: { limit?: number; untilSeq?: number }): Promise<{ hasMore: boolean }> => {
       // Coalesce concurrent calls: an IntersectionObserver can fire several
       // times before React commits `isLoadingMore` in a product-side guard.
       if (historyInFlightRef.current) return historyInFlightRef.current
@@ -629,35 +654,49 @@ export function useSession(
       const promise = (async (): Promise<{ hasMore: boolean }> => {
         if (!requestSessionId) return { hasMore: false }
 
-        const earliestSeq = earliestSeqRef.current
-        if (earliestSeq <= 1) return { hasMore: false }
+        const untilSeq = opts?.untilSeq
+        // The server serves at most HISTORY_PAGE_MAX events a request, so reaching
+        // an older seq pages back in full pages and renders once at the end.
+        const limit = untilSeq !== undefined ? HISTORY_PAGE_MAX : (opts?.limit ?? 50)
+        const collected: SessionEvent[] = []
+        let hasMore = true
+        // A local cursor: renders during the loop reset the ref to the oldest
+        // event already in state, which does not yet include `collected`.
+        let cursor = earliestSeqRef.current
+        if (untilSeq !== undefined && cursor > 0 && cursor <= untilSeq) return { hasMore: cursor > 1 }
+        for (;;) {
+          const earliestSeq = cursor
+          if (earliestSeq <= 1) { hasMore = false; break }
 
-        const limit = opts?.limit ?? 50
-        const url = `${optionsRef.current.baseUrl}/${requestSessionId}/history?before=${earliestSeq}&limit=${limit}`
-        const resp = await fetch(url)
-        if (!resp.ok) return { hasMore: false }
+          const url = `${optionsRef.current.baseUrl}/${requestSessionId}/history?before=${earliestSeq}&limit=${limit}`
+          const resp = await fetch(url)
+          if (!resp.ok) { hasMore = false; break }
 
-        const data = await resp.json() as HistoryPage
+          const data = await resp.json() as HistoryPage
 
-        // Discard responses that arrive after a session change.
-        if (requestSessionId !== fetchHistorySessionRef.current) {
-          return { hasMore: false }
-        }
+          // Discard responses that arrive after a session change.
+          if (requestSessionId !== fetchHistorySessionRef.current) {
+            return { hasMore: false }
+          }
 
-        if (data.events.length > 0) {
+          hasMore = data.hasMore
+          if (data.events.length === 0) break
           // Advance the cursor synchronously so a follow-up call made before
           // React renders the prepended page still asks for the next-older page.
           const pageEarliestSeq = data.events.reduce(
             (min, event) => Math.min(min, event.seq),
             earliestSeq,
           )
+          cursor = pageEarliestSeq
           if (earliestSeqRef.current === 0 || pageEarliestSeq < earliestSeqRef.current) {
             earliestSeqRef.current = pageEarliestSeq
           }
-          tracedDispatch({ type: 'PREPEND_HISTORY', events: data.events })
+          collected.unshift(...data.events)
+          if (untilSeq === undefined || !hasMore || cursor <= untilSeq) break
         }
 
-        return { hasMore: data.hasMore }
+        if (collected.length > 0) tracedDispatch({ type: 'PREPEND_HISTORY', events: collected, requested: true })
+        return { hasMore }
       })()
 
       historyInFlightRef.current = promise
@@ -671,6 +710,15 @@ export function useSession(
     },
     [sessionId, tracedDispatch],
   )
+
+  const stateRef = useRef(state)
+  stateRef.current = state
+  const releaseHistory = useCallback((): boolean => {
+    const current = stateRef.current
+    if (!current.keepOlder) return false
+    tracedDispatch({ type: 'RELEASE_HISTORY' })
+    return current.events.length > MAX_CLIENT_EVENTS
+  }, [tracedDispatch])
 
   // Snapshot action trace — stable reference, reads from ref on access
   const actionTrace = useMemo(() => actionTraceRef.current.snapshot(), [state.events, state.connected])
@@ -691,5 +739,6 @@ export function useSession(
     reconnect,
     injectEvent,
     fetchHistory,
+    releaseHistory,
   }
 }

@@ -11,7 +11,7 @@ import { DismissalLine } from '../WorkerEvents/DismissalLine';
 import { FeedbackProposalCard } from '../Feedback/FeedbackProposalCard';
 import { DecisionAskCard, useWithdrawnAnswers } from '../Decision/DecisionAskCard';
 import { ExplainCard } from '../Explain/ExplainCard';
-import { BLOCK_BUDGET_BASE, BLOCK_BUDGET_STEP } from './message-list-constants';
+import { AUTO_SCROLL_THRESHOLD_PX, BLOCK_BUDGET_BASE, BLOCK_BUDGET_STEP } from './message-list-constants';
 import { useMessageAnimation } from './use-message-animation';
 import { useScrollManagement } from './use-scroll-management';
 import { useBlockBudget } from './use-block-budget';
@@ -20,7 +20,7 @@ import { useSelectionClipboard } from '../../utils/selection-clipboard';
 import type { ChatMessage, ToolResult, QuestionRequest, PendingQuestion } from '../../types';
 import type { RenderItem } from '../../hooks/useHarnessSession';
 import type { ActionTraceEntry, HydrationPhase } from '@liggi/agent-ui-harness/client';
-import { CollapsedToolGroup, type BackgroundTaskState } from '@liggi/agent-ui-toolkit';
+import { CollapsedToolGroup, Reveal, holdDisclosureAnchor, type BackgroundTaskState } from '@liggi/agent-ui-toolkit';
 import { useRenderOrderDetector } from '../../hooks/useRenderOrderDetector';
 import { isBlankText } from '../../utils/blank-text';
 import { CLAUDE_QUESTION_ID_PREFIX } from '@/types/decisions';
@@ -67,6 +67,12 @@ export interface MessageListProps {
   jumpToMessageId?: string | null;
   // Called once the jump target has been handled
   onJumpHandled?: () => void;
+  // Called when the jump target is not among the conversation's messages
+  onJumpMissing?: () => void;
+  // Called when the reader scrolls back to the live end
+  onFollowLive?: () => void;
+  /** Seq of the oldest event loaded; changes when history is added or dropped above the reader. */
+  historyStart?: number | null;
   inlinePermissionPrompt?: React.ReactNode;
   onPlanApprove?: () => void | Promise<void>;
   onPlanReject?: () => void | Promise<void>;
@@ -113,26 +119,32 @@ function FoldedMachineryRow({ item, renderBody }: {
     <div data-testid="folded-machinery">
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={(event) => { holdDisclosureAnchor(event.currentTarget); setOpen((v) => !v); }}
         aria-expanded={open}
-        className="flex items-center gap-1.5 py-1 text-xs text-fg-3 hover:text-fg-2 transition-colors cursor-pointer max-w-full"
+        className="flex items-center gap-1.5 py-1 text-xs text-fg-3 hover:text-fg-2 transition-colors cursor-pointer max-w-full min-w-0"
       >
         {active
           ? <Loader2 size={12} className="animate-spin flex-shrink-0" />
           : <ChevronRight size={12} className={`flex-shrink-0 transition-transform duration-150 ${open ? 'rotate-90' : ''}`} />}
-        <span className="text-left break-words">
-          {item.summary}
-          {active && item.latestHint && <span className="ml-2.5 text-fg-3/70">{item.latestHint}</span>}
-        </span>
+        {active ? (
+          // While it runs the row stays one line: a long command's hint is cut
+          // with an ellipsis here, and opening the row shows the whole call.
+          <span className="flex min-w-0 text-left whitespace-nowrap">
+            <span className="flex-shrink-0">{item.summary}</span>
+            {item.latestHint && <span className="ml-2.5 min-w-0 truncate text-fg-3/70">{item.latestHint}</span>}
+          </span>
+        ) : (
+          <span className="text-left break-words">{item.summary}</span>
+        )}
       </button>
-      {open && (
+      <Reveal open={open}>
         <div className="mt-1 mb-2 pl-[18px] space-y-2">
           {item.items.map((ri) => {
             const key = ri.kind === 'group' ? ri.group.id : ri.kind === 'folded' ? ri.id : (ri.message.messageId || ri.message.id);
             return <div key={key}>{renderBody(ri, false)}</div>;
           })}
         </div>
-      )}
+      </Reveal>
     </div>
   );
 }
@@ -162,6 +174,9 @@ export const MessageList: React.FC<MessageListProps> = ({
   switchingToProvider = 'claude',
   jumpToMessageId = null,
   onJumpHandled,
+  onJumpMissing,
+  onFollowLive,
+  historyStart,
   inlinePermissionPrompt,
   onPlanApprove,
   onPlanReject,
@@ -361,11 +376,13 @@ export const MessageList: React.FC<MessageListProps> = ({
     actionTrace,
   });
 
-  const { showJumpToLatest, unseenCount, handleJumpToLatest } = useScrollManagement({
+  const { showJumpToLatest, unseenCount, handleJumpToLatest, following } = useScrollManagement({
     sessionId,
     messages,
     isStreaming,
     scrollContainerRef,
+    onFollowLive,
+    historyStart,
   });
 
   const {
@@ -384,6 +401,7 @@ export const MessageList: React.FC<MessageListProps> = ({
     hydrationPhase,
     initialBudget: BLOCK_BUDGET_BASE,
     budgetStep: BLOCK_BUDGET_STEP,
+    keepShownRows: !following,
   });
 
   useJumpToMessage({
@@ -393,6 +411,7 @@ export const MessageList: React.FC<MessageListProps> = ({
     setBlockBudget,
     scrollContainerRef,
     onJumpHandled,
+    onJumpMissing,
     blockBudgetStep: BLOCK_BUDGET_STEP,
   });
 
@@ -575,7 +594,9 @@ export const MessageList: React.FC<MessageListProps> = ({
       <div
         ref={scrollContainerRef}
         data-testid="message-list"
-        className="h-full min-h-0 relative overflow-y-auto overflow-x-hidden bg-background flex flex-col-reverse scrollbar-auto-hide"
+        // While output streams, a disclosure opened at the live edge is not held in place: holding it would scroll the newest output away.
+        data-follows-live={isStreaming ? AUTO_SCROLL_THRESHOLD_PX : undefined}
+        className="h-full min-h-0 relative overflow-y-auto overflow-x-hidden [overflow-anchor:none] bg-background flex flex-col-reverse scrollbar-auto-hide"
       >
         {/* Provider switching indicator - shows immediately when switch is in flight */}
         {isSwitchingProvider && (

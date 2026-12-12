@@ -14,7 +14,7 @@
 import { getHarnessSessionManager } from '../../harness/setup.js';
 import { appendCustomHarnessEvent } from '../../harness/harness-custom-events.js';
 import { createLogger } from '../infrastructure/logger.js';
-import { getEvents, getEventsVersion } from '../../session-history/repository.js';
+import { getEvents, getEventsVersion, iterateEventsNewestFirst } from '../../session-history/repository.js';
 import { cachedFold } from './fold-cache.js';
 import { ConversationService } from './conversation-service.js';
 import {
@@ -37,6 +37,43 @@ const logger = createLogger('ProjectState');
 
 /** How many waiting events the nudge names before it falls back to counting them. */
 const NUDGE_ITEMS = 3;
+/** Event recording when stale threads were last surfaced to the coordinator. */
+export const PROJECT_STALE_SHOWN_EVENT = 'project:stale-shown';
+/** Minimum gap before repeating the same unchanged stale-thread reminder. */
+export const STALE_REMINDER_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+
+interface ProjectStaleShownData {
+  threads: number[];
+  priority: 'stale' | 'unbound' | null;
+}
+
+/**
+ * Whether the stale-project reminder should be shown on this turn: once per
+ * cooldown window unless a newly stale thread/priority appeared or the session
+ * compacted since the last reminder.
+ */
+function staleReminderDue(
+  conversationId: string,
+  stale: ReturnType<typeof staleProjectItems>,
+  now: number,
+): boolean {
+  const currentThreads = stale.threads.map((entry) => entry.thread.seq);
+  const currentPriority = stale.priority?.reason ?? null;
+  for (const event of iterateEventsNewestFirst(conversationId, [PROJECT_STALE_SHOWN_EVENT, 'turn:end'])) {
+    if (event.type === 'turn:end') {
+      if ((event.data as { compact?: boolean } | undefined)?.compact) return true;
+      continue;
+    }
+    const ts = typeof event.timestamp === 'number' ? event.timestamp : 0;
+    if (now - ts >= STALE_REMINDER_COOLDOWN_MS) return true;
+    const data = (event.data ?? {}) as Partial<ProjectStaleShownData>;
+    const previous = new Set(Array.isArray(data.threads) ? data.threads : []);
+    if (currentThreads.some((seq) => !previous.has(seq))) return true;
+    if (currentPriority !== null && data.priority !== currentPriority) return true;
+    return false;
+  }
+  return true;
+}
 
 export function readProjectState(coordinatorConversationId: string): ProjectState {
   return cachedFold('projectState', coordinatorConversationId, PROJECT_FOLD_EVENT_TYPES, foldProjectState);
@@ -130,15 +167,16 @@ export function buildProjectStateNudge(coordinatorConversationId: string, cli: s
 /**
  * The line put in front of a coordinator's input listing what nothing has
  * touched for a day — open threads and a priority that is stale or bound to
- * no thread — or '' when there is none. It repeats every turn until each
- * entry is closed, parked or touched: that is the return trigger a thread
- * waiting on real use never otherwise gets.
+ * no thread — or '' when there is none or the same set was already surfaced
+ * within the cooldown window (unless the coordinator compacted or a newly
+ * stale item appeared).
  */
 export function buildStaleProjectLine(coordinatorConversationId: string, cli: string, now = Date.now()): string {
   const conversation = ConversationService.getInstance().getConversation(coordinatorConversationId);
   if (!conversation?.coordinator) return '';
   const stale = staleProjectItems(readProjectState(coordinatorConversationId), now);
   if (stale.threads.length === 0 && !stale.priority) return '';
+  if (!staleReminderDue(coordinatorConversationId, stale, now)) return '';
   const conv = coordinatorConversationId;
   const lines: string[] = [];
   if (stale.threads.length > 0) {
@@ -160,10 +198,19 @@ export function buildStaleProjectLine(coordinatorConversationId: string, cli: st
   }
   lines[lines.length - 1] += ']';
   lines.push(SERVER_NOTE_END, '');
+  const threadSeqs = stale.threads.map((entry) => entry.thread.seq);
+  const priorityReason = stale.priority?.reason ?? null;
+  const manager = getHarnessSessionManager();
+  if (manager) {
+    appendCustomHarnessEvent(manager, conv, PROJECT_STALE_SHOWN_EVENT, {
+      threads: threadSeqs,
+      priority: priorityReason,
+    } satisfies ProjectStaleShownData);
+  }
   logger.info('Stale project items shown', {
     coordinator: conv,
-    threads: stale.threads.map((entry) => entry.thread.seq),
-    priority: stale.priority?.reason ?? null,
+    threads: threadSeqs,
+    priority: priorityReason,
   });
   return lines.join('\n');
 }

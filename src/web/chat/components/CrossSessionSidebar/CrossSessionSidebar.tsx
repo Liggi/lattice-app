@@ -5,29 +5,29 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { ErrorBoundary } from '../ErrorBoundary';
 import {
   Activity,
-  AlertTriangle,
   PanelLeft,
-  Play,
   Plus,
   ChevronDown, ChevronRight,
+  Crosshair,
   Inbox,
   Moon,
   Search,
   Settings,
-  XCircle,
 } from 'lucide-react';
 import { useCommandPalette } from '../CommandPalette/CommandPalette';
+import { useAnnotate } from '../Annotations/AnnotationsProvider';
 import { isApplePlatform, Kbd } from '../shared/StateGlyph';
 import { useFeedbackInboxUnread, useFeedbackStatus } from '../../hooks/useFeedback';
 import { useInboxFeed } from '../../hooks/useInboxFeed';
 import { useJobsFeed } from '../../hooks/useJobsFeed';
 import { SessionCard } from '../shared/SessionCard';
 import { PluginBadgeWatcher, PluginSidebarLinks } from '../../plugins/PluginSidebarLinks';
+import { NavIcon, navRingClass } from '../shared/NavCount';
 import { pluginPagePath, usePlugins } from '../../plugins/PluginsContext';
 import { partitionPluginLinks } from '../../plugins/plugin-sidebar-placement';
 import { LatticeLogo } from '../shared/LatticeLogo';
 
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/tooltip';
+import { Tooltip, TooltipContent, TooltipContentPlain, TooltipProvider, TooltipTrigger } from '../ui/tooltip';
 import { ArchivedSessionList } from './ArchivedSessionList';
 import { UpdateNotice } from '../Update/UpdateNotice';
 import { useOpenSettings } from '../Settings/settings-route';
@@ -41,6 +41,8 @@ import { api } from '../../services/api';
 import { useSidebarLists } from '../../hooks/useSidebarLists';
 import type { UnifiedConversationSummary } from '../../types';
 import { parseJson } from '../../../../utils/json.js';
+import { LeavingRow, type ShownRow, useLeavingRows } from '../../hooks/useLeavingRows';
+import { NavJoin } from '../shared/NavJoin';
 
 
 const COLLAPSED_KEY = 'lattice-sidebar-collapsed';
@@ -64,6 +66,10 @@ function loadCollapsed(): Record<string, boolean> {
 }
 
 type SessionNameAction = 'rename';
+
+function conversationIdOf(conversation: UnifiedConversationSummary): string {
+  return conversation.conversationId;
+}
 
 // ============================================================================
 // COLLAPSIBLE GROUP
@@ -122,7 +128,7 @@ function SleepingGroup({
       <button
         onClick={onToggle}
         aria-expanded={!isCollapsed}
-        className="flex w-full items-center gap-2.5 px-2 py-1 rounded-sm text-[11.5px] text-fg-3/70 hover:text-fg-2 hover:bg-surface-2 cursor-pointer"
+        className="nav-row flex w-full items-center gap-2.5 px-2 py-1 rounded-sm text-[11.5px] text-fg-3/70 hover:text-fg-2 hover:bg-surface-2 cursor-pointer"
       >
         <span className="flex w-7 shrink-0 justify-center"><Moon size={13} strokeWidth={1.75} /></span>
         <span>Sleeping</span>
@@ -171,10 +177,8 @@ function CrossSessionSidebarContent({
   const openSettings = useOpenSettings();
   const { data: inboxFeed } = useInboxFeed();
   const { data: jobsFeed } = useJobsFeed({ active: false });
+  // How many jobs run now, plainly: a stall or failure is its agent's to deal with, not an alarm here.
   const runningActive = jobsFeed?.activeCount ?? 0;
-  const runningStalled = jobsFeed?.stalledCount ?? 0;
-  const runningFailed = jobsFeed?.failedCount ?? 0;
-  const runningHealthy = Math.max(0, runningActive - runningStalled);
   const inboxPriority = inboxFeed?.priorityCount ?? 0;
   const feedbackInbox = useFeedbackStatus()?.inbox === true;
   const feedbackUnread = useFeedbackInboxUnread(feedbackInbox);
@@ -185,6 +189,7 @@ function CrossSessionSidebarContent({
   const inboxTotal = inboxPriority + (feedbackUnread ?? 0) + inboxPluginTotal;
   const queryClient = useQueryClient();
   const palette = useCommandPalette();
+  const annotate = useAnnotate();
   const { loading, recentActions, invalidateConversations, recentlyCompletedSessions } = useConversations();
 
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(loadCollapsed);
@@ -210,6 +215,12 @@ function CrossSessionSidebarContent({
     () => [...pinnedSessions, ...unpinnedSessions, ...sleepingSessions],
     [pinnedSessions, unpinnedSessions, sleepingSessions]
   );
+  // A row whose session has left its list (archived, put to sleep, pinned) closes up rather than vanishing.
+  const projectRows = useLeavingRows('sidebar:projects', projects, conversationIdOf, !loading);
+  const sleepingProjectRows = useLeavingRows('sidebar:sleeping-projects', sleepingProjects, conversationIdOf, !loading);
+  const pinnedRows = useLeavingRows('sidebar:pinned', pinnedSessions, conversationIdOf, !loading);
+  const sessionRows = useLeavingRows('sidebar:sessions', unpinnedSessions, conversationIdOf, !loading);
+  const sleepingSessionRows = useLeavingRows('sidebar:sleeping-sessions', sleepingSessions, conversationIdOf, !loading);
   const sleepingProjectsCollapsed = collapsed.sleepingProjects ?? true;
   const sleepingSessionsCollapsed = collapsed.sleepingSessions ?? true;
   const toolsCollapsed = collapsed.tools ?? true;
@@ -290,7 +301,6 @@ function CrossSessionSidebarContent({
 
   const renderCard = (conversation: UnifiedConversationSummary, withTeamStatus: boolean) => (
     <SessionCard
-      key={conversation.conversationId}
       conversation={conversation}
       ambientRead={ambientReads.get(conversation.conversationId) ?? null}
       userSentAt={userSendMarks[conversation.conversationId] ?? null}
@@ -304,6 +314,14 @@ function CrossSessionSidebarContent({
     />
   );
 
+  // The list's scroller, held in state so the selected row's join is placed before the first paint.
+  const [listEl, setListEl] = useState<HTMLDivElement | null>(null);
+  const renderRows = (rows: Array<ShownRow<UnifiedConversationSummary>>, withTeamStatus: boolean) => rows.map((row) => (
+    <LeavingRow key={row.id} leavingSince={row.leavingSince} gap={1}>
+      {renderCard(row.item, withTeamStatus)}
+    </LeavingRow>
+  ));
+
   // Don't render anything when sidebar is closed - header has the toggle button
   if (!isOpen) {
     return null;
@@ -311,7 +329,7 @@ function CrossSessionSidebarContent({
 
   return (
     <TooltipProvider>
-    <aside className="relative w-full md:w-[288px] md:max-w-[288px] bg-bg-2 flex-shrink-0 flex flex-col h-full">
+    <aside className="nav-join-rail relative w-full md:w-[288px] md:max-w-[288px] bg-bg-2 flex-shrink-0 flex flex-col h-full">
       {/* Brand and close. The wordmark lives here, not in the header, so the
           header can carry what the session is about. */}
       <div className="flex items-center justify-between pl-5 pr-4 pt-4 pb-1.5">
@@ -336,7 +354,8 @@ function CrossSessionSidebarContent({
       </div>
 
       {/* Session list */}
-      <div className="relative flex-1 overflow-y-auto px-3 pt-2 pb-3 flex flex-col gap-5">
+      <div ref={setListEl} className="nav-join-host relative flex-1 overflow-y-auto px-3 pt-2 pb-3 flex flex-col gap-5">
+        <NavJoin host={listEl} selector="[data-current], [aria-current='page']" name="sidebar" />
         {/* Search and Inbox sit at the top rail; Messages and Feedback consolidate inside Inbox. */}
         <div className="flex flex-col gap-px pb-1 empty:hidden">
           <PluginBadgeWatcher links={pluginSections.inbox} onCount={handleInboxPluginCount} />
@@ -347,9 +366,9 @@ function CrossSessionSidebarContent({
               palette.open();
             }}
             data-testid="sidebar-search"
-            className="flex items-center gap-2.5 px-2 py-1.5 rounded-sm text-sm text-fg-2 hover:text-fg hover:bg-surface transition-colors cursor-pointer"
+            className="nav-row flex items-center gap-2.5 px-2 py-1.5 rounded-sm text-sm text-fg-2 hover:text-fg hover:bg-surface transition-colors cursor-pointer"
           >
-            <span className="flex w-7 shrink-0 justify-center"><Search size={16} className="text-fg-3" /></span>
+            <span className="flex w-7 shrink-0 justify-center"><Search size={16} className="nav-row-dim text-fg-3" /></span>
             <span className="flex-1 text-left">Search</span>
             <span className="hidden md:flex gap-1" aria-hidden="true">
               <Kbd>{isApplePlatform() ? '⌘' : 'Ctrl'}</Kbd><Kbd>K</Kbd>
@@ -364,13 +383,16 @@ function CrossSessionSidebarContent({
             data-testid="sidebar-inbox"
             aria-label={inboxTotal ? `Inbox, ${inboxTotal} waiting` : 'Inbox'}
             aria-current={onInboxPage ? 'page' : undefined}
-            className={`flex items-center gap-2.5 px-2 py-1.5 rounded-sm text-sm transition-colors cursor-pointer ${
+            className={`nav-row flex items-center gap-2.5 px-2 py-1.5 rounded-sm text-sm transition-colors cursor-pointer ${navRingClass(onInboxPage)} ${
               onInboxPage ? 'bg-surface-2 text-fg' : 'text-fg-2 hover:text-fg hover:bg-surface'
             }`}
           >
-            <span className="flex w-7 shrink-0 justify-center"><Inbox size={16} className={onInboxPage ? 'text-fg-2' : 'text-fg-3'} /></span>
-            <span className="flex-1 text-left">Inbox</span>
-            {inboxTotal > 0 && <span className="text-xs tabular-nums text-fg-3" aria-hidden="true">{inboxTotal}</span>}
+            <span className="flex w-7 shrink-0 justify-center">
+              <NavIcon n={inboxTotal} tone="attention">
+                <Inbox size={16} className={inboxTotal > 0 ? 'text-[#d6d3d1]' : onInboxPage ? 'text-fg-2' : 'nav-row-dim text-fg-3'} />
+              </NavIcon>
+            </span>
+            <span className={`flex-1 text-left ${inboxTotal > 0 ? 'text-fg font-medium' : ''}`}>Inbox</span>
           </button>
           <button
             type="button"
@@ -379,40 +401,18 @@ function CrossSessionSidebarContent({
               if (window.innerWidth < 768) onClose();
             }}
             data-testid="sidebar-running"
-            aria-label={runningActive || runningFailed ? `Jobs, ${runningActive} active` : 'Jobs'}
+            aria-label={runningActive ? `Jobs, ${runningActive} running` : 'Jobs'}
             aria-current={onRunningPage ? 'page' : undefined}
-            className={`flex items-center gap-2.5 px-2 py-1.5 rounded-sm text-sm transition-colors cursor-pointer ${
+            className={`nav-row flex items-center gap-2.5 px-2 py-1.5 rounded-sm text-sm transition-colors cursor-pointer ${navRingClass(onRunningPage)} ${
               onRunningPage ? 'bg-surface-2 text-fg' : 'text-fg-2 hover:text-fg hover:bg-surface'
             }`}
           >
             <span className="flex w-7 shrink-0 justify-center">
-              <Activity size={16} className={onRunningPage ? 'text-fg-2' : 'text-fg-3'} />
+              <NavIcon n={runningActive} tone="activity">
+                <Activity size={16} className={onRunningPage ? 'text-fg-2' : 'nav-row-dim text-fg-3'} />
+              </NavIcon>
             </span>
             <span className="flex-1 text-left">Jobs</span>
-            <span className="flex items-center gap-2.5 tabular-nums text-xs" aria-hidden="true">
-              {runningStalled > 0 && (
-                <span className="inline-flex items-center gap-1 text-amber-400">
-                  <AlertTriangle size={11} strokeWidth={2.2} />
-                  {runningStalled}
-                </span>
-              )}
-              {runningFailed > 0 && (
-                <span className="inline-flex items-center gap-1 text-rose-400">
-                  <XCircle size={11} strokeWidth={2.2} />
-                  {runningFailed}
-                </span>
-              )}
-              {runningHealthy > 0 && (
-                runningStalled > 0 || runningFailed > 0 ? (
-                  <span className="inline-flex items-center gap-1 text-fg-3">
-                    <Play size={9} strokeWidth={2.2} />
-                    {runningHealthy}
-                  </span>
-                ) : (
-                  <span className="text-fg-3">{runningHealthy}</span>
-                )
-              )}
-            </span>
           </button>
           <PluginSidebarLinks links={pluginSections.top} onNavigate={() => { if (window.innerWidth < 768) onClose(); }} />
         </div>
@@ -436,18 +436,18 @@ function CrossSessionSidebarContent({
               <TooltipContent>New project</TooltipContent>
             </Tooltip>
           </div>
-          {!loading && projects.length === 0 && sleepingProjects.length === 0 && (
+          {!loading && projectRows.length === 0 && sleepingProjectRows.length === 0 && (
             <div className={`${SECTION_HEADER_PAD} py-1.5 text-xs text-fg-3`}>No projects yet</div>
           )}
-          {(projects.length > 0 || sleepingProjects.length > 0) && (
+          {(projectRows.length > 0 || sleepingProjectRows.length > 0) && (
             <div className="flex flex-col gap-px">
-              {projects.map(project => renderCard(project, false))}
-              {sleepingProjects.length > 0 && (
+              {renderRows(projectRows, false)}
+              {sleepingProjectRows.length > 0 && (
                 <SleepingGroup
                   testId="sleeping-projects"
                   isCollapsed={sleepingProjectsCollapsed} onToggle={() => toggleCollapse('sleepingProjects', true)}
                 >
-                  {sleepingProjects.map(project => renderCard(project, false))}
+                  {renderRows(sleepingProjectRows, false)}
                 </SleepingGroup>
               )}
             </div>
@@ -487,31 +487,31 @@ function CrossSessionSidebarContent({
                 </div>
               ))}
             </div>
-          ) : activeSessions.length === 0 ? (
+          ) : pinnedRows.length + sessionRows.length + sleepingSessionRows.length === 0 ? (
             <div className="px-2 py-6 text-center text-sm text-fg-3">
               No active sessions
             </div>
           ) : (
             <div className="flex flex-col gap-5">
               {/* Pinned sessions sit above the rest */}
-              {pinnedSessions.length > 0 && (
+              {pinnedRows.length > 0 && (
                 <CollapsibleGroup
                   title="Pinned"
                   isCollapsed={collapsed.pinned} onToggle={() => toggleCollapse('pinned')}
                 >
-                  {pinnedSessions.map(session => renderCard(session, true))}
+                  {renderRows(pinnedRows, true)}
                 </CollapsibleGroup>
               )}
 
-              {(unpinnedSessions.length > 0 || sleepingSessions.length > 0) && (
+              {(sessionRows.length > 0 || sleepingSessionRows.length > 0) && (
                 <div className="flex flex-col gap-px">
-                  {unpinnedSessions.map(session => renderCard(session, true))}
-                  {sleepingSessions.length > 0 && (
+                  {renderRows(sessionRows, true)}
+                  {sleepingSessionRows.length > 0 && (
                     <SleepingGroup
                       testId="sleeping-sessions"
                       isCollapsed={sleepingSessionsCollapsed} onToggle={() => toggleCollapse('sleepingSessions', true)}
                     >
-                      {sleepingSessions.map(session => renderCard(session, true))}
+                      {renderRows(sleepingSessionRows, true)}
                     </SleepingGroup>
                   )}
                 </div>
@@ -571,24 +571,49 @@ function CrossSessionSidebarContent({
         )}
       </div>
 
-      {/* Pinned footer: the update notice when there is one, then Settings, on the rows' icon column. */}
+      {/* Pinned footer: the update notice when there is one, then Settings on the rows' icon column, with Annotate as an icon at the right when screen annotations are on. */}
       <div className="shrink-0 flex flex-col gap-px border-t border-line/70 px-3 pt-2" style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 0.5rem)' }}>
         <UpdateNotice />
-        <button
-          type="button"
-          onClick={() => {
-            if (!onSettingsPage) openSettings();
-            if (window.innerWidth < 768) onClose();
-          }}
-          data-testid="sidebar-settings"
-          aria-current={onSettingsPage ? 'page' : undefined}
-          className={`flex items-center gap-2.5 px-2 py-1.5 rounded-sm text-sm transition-colors cursor-pointer ${
-            onSettingsPage ? 'bg-surface-2 text-fg' : 'text-fg-2 hover:text-fg hover:bg-surface'
-          }`}
-        >
-          <span className="flex w-7 shrink-0 justify-center"><Settings size={16} className={onSettingsPage ? 'text-fg-2' : 'text-fg-3'} /></span>
-          <span className="flex-1 text-left">Settings</span>
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => {
+              if (!onSettingsPage) openSettings();
+              if (window.innerWidth < 768) onClose();
+            }}
+            data-testid="sidebar-settings"
+            aria-current={onSettingsPage ? 'page' : undefined}
+            className={`nav-row nav-row-inset flex flex-1 items-center gap-2.5 px-2 py-1.5 rounded-sm text-sm transition-colors cursor-pointer ${
+              onSettingsPage ? 'bg-surface-2 text-fg' : 'text-fg-2 hover:text-fg hover:bg-surface'
+            }`}
+          >
+            <span className="flex w-7 shrink-0 justify-center"><Settings size={16} className={onSettingsPage ? 'text-fg-2' : 'nav-row-dim text-fg-3'} /></span>
+            <span className="flex-1 text-left">Settings</span>
+          </button>
+          {annotate.enabled && <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                onClick={() => {
+                  if (window.innerWidth < 768) onClose();
+                  annotate.start();
+                }}
+                data-testid="sidebar-annotate"
+                aria-label="Annotate"
+                aria-pressed={annotate.active}
+                className={`flex h-10 w-10 md:h-8 md:w-8 shrink-0 items-center justify-center rounded-sm transition-colors cursor-pointer ${
+                  annotate.active ? 'bg-accent/15 text-accent' : 'text-fg-3 hover:text-fg hover:bg-surface'
+                }`}
+              >
+                <Crosshair size={16} />
+              </button>
+            </TooltipTrigger>
+            <TooltipContentPlain className="flex items-center gap-2 py-1 pl-2.5 pr-1">
+              Annotate
+              <span className="flex gap-1"><Kbd>{isApplePlatform() ? '⌥' : 'Alt'}</Kbd><Kbd>A</Kbd></span>
+            </TooltipContentPlain>
+          </Tooltip>}
+        </div>
       </div>
     </aside>
 

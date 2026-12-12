@@ -24,6 +24,7 @@
  * - run:ready / input:sent / task:notification → wake a session put to sleep by
  *   hand, before the session-started push so the sidebar's refetch sees it awake
  * - run:end of reason process_lost → queue a carry-on note, drained when the daemon is back
+ * - turn:end / run:end / run:error that shows a question card → push inbox-changed
  * - context:compaction / task:started / task:updated → push session-status-changed
  *   (compacting and armed work change without a turn starting or ending)
  *
@@ -42,9 +43,11 @@ import { drainAfterRunFailure, drainInbox, resetRetryCircuit } from '../services
 import { noteRunEnd } from '../services/sessions/restart-carry-on.js';
 import { settleHeldDeliveries } from '../services/sessions/held-delivery-settlement.js';
 import { maybeAutoCompact } from '../services/sessions/context-compaction.js';
-import { noteStatusChanged } from '../services/sessions/session-status-changes.js';
+import { noteInboxChanged, noteStatusChanged } from '../services/sessions/session-status-changes.js';
+import { openDecision } from '../services/sessions/open-decision.js';
 import { getHarnessSessionManager } from './setup.js';
 import { NotificationService } from '../services/notification-service.js';
+import { noteSearchableEvent } from '../services/search/search-index-service.js';
 import { SessionInfoService } from '../services/sessions/session-info-service.js';
 import type { ActiveConversationRegistry } from '../services/process/active-conversation-registry.js';
 
@@ -57,6 +60,7 @@ export function createEventSideEffectsCallback(
   registry: ActiveConversationRegistry,
 ): (event: SessionEvent) => void {
   return (event: SessionEvent) => {
+    noteSearchableEvent(event.type, event.sessionId);
     switch (event.type) {
       case 'run:ready':
         handleRunReady(event, registry);
@@ -99,6 +103,7 @@ export function createEventSideEffectsCallback(
           registry.notifyIdle(event.sessionId);
           void NotificationService.getInstance().notifyTurnFinished(event.sessionId);
         }
+        noteCardShown(event);
         // A turn that ended without an error proves the run works again.
         if (!(event.data as TurnEndData | undefined)?.error) resetRetryCircuit(event.sessionId, 'turn-succeeded');
         void InsightsEngine.getInstance().onTurnEnd(event.sessionId);
@@ -124,6 +129,7 @@ export function createEventSideEffectsCallback(
       case 'run:end':
       case 'run:error': {
         registry.notifyIdle(event.sessionId);
+        noteCardShown(event);
         // The worker's process is gone. Nothing in the coordinator's own log
         // records that, so without this its panel goes on showing whatever
         // the worker was last doing — which is how four cards sat at Working
@@ -149,6 +155,19 @@ export function createEventSideEffectsCallback(
         break;
     }
   };
+}
+
+/**
+ * A question card shows at the end of the turn that asked it
+ * (`placeDecisionsAtTurnEnd`): when this is that end, the Inbox has a new
+ * item. Any other turn end leaves the Inbox as it was and pushes nothing.
+ */
+function noteCardShown(event: SessionEvent): void {
+  try {
+    if (openDecision(event.sessionId)?.shownAt === event.timestamp) noteInboxChanged(event.sessionId);
+  } catch (err) {
+    logger.warn('Could not check for a newly shown question', { sessionId: event.sessionId, error: err instanceof Error ? err.message : String(err) });
+  }
 }
 
 /**

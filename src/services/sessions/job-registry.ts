@@ -12,14 +12,23 @@ import { parseJson } from '@/utils/json.js';
 import { createLogger } from '@/services/infrastructure/logger.js';
 import { pluginJobProviders } from '@/services/plugins/plugin-registry.js';
 import { cannotRead, hasStarted, isIndeterminateJob, isStalled, jobRate, quietSince } from '@/types/job-stall.js';
-import { isActiveJobState, type JobLifecycleState, type JobProjectRef, type JobProviderWarning, type JobRecord, type JobsFeedResponse } from '@/types/jobs.js';
+import { decodeLocalJobId, encodeLocalJobId, isActiveJobState, isWork, type JobLifecycleState, type JobProjectRef, type JobProviderWarning, type JobRecord, type JobsFeedResponse } from '@/types/jobs.js';
 import { InsightsEngine } from '@/services/insights/insights-engine.js';
 import { ConversationService } from './conversation-service.js';
 import { describeSource } from './job-count.js';
 import { endedAt, oneLineWhy, type JobProgress } from './job-progress.js';
+import { jobNoticeAt } from './job-stall-watch.js';
 import { jobWatch } from './job-watch.js';
 import { dispatchedTaskLookup, type WorkerTaskAt } from './sender-identity.js';
 import { SessionInfoService } from './session-info-service.js';
+import { attachProjectContext, foldSuperseded, foldWatchers, threadWhy, type ProjectReader } from './job-orientation.js';
+import { readProjectState } from './project-state.js';
+import { readWorkerStates } from './worker-events.js';
+import type { WorkerCardState } from '@/types/worker-events.js';
+import { sessionTitle, UNNAMED_SESSION } from '@/types/session-title.js';
+import { sessionTopic } from './session-topic.js';
+
+export { decodeLocalJobId, encodeLocalJobId };
 
 const logger = createLogger('JobRegistry');
 
@@ -47,34 +56,11 @@ export function dismissFailure(jobId: string): void {
   fs.writeFileSync(dismissedFile(), JSON.stringify(ids));
 }
 
-export function encodeLocalJobId(session: string, label: string): string {
-  return `local:${encodeURIComponent(session)}:${encodeURIComponent(label)}`;
-}
-
-export function decodeLocalJobId(id: string): { session: string; label: string } | null {
-  if (!id.startsWith('local:')) return null;
-  const rest = id.slice('local:'.length);
-  const sep = rest.indexOf(':');
-  if (sep < 0) return null;
-  try {
-    return {
-      session: decodeURIComponent(rest.slice(0, sep)),
-      label: decodeURIComponent(rest.slice(sep + 1)),
-    };
-  } catch {
-    return null;
-  }
-}
-
 export type ProjectResolver = (sessionId: string) => JobProjectRef | null;
-/** Why a session's job started at `startedAt` runs when the job does not say: its worker's task then, else the session's purpose. */
+/** Why a session's job started at `startedAt` runs when the job does not say: the task its worker was dispatched on then. */
 export type WhyResolver = (sessionId: string, startedAt: number) => string | null;
-
-const MAX_PROJECT_NAME = 72;
-
-function firstLine(text: string | null | undefined): string | undefined {
-  return text?.split('\n').map((line) => line.trim()).find(Boolean);
-}
+/** A session's own purpose: the last fallback, after the job's thread. */
+export type PurposeResolver = (sessionId: string) => string | null;
 
 function comparable(text: string): string {
   return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -109,38 +95,45 @@ export interface JobOwnerData {
 /**
  * Names each job's owner the way the sidebar names it (`conversationTitle`):
  * the user's name, the project's, the mission, the purpose, the first line of
- * the prompt. A worker's job belongs to the project that dispatched it.
+ * the prompt unless it is a bare link. A worker's job belongs to the project that dispatched it.
  */
-export function resolversFrom(data: JobOwnerData): { resolveProject: ProjectResolver; resolveWhy: WhyResolver } {
+export function resolversFrom(data: JobOwnerData): { resolveProject: ProjectResolver; resolveWhy: WhyResolver; resolvePurpose: PurposeResolver; title: (id: string) => string } {
   const { conversations: convs, info, insights, taskAt } = data;
   const ownerOf = (id: string): string => {
     const parent = convs.get(id)?.pickedUpFrom;
     return parent && convs.get(parent) ? parent : id;
   };
-  const title = (id: string): string => {
+  const readableTitle = (id: string): string | null => {
     const row = info.get(id);
     const read = insights.get(id);
-    return row?.custom_name?.trim() || row?.project_name?.trim() || read?.context?.mission?.trim()
-      || read?.purpose?.trim() || firstLine(convs.get(id)?.initialPrompt) || id;
+    return sessionTitle({
+      customName: row?.custom_name,
+      projectName: row?.project_name,
+      mission: read?.context?.mission,
+      purpose: read?.purpose,
+      initialPrompt: convs.get(id)?.initialPrompt,
+      topic: sessionTopic(id, convs.get(id)?.initialPrompt),
+    });
   };
+  const title = (id: string): string => readableTitle(id) ?? UNNAMED_SESSION;
   return {
     resolveProject: (sessionId) => {
       const ownerId = ownerOf(sessionId);
       if (!convs.get(ownerId)) return null;
-      const name = title(ownerId);
+      const name = readableTitle(ownerId);
       const kind: 'project' | 'session' = convs.get(ownerId)?.coordinator ? 'project' : 'session';
-      return { id: ownerId, name: name.length > MAX_PROJECT_NAME ? `${name.slice(0, MAX_PROJECT_NAME - 1).trimEnd()}…` : name, kind };
+      return { id: ownerId, name: name ?? UNNAMED_SESSION, kind, ...(name ? {} : { untitled: true }) };
     },
-    resolveWhy: (sessionId, startedAt) => {
-      const task = convs.get(sessionId)?.pickedUpFrom ? taskAt(sessionId, startedAt) : null;
-      if (task) return task;
+    resolveWhy: (sessionId, startedAt) => (convs.get(sessionId)?.pickedUpFrom ? taskAt(sessionId, startedAt) : null),
+    resolvePurpose: (sessionId) => {
       const purpose = insights.get(sessionId)?.purpose?.trim();
       return purpose && !repeats(purpose, title(sessionId)) ? purpose : null;
     },
+    title,
   };
 }
 
-async function defaultResolvers(sessionIds: readonly string[]): Promise<{ resolveProject: ProjectResolver; resolveWhy: WhyResolver }> {
+async function defaultResolvers(sessionIds: readonly string[]): Promise<ReturnType<typeof resolversFrom> & { readProject: ProjectReader }> {
   const convService = ConversationService.getInstance();
   const conversations = new Map<string, ReturnType<typeof convService.getConversation> | null>();
   const load = (id: string) => {
@@ -168,7 +161,15 @@ async function defaultResolvers(sessionIds: readonly string[]): Promise<{ resolv
       logger.warn('Could not read dispatched worker tasks', { error: error instanceof Error ? error.message : String(error) });
     }
   }
-  return resolversFrom({ conversations, info, insights, taskAt });
+  const resolvers = resolversFrom({ conversations, info, insights, taskAt });
+  const readProject: ProjectReader = (coordinatorId) => {
+    if (!conversations.get(coordinatorId)?.coordinator) return null;
+    const states = readWorkerStates(coordinatorId);
+    const archived = SessionInfoService.getInstance().getSessionInfoBatch(states.map((w) => w.worker), { includeIdentityImage: false });
+    const workers = states.map((w) => ({ ...w, archived: Boolean(archived.get(w.worker)?.archived) })) as unknown as WorkerCardState[];
+    return { title: resolvers.title(coordinatorId), state: readProjectState(coordinatorId), workers };
+  };
+  return { ...resolvers, readProject };
 }
 
 function durationShort(ms: number): string {
@@ -206,6 +207,9 @@ export function mapLocalJob(job: JobProgress, now: number, resolveProject: Proje
     if (readErr !== null) {
       state = 'stalled';
       stateReason = `Cannot read count: ${readErr}`;
+    } else if (job.waiting) {
+      state = 'waiting';
+      stateReason = job.waiting;
     } else if (isIndeterminateJob(job)) {
       if (isStalled(job, now)) {
         state = 'stalled';
@@ -243,6 +247,7 @@ export function mapLocalJob(job: JobProgress, now: number, resolveProject: Proje
     provider: 'local',
     providerLabel: 'Local',
     label: job.label,
+    ...(job.title ? { title: job.title } : {}),
     state,
     stateReason,
     session: job.session,
@@ -304,15 +309,26 @@ export interface CollectJobsDeps {
   providers?: LatticeJobProvider[];
   resolveProject?: ProjectResolver;
   resolveWhy?: WhyResolver;
+  resolvePurpose?: PurposeResolver;
+  readProject?: ProjectReader;
   now?: number;
   dismissedFailures?: Set<string>;
+  /** When a coordinator was told this run stalled or failed (`job-stall-watch.ts`). */
+  noticeAt?: (session: string, label: string, since: number) => number | null;
+  /**
+   * A job a link asked for by id (`/running?job=`): listed even when it ended
+   * more than a day ago, as long as the store still keeps it (a week), so a
+   * link to a finished job opens that job.
+   */
+  keepId?: string | null;
 }
 
 export async function collectJobsFeed(deps: CollectJobsDeps = {}): Promise<JobsFeedResponse> {
   const now = deps.now ?? Date.now();
   const localRaw = (deps.localJobs ?? jobWatch().store.all(now)).filter((job) => {
     const ended = endedAt(job);
-    return ended === undefined || now - ended <= RECENT_WINDOW_MS;
+    return ended === undefined || now - ended <= RECENT_WINDOW_MS
+      || (deps.keepId != null && encodeLocalJobId(job.session, job.label) === deps.keepId);
   });
 
   const providers = deps.providers ?? pluginJobProviders();
@@ -340,10 +356,33 @@ export async function collectJobsFeed(deps: CollectJobsDeps = {}): Promise<JobsF
   const defaults = deps.resolveProject ? null : await defaultResolvers(sessions);
   const resolveProject = deps.resolveProject ?? defaults?.resolveProject ?? (() => null);
   const resolveWhy = deps.resolveWhy ?? defaults?.resolveWhy ?? (() => null);
+  const resolvePurpose = deps.resolvePurpose ?? defaults?.resolvePurpose ?? (() => null);
+  const readProject = deps.readProject ?? defaults?.readProject ?? (() => null);
   const localRecords = localRaw.map((job) => mapLocalJob(job, now, resolveProject, resolveWhy));
+  const noticeAt = deps.noticeAt ?? (deps.localJobs ? () => null : jobNoticeAt);
+  localRecords.forEach((record, i) => {
+    if (record.state !== 'stalled' && record.state !== 'failed') return;
+    try {
+      record.agentNotifiedAt = noticeAt(localRaw[i].session, localRaw[i].label, localRaw[i].startedAt);
+    } catch (error) {
+      logger.warn('Reading when a job was reported failed', { label: localRaw[i].label, error: error instanceof Error ? error.message : String(error) });
+    }
+  });
   const providerRecords = snapshots.flatMap(({ provider, jobs }) => jobs.map((job) => normalizeProviderJob(job, provider, resolveProject, resolveWhy)));
 
-  const jobs = [...localRecords, ...providerRecords].sort((a, b) => {
+  const all = [...localRecords, ...providerRecords];
+  const unfolded = foldWatchers(foldSuperseded(all));
+  const projectStates = attachProjectContext(unfolded, readProject);
+  // A job that gives no reason and whose worker was dispatched on none runs
+  // for its thread; the session's purpose is the last resort, since it is
+  // written once and goes stale while the project moves on.
+  for (const job of unfolded) {
+    if (job.why) continue;
+    const fromThread = threadWhy(job.projectContext, job.projectContext ? projectStates.get(job.projectContext.id) ?? null : null);
+    job.why = jobWhy(null, fromThread ?? (job.session ? resolvePurpose(job.session) : null), job.label, job.project?.name);
+  }
+
+  const jobs = unfolded.sort((a, b) => {
     const rankDiff = stateSortRank(a.state) - stateSortRank(b.state);
     if (rankDiff !== 0) return rankDiff;
     const aTime = isActiveJobState(a.state) ? a.startedAt : (a.endedAt ?? a.updatedAt);
@@ -351,7 +390,8 @@ export async function collectJobsFeed(deps: CollectJobsDeps = {}): Promise<JobsF
     return bTime - aTime;
   });
 
-  const active = jobs.filter((job) => isActiveJobState(job.state));
+  // Work only: a script watching several runs keeps its row but is not counted.
+  const active = jobs.filter((job) => isActiveJobState(job.state) && isWork(job));
   const stalledCount = active.filter((job) => job.state === 'stalled').length;
   // The sidebar's red count: recent failures nobody has dismissed on Jobs.
   const dismissed = deps.dismissedFailures ?? readDismissedFailures();

@@ -12,6 +12,7 @@ import { deriveSessionStatusFromEvents, type RunFailure } from '@/harness/derive
 import type { PendingWork } from '@/harness/derive-pending-work.js';
 import { deriveScheduledWakeup } from '@liggi/agent-ui-harness/protocol';
 import { foldDecisions, isOpenDecision } from '@/types/decisions.js';
+import { conversationContextUse } from '@/services/sessions/context-compaction.js';
 import { projectNeedsYou, projectWorkerTasks, projectWorkerWaits, projectWorkingOn, type NeedsYouItem } from '@/services/sessions/project-needs-you.js';
 
 interface SessionStatusRoutesDeps {
@@ -63,6 +64,12 @@ interface SessionStatusInfo {
   workerTasks?: Record<string, string> | null;
   /** On a coordinator: what each of its workers declared it is waiting on, while it still is. */
   workerWaits?: Record<string, string> | null;
+  /** Context size now, from the event log; null when it is not known (as after a Codex compaction). */
+  contextTokens?: number | null;
+  /** The context size at which the session is compacted: what `contextTokens` fills towards. */
+  contextLimitTokens?: number;
+  /** The model the latest segment runs on. */
+  model?: string | null;
   lastTurnUsage?: {
     input_tokens: number;
     output_tokens: number;
@@ -146,12 +153,27 @@ interface CachedEventStatus {
   compacting: boolean;
   failure: RunFailure | null;
   awaitingAnswer: boolean;
+  /** Read with the rest, so it too is only re-read when the session has new events. */
+  context: ReturnType<typeof conversationContextUse> | null;
 }
 const eventStatusCache = new Map<string, CachedEventStatus>();
 
 /** Test seam: the cache is module-level and outlives individual routers. */
 export function __resetStatusCachesForTests(): void {
   eventStatusCache.clear();
+}
+
+/** The icon's context level is decoration: a session whose size cannot be read still gets its status. */
+function readContextUse(conversationId: string): CachedEventStatus['context'] {
+  try {
+    return conversationContextUse(conversationId);
+  } catch (err) {
+    logger.warn('failed to read context use for status', {
+      conversationId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return null;
+  }
 }
 
 function deriveCached(
@@ -183,6 +205,7 @@ function deriveCached(
     failure: derived.failure,
     awaitingAnswer: derived.status === 'ongoing'
       && [...foldDecisions(storage.readDecisionEvents(conversationId)).values()].some((decision) => decision.asked.holdsTurn && isOpenDecision(decision)),
+    context: readContextUse(conversationId),
   };
   eventStatusCache.set(conversationId, entry);
   return entry;
@@ -249,6 +272,7 @@ export function createSessionStatusRoutes(deps: SessionStatusRoutesDeps): Router
         compacting: derived?.compacting ?? false,
         failure: derived?.failure ?? null,
         awaitingAnswer: derived?.awaitingAnswer ?? false,
+        ...(derived?.context ?? {}),
         provider: registryEntry?.segment.provider ?? derived?.providerFromEvents ?? null,
         streamingId: registryEntry?.run?.streamingId ?? null,
         startedAt: registryEntry?.run?.startedAt ?? null,

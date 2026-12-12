@@ -572,6 +572,19 @@ describe('CodexProcessAdapter', () => {
     handle.signal('SIGTERM');
   });
 
+  it('does not require a ChatGPT sign-in to use an API-key model', async () => {
+    const client = new FakeCodexClient();
+    client.accountRead = { account: null, requiresOpenaiAuth: true };
+    const adapter = new CodexProcessAdapter(() => {}, () => client);
+    const handle = await adapter.spawn({
+      prompt: 'hello', cwd: '/tmp/codex-test',
+      extra: { provider: 'codex', sessionId: 'conv-api', model: 'gpt-6.3-astra' },
+    });
+    expect(client.refreshChatGptAuthCalls).toBe(0);
+    expect(client.startTurnCalls[0].model).toBe('gpt-6.3-astra');
+    handle.signal('SIGTERM');
+  });
+
   it('refuses to start a thread when the app-server reports no signed-in account', async () => {
     const client = new FakeCodexClient();
     client.accountRead = { account: null, requiresOpenaiAuth: true };

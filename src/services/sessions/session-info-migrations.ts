@@ -600,6 +600,17 @@ class SessionInfoSchemaBootstrapRunner {
       this.migrateSessionArchivedAtColumn(columnNames);
       this.migrateSessionUnarchivedAtColumn(columnNames);
       this.addSessionsColumnIfMissing(columnNames, 'slept_at', 'ALTER TABLE sessions ADD COLUMN slept_at TEXT DEFAULT NULL');
+      // The session whose archiving archived this one (archiveSubSessions), so
+      // unarchiving that session brings this one back too. Cleared on unarchive.
+      this.addSessionsColumnIfMissing(columnNames, 'archived_with', 'ALTER TABLE sessions ADD COLUMN archived_with TEXT DEFAULT NULL');
+      this.db.exec(`
+        CREATE TRIGGER IF NOT EXISTS sessions_archived_with_clear
+        AFTER UPDATE OF archived ON sessions
+        WHEN old.archived = 1 AND new.archived = 0
+        BEGIN
+          UPDATE sessions SET archived_with = NULL WHERE session_id = new.session_id;
+        END;
+      `);
       // Covering index for archived filter — the sessions table contains large
       // identity_image blobs, so a full scan for WHERE archived = 0 is very slow.
       this.db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_archived ON sessions(archived, session_id)');

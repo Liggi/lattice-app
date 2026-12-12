@@ -154,6 +154,121 @@ export interface LatticeJobDetailViewProps {
   payload: unknown;
 }
 
+export interface LatticeInboxOption {
+  id: string;
+  label: string;
+  description?: string;
+  recommended?: boolean;
+  /**
+   * The question this option answers, when one item asks several. Options
+   * sharing a `question` (in order of first appearance) are shown together;
+   * the user picks one per question, recommended ones picked to start, and
+   * sends them at once: `act` gets their ids joined with `,`.
+   */
+  question?: string;
+}
+
+export interface LatticeInboxItem {
+  /** Stable id within this plugin (e.g. `due:cmt-123` or `weekly:2026-W50`). */
+  id: string;
+  /** Group or source label shown on the row (e.g. `Reminders · Weekly`). */
+  source: string;
+  /** Short kind label shown on the row (e.g. `Overdue`, `Due soon`, `Weekly check-in`). */
+  kindLabel: string;
+  title: string;
+  reason: string;
+  context?: string[];
+  priority: boolean;
+  /** Optional severity hint: `urgent` renders in red (e.g. overdue), `warning` in amber, `info` neutral. */
+  severity?: 'urgent' | 'warning' | 'info';
+  priorityReason?: string | null;
+  since: number;
+  /** App path opened by the header's Open button (e.g. `/p/reminders`). */
+  href?: string;
+  options: LatticeInboxOption[];
+  /**
+   * An outside source the item comes from. In Work, items with a section are
+   * listed under its own heading below the user's projects; without one, the
+   * item sits with the user's projects.
+   */
+  section?: LatticeInboxSection;
+  /**
+   * What the user has to supply, drawn as a tile like a session's question's;
+   * `reply` is a message waiting for the user's answer. The row's word is
+   * `kindLabel`.
+   */
+  requestKind?: 'go-ahead' | 'decision' | 'review' | 'access' | 'info' | 'reply';
+  /** The list row's title when `title` (the full question, shown in the detail) is long. */
+  shortTitle?: string;
+  /** What the item is about, under the section's name in the detail (e.g. a task's name). */
+  subtitle?: string;
+  /** What happens if the user never answers. */
+  ifUnanswered?: string | null;
+  /** An http(s) page for the item outside Lattice, opened in a new tab from the detail's top line. */
+  externalUrl?: string;
+  /** The link's words; defaults to `Open`. */
+  externalLabel?: string;
+  /** An http(s) pull request the item is about, linked on the detail's second line. */
+  pr?: { label: string; url: string };
+  /**
+   * Shows a reply box; its text reaches `act` as `note` with `optionId`
+   * `reply`. A failure the provider throws is shown on the card.
+   */
+  allowReply?: boolean;
+  replyPlaceholder?: string;
+  /** False hides the card's Dismiss, for a source Lattice cannot dismiss in. Defaults to true. */
+  dismissible?: boolean;
+  /**
+   * Screenshots shown on the card, opening Lattice's full-screen viewer. Each
+   * `url` is a Lattice path under `/api/plugins/` (the plugin's own router)
+   * or `/api/images`; other URLs are dropped, and only the first 8 are kept.
+   */
+  images?: Array<{ url: string; caption?: string }>;
+  /**
+   * Earlier turns on the same outside thread, oldest first, shown above the
+   * card: the source's past questions in a line each and what the user sent.
+   */
+  thread?: LatticeInboxTurn[];
+  /**
+   * Set when nothing waits on the user because the source is working on what
+   * they last sent. The item then lists as working, not waiting, until the
+   * source asks again or the user hides it.
+   */
+  working?: { since: number; url?: string; label?: string };
+}
+
+/** One earlier turn on an outside thread. */
+export interface LatticeInboxTurn {
+  from: 'you' | 'source';
+  at: number;
+  text: string;
+  /** Where the user sent it when that was not Lattice (e.g. `Runbox`, `Slack`). */
+  via?: string;
+}
+
+/** A heading in Work for items from one outside source. */
+export interface LatticeInboxSection {
+  /** Stable, lowercase (e.g. `taskboard-queue`). */
+  id: string;
+  /** The heading (e.g. `Taskboard Queue`). */
+  label: string;
+  /** A mark drawn beside the heading and on the detail's top line. */
+  icon?: 'fleet';
+  /** The source's own logo, served from the plugin's router (`/api/plugins/<id>/...`); drawn in place of `icon`'s glyph. */
+  iconUrl?: string;
+  /** When Lattice last read the source, shown on the heading's refresh control. */
+  syncedAt?: number;
+}
+
+export interface LatticeInboxProvider {
+  list(now: number): LatticeInboxItem[] | Promise<LatticeInboxItem[]>;
+  /** `optionId` is an option's id, the ids of the options picked on a card that asks several questions joined with `,`, or `reply` with the typed text as `note`. A thrown error's message is shown on the card. */
+  act(itemId: string, optionId: string, note?: string): void | Promise<void>;
+  dismiss?(itemId: string): void | Promise<void>;
+  /** Reads the source again now, so the next `list` is current; run by the refresh mark on the section heading. */
+  sync?(): void | Promise<void>;
+}
+
 export interface LatticePluginHost {
   readonly id: string;
   /** `<config dir>/plugin-data/<id>`, created before `activate` runs. */
@@ -187,6 +302,12 @@ export interface LatticePluginHost {
     /**
      * Starts a new conversation whose first message is `message`, on the
      * user's default model, named `title` in the sidebar if one is given.
+     *
+     * For work the plugin itself kicks off. When the user clicks something to
+     * start a session about an item, use `web.startSession` instead: the user
+     * picks the model and writes their own first message, and the session is
+     * told only what they clicked and how to read the item (see
+     * `LatticeSessionOrigin`). Do not write a prompt that guesses what they want.
      */
     create(opts: { message: string; title?: string; workingDirectory?: string; provider?: 'claude' | 'codex' }): Promise<{ conversationId: string }>;
   };
@@ -213,6 +334,15 @@ export interface LatticePluginHost {
   jobs?: {
     registerProvider(provider: LatticeJobProvider): void;
   };
+  /** Contribute gentle, actionable cards into Lattice's cross-project Inbox. */
+  inbox?: {
+    registerProvider(provider: LatticeInboxProvider): void;
+  };
+  /**
+   * Optional short text (kept concise) added to every new session's ambient
+   * context. Return null or empty when nothing needs to be shown.
+   */
+  ambientPrompt?(fn: () => string | null): void;
 }
 
 export type LatticePluginActivate = (host: LatticePluginHost) => void | Promise<void>;
@@ -236,6 +366,31 @@ export interface LatticeCardViewProps {
   setEdit(edit: string | undefined): void;
   /** While open: stops `runs` being chosen, with why, shown on the option; null allows it again. */
   blockRuns(reason: string | null): void;
+}
+
+/**
+ * What a session started from an item in a plugin is told about it. Say what
+ * the user clicked and give the exact command or path that reads the item and
+ * its evidence, and nothing more: the user may want to ask a question, change
+ * the item or act on it, and their own message says which. No instructions,
+ * no summary standing in for the item, no assumed task.
+ */
+export interface LatticeSessionOrigin {
+  /** Where it started, as the user knows it: 'Feed', 'Reminders', 'Wiki'. Up to 40 characters. */
+  source: string;
+  /** The item's short title, e.g. a story's headline; shown above the composer. Up to 300 characters. */
+  label: string;
+  /**
+   * The factual note added to the session's preamble: what the user clicked
+   * and the exact `${host.cli} plugin <id> <command>` (or file path) that
+   * prints the item with its evidence. Up to 4000 characters, with no line
+   * that is only `---`.
+   */
+  context: string;
+  /** App path back to the item, e.g. `/p/feed`; the label links to it. */
+  href?: string;
+  /** Sidebar title for the conversation, when the label would not make a good one. */
+  title?: string;
 }
 
 /** Where a plugin's sidebar link sits: top rail, inside Inbox, collapsed under Tools or Experimental, or hidden. */
@@ -266,6 +421,16 @@ export interface LatticeWebHost {
   navigate(to: string): void;
   /** The app path of one of this plugin's pages. */
   pagePath(path?: string): string;
+  /**
+   * Opens the New screen with `origin` attached above an empty composer, for
+   * when the user clicks something to start a session about an item ("Dig
+   * in", "Discuss"). The user picks Project or Session and the model as for
+   * any new session, and may type a message or send none; their words stay
+   * the first message and `origin.context` goes in the preamble. Keep the
+   * context to what was clicked and how to read the item: the plugin does not
+   * know what the user wants to do with it.
+   */
+  startSession(origin: LatticeSessionOrigin): void;
 }
 
 export type LatticeWebActivate = (web: LatticeWebHost) => void;

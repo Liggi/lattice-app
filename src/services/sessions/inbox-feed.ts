@@ -8,13 +8,15 @@
  *   card has passed the cold-read checks (2026-11-28: a plain-text thread ask
  *   dropped its mockups and showed as one button labelled "C"). A fresh card
  *   (under a day) or one holding up an active worker is priority;
- * - a session whose last run failed, or whose retry circuit is open
- *   (`retry-circuit-breaker.ts`);
- * - a running job that has stopped moving or whose count cannot be read;
+ * - a session whose own last run failed, or whose retry circuit is open
+ *   (`retry-circuit-breaker.ts`): no agent is awake to send a card about it;
  * - a pull request with failing checks, from the shipping watcher's last read
  *   only: the Inbox never waits on gh. A pull request two projects mention is
  *   listed once, under the first project read. One referenced only by parked
  *   or closed threads drops out of Priority so old PRs do not crowd active work.
+ *
+ * A stalled job is not listed: the agent that started it looks into it and
+ * asks with a card only when it needs the user's call.
  *
  * Everything here reads local state the server already keeps, so the feed
  * answers without network I/O.
@@ -25,12 +27,12 @@ import type { ProjectOpenThread, ProjectState } from '../../types/project-state.
 import { withoutThreadRefs } from '../../types/project-state.js';
 import { threadOfWorker } from '../../types/state-of-play.js';
 import type { WorkerState } from '../../types/worker-events.js';
-import type { JobProgress } from './job-progress.js';
-import { cannotRead, isIndeterminateJob, needsLook, quietSince } from '../../types/job-stall.js';
-import type { RunFailure } from '../../harness/derive-session-status.js';
 import type { ProjectShipping } from './project-shipping.js';
 import type { OpenDecision } from './open-decision.js';
+import type { RunFailure } from '../../harness/derive-session-status.js';
 import { alertSignature } from './inbox-dismissals.js';
+import { projectContextOf } from './job-orientation.js';
+import type { ProjectContext, ProjectRef } from '../../types/project-context.js';
 import { createLogger } from '../infrastructure/logger.js';
 
 const logger = createLogger('InboxFeed');
@@ -56,15 +58,16 @@ export interface InboxSources {
   project(conversationId: string): ProjectState | null;
   /** A coordinator's workers. */
   workers(conversationId: string): WorkerState[];
+  /** A session's own last run failure, or its open retry circuit. */
   failure(conversationId: string): RunFailure | null;
-  /** Jobs still running. */
-  runningJobs(): JobProgress[];
   /** A coordinator's last shipping read, without starting one. */
   shipping(conversationId: string): ProjectShipping | null;
   /** Optional fallback context excerpt from the asking turn when a legacy card carries none. */
   decisionContext?(conversationId: string, decisionSeq: number): string | null;
-  /** Optional filter for locally dismissed alert items (`failing-pr`, `failed-run`, `stalled-job`). */
+  /** Optional filter for locally dismissed alert items (`failing-pr`, `failed-run`). */
   isDismissed?(itemId: string, signature: string): boolean;
+  /** Optional Inbox cards contributed by loaded plugins. */
+  pluginItems?: InboxItem[];
 }
 
 /** A worker is actively held up on a thread unless it already reported and stayed idle. */
@@ -88,15 +91,39 @@ export function buildInboxFeed(sources: InboxSources): InboxFeedResponse {
     if (!projects.has(conversationId)) projects.set(conversationId, safely(() => sources.project(conversationId), null));
     return projects.get(conversationId) ?? null;
   };
+  const workersOf = new Map<string, WorkerState[]>();
+  const workersFor = (coordinatorId: string) => {
+    if (!workersOf.has(coordinatorId)) workersOf.set(coordinatorId, safely(() => sources.workers(coordinatorId), [] as WorkerState[]));
+    return workersOf.get(coordinatorId)!;
+  };
+  // The project a session's items belong to: its coordinator's, or the session on its own.
+  const ownerOf = (conversation: InboxConversation): ProjectRef => {
+    const coordinatorId = conversation.coordinator
+      ? conversation.conversationId
+      : conversation.pickedUpFrom && byId.get(conversation.pickedUpFrom)?.coordinator ? conversation.pickedUpFrom : null;
+    return coordinatorId
+      ? { id: coordinatorId, name: projectTitle(conversation), kind: 'project' }
+      : { id: conversation.conversationId, name: conversation.title, kind: 'session' };
+  };
+  // Where the owner stands, read once per project; `threadSeq` names the open thread the item is about.
+  const contextOf = (owner: ProjectRef, threadSeq?: number): ProjectContext | null => {
+    if (owner.kind !== 'project') return null;
+    const state = projectOf(owner.id);
+    if (!state) return null;
+    const thread = threadSeq !== undefined ? (state.open ?? []).find((candidate) => candidate.seq === threadSeq) ?? null : null;
+    const workers = workersFor(owner.id).map((worker) => ({ ...worker, archived: !live.has(worker.worker) }));
+    return safely(() => projectContextOf(owner.id, owner.name, state, workers, thread), null);
+  };
 
   for (const conversation of conversations) {
     const { conversationId } = conversation;
-    const base = { conversationId, projectTitle: projectTitle(conversation), href: href(conversationId) };
+    const owner = ownerOf(conversation);
+    const base = { conversationId, projectTitle: projectTitle(conversation), href: href(conversationId), project: owner };
     const project = conversation.coordinator ? projectOf(conversationId) : null;
     const open = project?.open ?? [];
     const carrying = new Map<number, number>();
     if (project) {
-      for (const worker of safely(() => sources.workers(conversationId), [] as WorkerState[])) {
+      for (const worker of workersFor(conversationId)) {
         if (!live.has(worker.worker) || !isActiveWorker(worker)) continue;
         const seq = threadOfWorker(worker, open);
         if (seq !== null) carrying.set(seq, (carrying.get(seq) ?? 0) + 1);
@@ -111,12 +138,13 @@ export function buildInboxFeed(sources: InboxSources): InboxFeedResponse {
       const holdingWorkers = thread ? (carrying.get(thread.seq) ?? 0) : 0;
       const holdingReason = holdingWorkers > 0 ? `Holding up ${holdingWorkers === 1 ? 'a worker' : `${holdingWorkers} workers`}` : null;
       const hasContext = Boolean(decision.asked.context?.length || decision.asked.detail?.trim());
+      // The thread's own summary rides in `projectContext`; the card falls back to the asking turn's words.
       const fallbackDetail = !hasContext
-        ? (thread?.summary ? withoutThreadRefs(thread.summary) : null)
-          ?? safely(() => sources.decisionContext?.(conversationId, decision.seq) ?? null, null)
+        ? safely(() => sources.decisionContext?.(conversationId, decision.seq) ?? null, null)
         : null;
       items.push({
         ...base,
+        projectContext: contextOf(owner, cardThread),
         id: `decision:${conversationId}:${decision.asked.id}`,
         kind: 'decision',
         ...(decision.asked.requestKind ? { requestKind: decision.asked.requestKind } : {}),
@@ -150,11 +178,12 @@ export function buildInboxFeed(sources: InboxSources): InboxFeedResponse {
       });
     }
 
-    // 3. A failed run, or one that stopped retrying.
+    // 2. A failed run, or one that stopped retrying.
     const failure = safely(() => sources.failure(conversationId), null);
     if (failure) {
       items.push({
         ...base,
+        projectContext: contextOf(owner),
         id: `failed-run:${conversationId}`,
         kind: 'failed-run',
         glyph: 'failed',
@@ -167,7 +196,7 @@ export function buildInboxFeed(sources: InboxSources): InboxFeedResponse {
       });
     }
 
-    // 5. Pull requests with failing checks, from the last read only.
+    // 3. Pull requests with failing checks, from the last read only.
     if (conversation.coordinator) {
       const shipping = safely(() => sources.shipping(conversationId), null);
       for (const item of shipping?.items ?? []) {
@@ -177,6 +206,7 @@ export function buildInboxFeed(sources: InboxSources): InboxFeedResponse {
         const parkedOnly = pr ? isPrOnlyOnInactiveThreads(project, pr.number) : false;
         items.push({
           ...base,
+          projectContext: contextOf(owner),
           id: `failing-pr:${conversationId}:${item.key}`,
           kind: 'failing-pr',
           glyph: 'failed',
@@ -192,25 +222,9 @@ export function buildInboxFeed(sources: InboxSources): InboxFeedResponse {
     }
   }
 
-  // 4. Running jobs that need a look, under the session that started them.
-  for (const job of safely(() => sources.runningJobs(), [] as JobProgress[])) {
-    const conversation = byId.get(job.session);
-    if (!conversation || !needsLook(job, now)) continue;
-    const unreadable = cannotRead(job);
-    const silent = unreadable === null && isIndeterminateJob(job);
-    items.push({
-      conversationId: job.session,
-      projectTitle: projectTitle(conversation),
-      href: href(conversation.pickedUpFrom ?? job.session),
-      id: `stalled-job:${job.session}:${job.label}`,
-      kind: 'stalled-job',
-      glyph: 'stalled',
-      priority: true,
-      title: job.label,
-      reason: unreadable ? "Can't read its count" : silent ? 'No output' : 'Stopped moving',
-      detail: unreadable ?? (silent ? `Has produced no output for ${Math.max(1, Math.round((now - quietSince(job)) / 60_000))} min` : `${job.done} of ${job.total}`),
-      since: unreadable ? job.readError?.since ?? job.movedAt : quietSince(job),
-    });
+  // 4. Plugin-provided gentle nudges and check-ins.
+  for (const pluginItem of sources.pluginItems ?? []) {
+    items.push(pluginItem);
   }
 
   const visible = sources.isDismissed

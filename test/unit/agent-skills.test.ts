@@ -31,6 +31,14 @@ describe('agent skills', () => {
     expect(codex).toMatch(/^---\nname: lattice-resume\n/);
     expect(claude).toContain("`'/opt/my config/bin/lattice' session search <word>`");
     expect(claude.split('---\n').slice(2).join('---\n')).toBe(codex.split('---\n').slice(2).join('---\n'));
+
+    for (const skill of ['figures', 'project-state']) {
+      const cSkill = fs.readFileSync(path.join(claudePluginDir(root), 'skills', skill, 'SKILL.md'), 'utf-8');
+      const xSkill = fs.readFileSync(path.join(codexSkillsRoot(root), `lattice-${skill}`, 'SKILL.md'), 'utf-8');
+      expect(cSkill).toMatch(new RegExp(`^---\\nname: ${skill}\\ndescription: ".+"\\n---\\n`));
+      expect(xSkill).toMatch(new RegExp(`^---\\nname: lattice-${skill}\\n`));
+      expect(cSkill).toContain("'/opt/my config/bin/lattice'");
+    }
   });
 
   it('writes the skills plugins give after the shipped ones, as given', () => {

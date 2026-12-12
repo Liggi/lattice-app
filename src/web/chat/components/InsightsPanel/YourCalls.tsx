@@ -10,8 +10,10 @@
  * row then says it was sent and folds away.
  *
  * Park and Dismiss are on hover on a desktop (icons in place of the age) and
- * on a swipe left on a phone (the text wraps to make room); both end in the
- * panel's parked/dismissed row with Undo.
+ * on a swipe on a phone (right parks, left dismisses, as in the Inbox); both
+ * end in the panel's parked/dismissed row with Undo. A row whose dismissal
+ * would also stop workers is not dismissed by a swipe: that is said in words
+ * on the open row's Dismiss.
  *
  * Parked threads, including asks left unanswered for three hours
  * (`ask-decay-watch.ts`), fold under one quiet backlog row at the end of the
@@ -33,10 +35,9 @@ import { AskAnswers, AskWords } from './AskAnswers';
 import { CALL_LEAVE_MS, type Call, type CallStage } from '@/types/your-calls';
 import { formatAgo } from '@/types/project-state';
 import type { ReplyTarget } from '@/types/held-replies';
+import { SwipeRow } from '../shared/SwipeRow';
 
 const HOUR = 60 * 60 * 1000;
-/** How far a row slides before its Park and Dismiss show on a touch screen. */
-const SWIPE_OPEN_PX = 48;
 
 async function post<T = unknown>(path: string, body?: unknown): Promise<T> {
   const response = await fetch(path, {
@@ -171,10 +172,8 @@ function OpenableRow({ call, now, open, onToggle, actions }: {
   actions: CallActions;
 }) {
   const waited = now - call.since;
-  const [revealed, setRevealed] = useState(false);
-  const touch = useRef<{ x: number; y: number } | null>(null);
-  const park = call.thread && actions.onPark ? () => { setRevealed(false); actions.onPark!(call); } : undefined;
-  const dismiss = () => { setRevealed(false); actions.onDismiss(call); };
+  const park = call.thread && actions.onPark ? () => actions.onPark!(call) : undefined;
+  const dismiss = () => actions.onDismiss(call);
   const dismissLabel = call.workers === 0 ? 'Dismiss' : call.workers === 1 ? 'Dismiss and stop its worker' : 'Dismiss and stop its workers';
   // A row with an ask opens away from the panel; one with numbered questions lays them out.
   const asks = Boolean(call.askText);
@@ -195,37 +194,25 @@ function OpenableRow({ call, now, open, onToggle, actions }: {
       ref={rowRef}
       data-testid="call-row"
       data-open={open || undefined}
-      className={`group relative flex items-stretch overflow-hidden rounded-md transition-colors duration-200 ${open ? 'bg-surface-2' : revealed ? 'bg-surface-2/50' : 'hover:bg-surface-2'}`}
-      onTouchStart={(event) => { touch.current = { x: event.touches[0].clientX, y: event.touches[0].clientY }; }}
-      onTouchEnd={(event) => {
-        const start = touch.current;
-        touch.current = null;
-        if (!start || open) return;
-        const dx = event.changedTouches[0].clientX - start.x;
-        const dy = event.changedTouches[0].clientY - start.y;
-        if (Math.abs(dx) < SWIPE_OPEN_PX || Math.abs(dy) > Math.abs(dx)) return;
-        setRevealed(dx < 0);
-      }}
+      className={`group relative rounded-md transition-colors duration-200 ${open ? 'bg-surface-2' : 'hover:bg-surface-2'}`}
     >
-      <div className="min-w-0 flex-1">
-        <RowHead call={call} waited={waited} open={open && !asks} revealed={revealed} onToggle={() => (revealed ? setRevealed(false) : onToggle())} />
-        {!revealed && !open && <HoverActions park={park} dismiss={dismiss} dismissLabel={dismissLabel} />}
+      <SwipeRow
+        compact
+        className="rounded-md"
+        style={{ '--tac-row-bg': 'var(--panel-bg, var(--color-bg))' } as React.CSSProperties}
+        // A failed park or dismiss leaves the call in the list: its row comes back with the error.
+        resetKey={call.error}
+        right={!open && park ? { label: 'Park', icon: <Clock3 size={16} strokeWidth={1.75} aria-hidden />, run: park } : undefined}
+        left={!open && call.workers === 0 ? { label: 'Dismiss', icon: <X size={16} strokeWidth={1.75} aria-hidden />, danger: true, run: dismiss } : undefined}
+      >
+        <RowHead call={call} waited={waited} open={open && !asks} onToggle={onToggle} />
+        {!open && <HoverActions park={park} dismiss={dismiss} dismissLabel={dismissLabel} />}
         {!asks && (
           <Unfold open={open}>
             <OpenCall call={call} actions={actions} onPark={park} onDismiss={dismiss} />
           </Unfold>
         )}
-      </div>
-      <div className={`flex shrink-0 overflow-hidden transition-[width] duration-200 ease-out ${revealed ? (park ? 'w-[136px]' : 'w-[68px]') : 'w-0'}`} aria-hidden={!revealed}>
-        {park && (
-          <button type="button" tabIndex={revealed ? 0 : -1} onClick={park} className="flex w-[68px] shrink-0 flex-col items-center justify-center gap-1 bg-white/[0.07] text-[12px] font-medium text-fg">
-            <Clock3 size={18} strokeWidth={1.75} aria-hidden /> Park
-          </button>
-        )}
-        <button type="button" tabIndex={revealed ? 0 : -1} onClick={dismiss} className="flex w-[68px] shrink-0 flex-col items-center justify-center gap-1 bg-white/[0.13] text-[12px] font-medium text-fg">
-          <X size={18} strokeWidth={1.75} aria-hidden /> Dismiss
-        </button>
-      </div>
+      </SwipeRow>
     </div>
   );
   if (!asks) return row;
@@ -262,7 +249,7 @@ function OpenableRow({ call, now, open, onToggle, actions }: {
 }
 
 /** The row's name, age and ask, the whole row a toggle. */
-function RowHead({ call, waited, open, revealed, onToggle }: { call: Call; waited: number; open: boolean; revealed: boolean; onToggle: () => void }) {
+function RowHead({ call, waited, open, onToggle }: { call: Call; waited: number; open: boolean; onToggle: () => void }) {
   const tone = TONE[call.stage];
   return (
     <div
@@ -277,7 +264,7 @@ function RowHead({ call, waited, open, revealed, onToggle }: { call: Call; waite
       <span className="flex min-w-0 flex-1 flex-col justify-center">
         <span className="flex items-baseline gap-3">
           <span className={`min-w-0 flex-1 text-[13px] leading-[1.45] break-words ${open ? 'font-medium text-fg-2' : tone.name}`}>{call.name}</span>
-          <span className={`relative shrink-0 font-mono text-[11px] tabular-nums ${tone.age} ${revealed || open ? '' : '[@media(hover:hover)]:group-hover:invisible'}`} title="How long it has waited on you">
+          <span className={`relative shrink-0 font-mono text-[11px] tabular-nums ${tone.age} ${open ? '' : '[@media(hover:hover)]:group-hover:invisible'}`} title="How long it has waited on you">
             {formatAgo(waited)}
           </span>
         </span>

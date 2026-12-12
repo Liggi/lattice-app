@@ -211,6 +211,7 @@ One known gap: a few `scrollbar-*` classes in the tokens reference a Tailwind pl
 
 ## Markdown tables and tool summaries
 
+- **`Reveal`, `holdDisclosureAnchor`** — a disclosure body that opens and closes by height, and the call that keeps the clicked row still while it does in a bottom-anchored (`column-reverse`) scroller. `CollapsedToolGroup` uses both. Import `@liggi/agent-ui-toolkit/motion.css` (plain CSS, already inside `styles.css`); it also carries `.tk-scroll-fade`, which fades a scroller's top and bottom edges only where more content is hidden.
 - **`MarkdownTable`** — a `table` renderer for react-markdown. It keeps the grid while it fits; on a narrow column a table of sentences shows each row as a block with every value beside its header, and a table of short values scrolls sideways with its right edge faded. Import `@liggi/agent-ui-toolkit/markdown-table.css` (plain CSS, no Tailwind needed). Cell padding and colours stay with your own `th`/`td`; the stacked view reads `--color-line`, `--color-fg` and `--color-fg-3` when you define them.
 - **`toolCallKind(name)`**, **`tallyToolCall(counts, name)`**, **`summariseToolCalls(counts)`** and **`toolCallHint(name, input)`** — for folding a run of tool calls into one line ("Ran 6 commands, read 2 files") with a detail line per call. Which calls to fold is up to the app.
 

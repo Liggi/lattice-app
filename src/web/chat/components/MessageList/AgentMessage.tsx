@@ -27,7 +27,7 @@ export function AgentMessage({ attribution, text, media, reaction }: AgentMessag
   return (
     <div className="flex justify-start w-full my-1" data-testid="agent-message">
       <div className="w-full max-w-[85%]">
-        <div className="group/agent rounded-lg border border-line bg-surface">
+        <div data-peel className="group/agent rounded-lg border border-line bg-surface">
           <div className="flex items-center pr-1.5">
             <button
               type="button"
@@ -56,12 +56,14 @@ export function AgentMessage({ attribution, text, media, reaction }: AgentMessag
           {open && (
             // Bounded so one long instruction cannot take the thread over; the
             // name above stays put, so closing it is always one tap away.
-            <div
-              data-testid="agent-message-body"
-              className="max-h-[38vh] overflow-y-auto border-t border-line px-3.5 py-2.5"
-            >
-              {media && <div className="flex flex-wrap gap-2 mb-2">{media}</div>}
-              <div className="whitespace-pre-wrap break-words text-sm leading-[1.55] text-fg">{text}</div>
+            <div className="border-t border-line">
+              <div
+                data-testid="agent-message-body"
+                className="max-h-[38vh] overflow-y-auto px-3.5 py-2.5 tk-scroll-fade"
+              >
+                {media && <div className="flex flex-wrap gap-2 mb-2">{media}</div>}
+                <div className="whitespace-pre-wrap break-words text-sm leading-[1.55] text-fg">{text}</div>
+              </div>
             </div>
           )}
         </div>

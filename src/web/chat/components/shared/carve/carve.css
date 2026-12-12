@@ -1,0 +1,264 @@
+/*
+ * Corner cut: a host gives up one corner to a badge.
+ *
+ * The cut is sized from the badge and a gap, so every host shares one notch:
+ *
+ *   --carve-size   the badge's height (and its width, when it is round)
+ *   --carve-gap    the clear space between the badge and the host
+ *
+ *   concave radius = badge radius + gap     (concentric with the badge)
+ *   notch          = badge size + gap       (on each side)
+ *
+ * A host whose badge is not a circle also sets --carve-w and --carve-r (the
+ * badge's width and own corner radius); one whose badge overhangs the corner
+ * sets --carve-notch-w / --carve-notch-h (how far the cut reaches in);
+ * --carve-radius is the host's own corner radius. data-carve on the host says
+ * which corner: top-right or bottom-right. Without it nothing is cut.
+ *
+ * Three elements can take the cut, as direct children of the host:
+ *   __fill   the host's surface, behind its content
+ *   __ring   a 1px hairline behind the fill, for a host drawn by its outline
+ *   __clip   content that is itself cut (an icon)
+ * The host's content sits over the fill and is never clipped, so it has to
+ * keep its own text clear of the notch.
+ *
+ * Where clip-path: shape() is missing the host keeps a plain rounded box and
+ * its badge keeps whatever ring it had.
+ */
+
+.lattice-carve {
+  position: relative;
+  isolation: isolate;
+}
+
+.lattice-carve__ring,
+.lattice-carve__fill {
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+}
+
+.lattice-carve__ring {
+  inset: 0;
+  border: 1px solid var(--carve-line, var(--color-line));
+  border-radius: var(--carve-radius, 10px);
+}
+
+.lattice-carve__fill {
+  inset: 0;
+  border-radius: var(--carve-radius, 10px);
+  background: var(--carve-fill, var(--color-surface));
+}
+
+.lattice-carve__ring + .lattice-carve__fill {
+  inset: 1px;
+  border-radius: calc(var(--carve-radius, 10px) - 1px);
+}
+
+.lattice-carve__badge {
+  position: absolute;
+  right: 0;
+  z-index: 1;
+}
+
+.lattice-carve[data-carve='top-right'] > .lattice-carve__badge { top: 0; }
+.lattice-carve[data-carve='bottom-right'] > .lattice-carve__badge { bottom: 0; }
+
+@supports (clip-path: shape(from 0 0, line to 10px 10px, close)) {
+  /* Declared on each cut element, so the fill's 1px inset changes its own radii. */
+  .lattice-carve[data-carve] > :is(.lattice-carve__ring, .lattice-carve__fill, .lattice-carve__clip) {
+    --_inset: 0px;
+    --_g: var(--carve-gap, 4px);
+    --_h: var(--carve-size, 22px);
+    --_w: var(--carve-w, var(--_h));
+    --_cr: min(var(--carve-r, 999px), var(--_h) / 2);
+    --_nw: var(--carve-notch-w, calc(var(--_w) + var(--_g)));
+    --_nh: var(--carve-notch-h, calc(var(--_h) + var(--_g)));
+    --_rc: calc(var(--_cr) + var(--_g) + var(--_inset));
+    --_R: max(0px, var(--carve-radius, 10px) - var(--_inset));
+    /* The small convex corners where the notch meets the host's edges. */
+    --_L: max(0px, min(var(--_R), var(--_nh) - var(--_rc), var(--_nw) - var(--_rc)));
+    border: 0;
+    border-radius: 0;
+  }
+
+  .lattice-carve[data-carve] > .lattice-carve__ring { background: var(--carve-line, var(--color-line)); }
+
+  /* 1px inside the ring: convex radii 1px smaller, the concave one 1px larger, for an even hairline. */
+  .lattice-carve[data-carve] > .lattice-carve__ring + .lattice-carve__fill { --_inset: 1px; }
+
+  .lattice-carve[data-carve='top-right'] > :is(.lattice-carve__ring, .lattice-carve__fill, .lattice-carve__clip) {
+    clip-path: shape(
+      from var(--_R) 0,
+      hline to calc(100% - var(--_nw) - var(--_L)),
+      arc to calc(100% - var(--_nw)) var(--_L) of var(--_L) cw,
+      vline to calc(var(--_nh) - var(--_rc)),
+      arc to calc(100% - var(--_nw) + var(--_rc)) var(--_nh) of var(--_rc) ccw,
+      hline to calc(100% - var(--_L)),
+      arc to 100% calc(var(--_nh) + var(--_L)) of var(--_L) cw,
+      vline to calc(100% - var(--_R)),
+      arc to calc(100% - var(--_R)) 100% of var(--_R) cw,
+      hline to var(--_R),
+      arc to 0 calc(100% - var(--_R)) of var(--_R) cw,
+      vline to var(--_R),
+      arc to var(--_R) 0 of var(--_R) cw,
+      close
+    );
+  }
+
+  .lattice-carve[data-carve='bottom-right'] > :is(.lattice-carve__ring, .lattice-carve__fill, .lattice-carve__clip) {
+    clip-path: shape(
+      from var(--_R) 0,
+      hline to calc(100% - var(--_R)),
+      arc to 100% var(--_R) of var(--_R) cw,
+      vline to calc(100% - var(--_nh) - var(--_L)),
+      arc to calc(100% - var(--_L)) calc(100% - var(--_nh)) of var(--_L) cw,
+      hline to calc(100% - var(--_nw) + var(--_rc)),
+      arc to calc(100% - var(--_nw)) calc(100% - var(--_nh) + var(--_rc)) of var(--_rc) ccw,
+      vline to calc(100% - var(--_L)),
+      arc to calc(100% - var(--_nw) - var(--_L)) 100% of var(--_L) cw,
+      hline to var(--_R),
+      arc to 0 calc(100% - var(--_R)) of var(--_R) cw,
+      vline to var(--_R),
+      arc to var(--_R) 0 of var(--_R) cw,
+      close
+    );
+  }
+}
+
+/* ── Host: a user message and the agent's reactions to it ─────────────── */
+
+.lattice-bubble {
+  --carve-size: 24px;                 /* a reaction chip's height */
+  --carve-gap: 3px;
+  --carve-chip-w: 30px;
+  /* One round-ended notch for the whole row of chips. */
+  --carve-w: calc(var(--carve-chips, 1) * var(--carve-chip-w) + (var(--carve-chips, 1) - 1) * 4px);
+  --carve-radius: var(--radius-lg, 10px);
+}
+
+/* Without shape() the chips sit across the bubble's bottom edge, each ringed in the page colour. */
+.lattice-bubble > .lattice-carve__badge {
+  right: 8px;
+  bottom: -14px;
+}
+
+.lattice-bubble:has(> .lattice-carve__badge) { margin-bottom: 14px; }
+
+@supports (clip-path: shape(from 0 0, line to 10px 10px, close)) {
+  .lattice-bubble > .lattice-carve__badge {
+    right: 0;
+    bottom: 0;
+  }
+
+  .lattice-bubble:has(> .lattice-carve__badge) { margin-bottom: 0; }
+
+  /* Room for the chips under the last line with comfortable breathing space above the cutout. */
+  .lattice-bubble[data-carve] {
+    min-width: calc(var(--carve-w) + var(--carve-gap) + var(--carve-radius) * 2 + 16px);
+  }
+
+  .lattice-bubble[data-carve] > .lattice-bubble__body {
+    padding-bottom: calc(var(--carve-size) + var(--carve-gap) + 7px);
+  }
+
+  .lattice-bubble > .lattice-carve__badge > * { flex-wrap: nowrap; }
+
+  /* One width for every chip, so the notch can be sized from their number alone. */
+  .lattice-bubble > .lattice-carve__badge > * > * {
+    width: var(--carve-chip-w);
+    justify-content: center;
+    padding-inline: 0;
+    box-shadow: none;
+  }
+}
+
+/* ── Host: a sidebar icon and its count ───────────────────────────────── */
+
+.lattice-nav-icon {
+  --carve-size: 13px;                 /* the count's height */
+  --carve-gap: 2px;
+  --carve-radius: 0px;
+  /* The count hangs 5px above the icon, so the cut reaches 8px + the gap down into it. */
+  --carve-notch-h: calc(8px + var(--carve-gap));
+  /* How far in from the icon's right edge the count starts (set by the count: one digit, two, or "99+"). */
+  --carve-notch-w: calc(var(--nav-count-in, 7px) + var(--carve-gap));
+}
+
+@supports (clip-path: shape(from 0 0, line to 10px 10px, close)) {
+  /* The icon is cut, so the count needs no ring in the row's colour. */
+  .lattice-nav-icon[data-carve] > [data-testid='nav-icon-badge'] { box-shadow: none !important; }
+}
+
+/* ── Host: a code block, its language and its buttons ─────────────────── */
+
+.lattice-code {
+  --carve-size: 22px;
+  --carve-gap: 4px;
+  --carve-r: 6px;
+  --carve-radius: var(--radius-md, 6px);
+  --carve-fill: var(--color-bg);
+  /* The language in a monospace face, so its width is its length: label, then one square per button. */
+  --carve-w: calc(var(--code-label-ch, 0) * 1ch + 14px + var(--code-buttons, 0) * var(--carve-size));
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.lattice-code__badge {
+  display: flex;
+  align-items: center;
+  height: var(--carve-size);
+  width: var(--carve-w);
+  padding-left: 8px;
+  border-radius: var(--carve-r);
+  line-height: 1;
+  color: var(--color-fg-3);
+  white-space: nowrap;
+}
+
+/* Without shape() an outlined block keeps its plain border, and the label covers the corner it sits on. */
+.lattice-code > :is(.lattice-carve__ring, .lattice-carve__fill) { display: none; }
+.lattice-code[data-carve] > .lattice-code__badge { background: var(--carve-fill); }
+
+.lattice-code__badge > span:first-child { flex: 1; }
+
+.lattice-code__badge button {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: var(--carve-size);
+  height: var(--carve-size);
+  border-radius: var(--carve-r);
+  color: var(--color-fg-3);
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.lattice-code__badge button:hover { background: var(--color-surface); color: var(--color-fg); }
+
+/*
+ * The first line gives way to the notch. Code is monospace, so the first
+ * line's width is its length: where that, plus the label, is wider than the
+ * block, the code starts beneath the label instead of beside it. The test is
+ * a difference scaled up and clamped, so it is either nothing or the full
+ * drop. Nothing is ever cut off under the label, at any width.
+ */
+.lattice-code { container-type: inline-size; }
+
+.lattice-code pre {
+  --_first: calc(var(--code-first-ch, 0) * 1ch + var(--carve-w) + var(--carve-gap) + 38px);
+  padding-top: calc(12px + clamp(0px, (var(--_first) - 100cqw) * 999, var(--carve-size) + var(--carve-gap) - 10px)) !important;
+}
+
+@supports (clip-path: shape(from 0 0, line to 10px 10px, close)) {
+  /* The hairline is the ring layer, so the box's own border becomes 1px of padding. */
+  .lattice-code[data-carve] {
+    border: 0 !important;
+    padding: 1px;
+    background: transparent;
+  }
+
+  .lattice-code[data-carve] > :is(.lattice-carve__ring, .lattice-carve__fill) { display: block; }
+  .lattice-code[data-carve] > .lattice-code__badge { background: transparent; }
+}

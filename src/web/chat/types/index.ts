@@ -330,6 +330,11 @@ export interface UnifiedConversationSummary {
   projectWorkerWaits?: Record<string, string> | null;
   /** When a scheduled wake-up fires, epoch ms. Merged from the status poll. */
   wakeAt?: number | null;
+  /** Context size now, and the size at which it is compacted: the icon's level. Merged from the status poll; older servers omit both. */
+  contextTokens?: number | null;
+  contextLimitTokens?: number;
+  /** The model the latest segment runs on. Merged from the status poll. */
+  model?: string | null;
   streamingId: string | null;
   customName: string;
   /**
@@ -351,6 +356,8 @@ export interface UnifiedConversationSummary {
   pinCharacterImage?: string | null;
   /** First ~300 chars of the first user message — a list-projection preview; the full text lives on the detail route. */
   initialPromptPreview: string | null;
+  /** The local topic of the user's request, the title until something names the session (services/sessions/session-topic.ts). Absent from older servers. */
+  topic?: string | null;
   /** Coordinator this session was picked up from as a worker; null for a session the user started. Optional: older servers omit it. */
   pickedUpFrom?: string | null;
   /** Started as `front`, the coordinator persona. Optional: older servers omit it. */

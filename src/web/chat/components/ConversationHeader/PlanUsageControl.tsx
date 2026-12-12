@@ -10,7 +10,9 @@ type ClaudePlan =
   | { state: 'ok'; limits: PlanLimit[]; checkedAt: number }
   | { state: 'unavailable'; reason: string; checkedAt: number };
 interface SpendWindow { usd: number; countedTurns: number; uncountedTurns: number }
-type GeminiBudget = SpendWindow & { limitUsd: number; days: number };
+/** `limitUsd` is the user's own budget, or null when they set none: the spend then shows alone, with nothing to compare it with. */
+interface OpenAIBudget { usd: number | null; limitUsd: number | null; incomplete: boolean }
+type GeminiBudget = SpendWindow & { limitUsd: number | null; days: number };
 interface GeminiLimit { id: string; group: string; window: 'week' | '5h' | 'other'; percentUsed: number; resetAt: number | null }
 type GeminiPlan =
   | { state: 'ok'; limits: GeminiLimit[]; checkedAt: number }
@@ -24,6 +26,7 @@ interface PlanUsage {
   gemini: { today: SpendWindow; last7Days: SpendWindow; budget?: GeminiBudget };
   geminiPlan?: GeminiPlan;
   geminiMode?: 'plan' | 'api';
+  openai?: OpenAIBudget;
 }
 
 const POLL_MS = 5 * 60_000;
@@ -169,36 +172,42 @@ function geminiPlanOf(data: PlanUsage): GeminiPlan | undefined {
  * seven days' rate would pass it over the budget period, grey otherwise.
  */
 function budgetTone(gemini: PlanUsage['gemini'], b: GeminiBudget): { text: string; stroke: string; fill: string } {
+  if (b.limitUsd == null) return { text: 'text-fg', stroke: 'stroke-fg-2', fill: 'bg-fg-2' };
   if (b.usd >= b.limitUsd) return { text: 'text-rose-300', stroke: 'stroke-rose-400', fill: 'bg-rose-400' };
   if ((gemini.last7Days.usd / 7) * b.days > b.limitUsd) return { text: 'text-amber-400', stroke: 'stroke-amber-400', fill: 'bg-amber-400' };
   return { text: 'text-fg', stroke: 'stroke-fg-2', fill: 'bg-fg-2' };
 }
 
-const RING_STROKE = { 'text-fg': 'stroke-fg-2', 'text-amber-400': 'stroke-amber-400', 'text-rose-300': 'stroke-rose-400' } as Record<string, string>;
+type Tone = 'calm' | 'amber' | 'rose';
 
-/** Header ring sizes in CSS pixels: the outer ring, the inner ring inside it, and the logo in the middle. */
-const RING = { size: 40, outer: { radius: 18.875, width: 1.75 }, inner: { radius: 15.125, width: 1.75 }, logo: 14, soloLogo: 16 };
+/** A tone class from `tone` or `budgetTone` as calm, amber or rose. */
+const toneOf = (text: string): Tone => (text === 'text-rose-300' ? 'rose' : text === 'text-amber-400' ? 'amber' : 'calm');
 
-interface Arc { percent: number; stroke: string; radius: number; width: number }
+const METER_FILL: Record<Tone, string> = { calm: 'bg-fg-3', amber: 'bg-amber-400', rose: 'bg-rose-400' };
+const MARK_TEXT: Record<Tone, string> = { calm: 'text-fg-2', amber: 'text-amber-400', rose: 'text-rose-300' };
 
-/** Circular tracks around a logo, drawn at 40px and shown at 32px on phones with the logo scaled to match, each filled clockwise from 12 o'clock with square ends. */
-function Ring({ arcs, children }: { arcs: Arc[]; children: JSX.Element }): JSX.Element {
-  const c = RING.size / 2;
+interface Meter { percent: number; tone: Tone }
+
+/**
+ * A logo beside one short bar per limit, the main limit on top: grey while
+ * each limit lasts, the logo and the bar that runs out in its tone. Any use
+ * at all shows at least a 3px stub, so a few percent never reads as empty.
+ */
+function MeterMark({ kind, meters, unreadable = false }: { kind: 'claude' | 'antigravity' | 'openai'; meters: Meter[]; unreadable?: boolean }): JSX.Element {
+  const worst = meters.find((m) => m.tone === 'rose') ?? meters.find((m) => m.tone === 'amber');
   return (
-    <span className="relative inline-flex size-8 sm:size-10 items-center justify-center">
-      <svg viewBox={`0 0 ${RING.size} ${RING.size}`} className="absolute inset-0 size-full -rotate-90" aria-hidden>
-        {arcs.map(({ percent, stroke, radius, width }) => {
-          const length = 2 * Math.PI * radius;
-          const filled = (Math.min(100, Math.max(0, percent)) / 100) * length;
-          return (
-            <g key={radius}>
-              <circle cx={c} cy={c} r={radius} fill="none" strokeWidth={width} className="stroke-line" />
-              <circle cx={c} cy={c} r={radius} fill="none" strokeWidth={width} strokeLinecap="butt" className={stroke} strokeDasharray={`${filled} ${length}`} />
-            </g>
-          );
-        })}
-      </svg>
-      <span className="inline-flex scale-80 sm:scale-100">{children}</span>
+    <span className="inline-flex items-center gap-1.5">
+      <span className={unreadable ? 'text-fg-3 opacity-60' : MARK_TEXT[worst?.tone ?? 'calm']}><ModelMark kind={kind} size={14} /></span>
+      {meters.length > 0 && (
+        <span className="flex w-6 sm:w-[30px] flex-col gap-1" aria-hidden>
+          {meters.map((m, i) => (
+            <span key={i} data-meter={m.tone} className="block h-[3px] w-full rounded-full bg-line">
+              {m.percent > 0 && <span className={`block h-full rounded-full ${METER_FILL[m.tone]}`} style={{ width: `${Math.min(100, m.percent)}%`, minWidth: 3 }} />}
+            </span>
+          ))}
+        </span>
+      )}
+      {unreadable && <AlertTriangle size={11} className="text-fg-3" aria-hidden />}
     </span>
   );
 }
@@ -206,6 +215,11 @@ function Ring({ arcs, children }: { arcs: Arc[]; children: JSX.Element }): JSX.E
 type Verdict = { text: string; color: string; limit?: PlanLimit };
 const AMBER = 'text-amber-400';
 const ROSE = 'text-rose-300';
+const CALM = 'text-fg-2';
+
+function VerdictLine({ v }: { v: Verdict }): JSX.Element {
+  return <p className={`text-xs leading-4 ${v.color === CALM || v.color === 'text-fg' ? CALM : `${v.color} font-medium`}`}>{v.text}</p>;
+}
 
 /** When the Claude plan runs out: the first limit to run out at this pace, or that it lasts. */
 function claudeVerdict(main: PlanLimit | null, fable: PlanLimit | null): Verdict {
@@ -215,7 +229,7 @@ function claudeVerdict(main: PlanLimit | null, fable: PlanLimit | null): Verdict
   if (usedUp) return { text: `${usedUp === main ? 'Used up' : `${usedUp.scope} used up`} until ${usedUp.resets ? shortReset(usedUp.resets) : 'the reset'}`, color: ROSE, limit: usedUp };
   const first = limits.map((l) => ({ l, at: runOutAt(l) })).filter((x) => x.at).sort((a, b) => a.at!.getTime() - b.at!.getTime())[0];
   if (first) return { text: `${name(first.l) ? `${name(first.l)}runs out` : 'Runs out'} ${shortTime(first.at!)}`, color: tone(first.l.percentUsed, weekElapsedPercent(first.l)).text, limit: first.l };
-  return { text: 'Lasts until the reset', color: 'text-fg' };
+  return { text: 'Lasts until the reset', color: CALM };
 }
 
 /** When the Gemini plan runs out: a used-up limit, the first to run out at this pace, or that it lasts. */
@@ -224,7 +238,7 @@ function geminiPlanVerdict(weekly: GeminiLimit | null, fiveHour: GeminiLimit | n
   const usedUp = weekly && weekly.percentUsed >= 100 ? weekly : fiveHour && fiveHour.percentUsed >= 100 ? fiveHour : null;
   if (usedUp) {
     const until = usedUp.resetAt != null ? when(usedUp, new Date(usedUp.resetAt)) : 'the reset';
-    return { text: `${usedUp === fiveHour ? '5-hour limit used up' : 'Used up'} until ${until}`, color: ROSE, gemini: usedUp };
+    return { text: `${usedUp === fiveHour ? '5-hour used up' : 'Used up'} until ${until}`, color: ROSE, gemini: usedUp };
   }
   const first = [weekly, fiveHour]
     .filter((l): l is GeminiLimit => Boolean(l))
@@ -232,32 +246,38 @@ function geminiPlanVerdict(weekly: GeminiLimit | null, fiveHour: GeminiLimit | n
     .filter((x): x is { l: GeminiLimit; at: Date } => x.at != null)
     .sort((a, b) => a.at.getTime() - b.at.getTime())[0];
   if (first) {
-    const back = first.l === fiveHour && first.l.resetAt != null ? `, back at ${clockTime(new Date(first.l.resetAt))}` : '';
-    return { text: `${first.l === fiveHour ? '5-hour limit runs out' : 'Runs out'} ${when(first.l, first.at)}${back}`, color: geminiTone(first.l).text, gemini: first.l };
+    const back = first.l === fiveHour && first.l.resetAt != null ? `, resets ${clockTime(new Date(first.l.resetAt))}` : '';
+    return { text: `${first.l === fiveHour ? '5-hour runs out' : 'Runs out'} ${when(first.l, first.at)}${back}`, color: geminiTone(first.l).text, gemini: first.l };
   }
-  return { text: 'Lasts until the reset', color: 'text-fg' };
+  return { text: 'Lasts until the reset', color: CALM };
 }
 
 function geminiVerdict(gemini: PlanUsage['gemini'], b: GeminiBudget): Verdict {
-  if (b.usd >= b.limitUsd) return { text: `Over ${usd(b.limitUsd)} in the last ${b.days} days`, color: ROSE };
+  if (b.limitUsd != null && b.usd >= b.limitUsd) return { text: `Over ${usd(b.limitUsd)} in the last ${b.days} days`, color: ROSE };
   return { text: `On pace for ${usd((gemini.last7Days.usd / 7) * b.days)} over ${b.days} days`, color: budgetTone(gemini, b).text };
 }
 
 const BAR_FILL: Record<string, string> = { [AMBER]: 'bg-amber-400', [ROSE]: 'bg-rose-400' };
 
-function QuietBar({ percent, color }: { percent: number; color?: string }): JSX.Element {
+/**
+ * A limit's bar, with a mark at how much of its window has gone when that is
+ * known: a bar past its mark is using the limit faster than the window passes.
+ */
+function QuietBar({ percent, color, elapsed, windowName }: { percent: number; color?: string; elapsed?: number | null; windowName?: string }): JSX.Element {
+  const title = elapsed != null && windowName ? `${Math.round(elapsed)}% of the ${windowName} gone` : undefined;
   return (
-    <div className="h-1 w-full rounded-full bg-surface-2">
+    <div className="relative h-1 w-full rounded-full bg-surface-2" title={title} data-elapsed={elapsed != null ? Math.round(elapsed) : undefined}>
       <div className={`h-full rounded-full ${(color && BAR_FILL[color]) || 'bg-fg-3'}`} style={{ width: `${Math.min(100, Math.max(0, percent))}%` }} />
+      {elapsed != null && <div className="absolute -top-0.5 -bottom-0.5 w-px bg-fg-2" style={{ left: `calc(${Math.min(100, Math.max(0, elapsed))}% - 0.5px)` }} data-testid="pace-mark" />}
     </div>
   );
 }
 
-function Row({ label, percent, value, color }: { label: string; percent: number; value: string; color?: string }): JSX.Element {
+function Row({ label, percent, value, color, elapsed, windowName }: { label: string; percent: number; value: string; color?: string; elapsed?: number | null; windowName?: string }): JSX.Element {
   return (
     <>
       <span className="text-fg-3">{label}</span>
-      <QuietBar percent={percent} color={color} />
+      <QuietBar percent={percent} color={color} elapsed={elapsed} windowName={windowName} />
       <span className="text-right tabular-nums text-fg-2">{value}</span>
     </>
   );
@@ -284,15 +304,15 @@ function GeminiPlanSection({ plan, grid }: { plan: GeminiPlan; grid: string }): 
     .filter((l): l is GeminiLimit => Boolean(l));
   return (
     <>
-      <Heading title="Gemini plan" aside={weekly?.resetAt != null ? `Resets ${shortTime(new Date(weekly.resetAt))}` : null} />
+      <Heading title="Gemini plan" aside={weekly?.resetAt != null && !(v.gemini === weekly && weekly.percentUsed >= 100) ? `${fiveHour ? 'Weekly resets' : 'Resets'} ${shortTime(new Date(weekly.resetAt))}` : null} />
       {plan.state !== 'ok' ? (
         <p className="text-xs text-fg-3">Couldn't read the plan: {plan.reason}</p>
       ) : (
         <>
-          <p className={`text-[15px] leading-5 ${v.color}`}>{v.text}</p>
+          <VerdictLine v={v} />
           <div className={grid}>
-            {weekly && <Row label="Weekly" percent={weekly.percentUsed} value={`${weekly.percentUsed}%`} color={v.gemini === weekly ? v.color : undefined} />}
-            {fiveHour && <Row label="5-hour" percent={fiveHour.percentUsed} value={`${fiveHour.percentUsed}%`} color={v.gemini === fiveHour ? v.color : undefined} />}
+            {weekly && <Row label="Weekly" percent={weekly.percentUsed} value={`${weekly.percentUsed}%`} color={v.gemini === weekly ? v.color : undefined} elapsed={geminiElapsedPercent(weekly)} windowName="week" />}
+            {fiveHour && <Row label="5-hour" percent={fiveHour.percentUsed} value={`${fiveHour.percentUsed}%`} color={v.gemini === fiveHour ? v.color : undefined} elapsed={geminiElapsedPercent(fiveHour)} windowName="5 hours" />}
             {usedGroups.map((l) => <Row key={l.group} label={groupLabel(l.group)} percent={l.percentUsed} value={`${l.percentUsed}%`} />)}
           </div>
         </>
@@ -301,139 +321,234 @@ function GeminiPlanSection({ plan, grid }: { plan: GeminiPlan; grid: string }): 
   );
 }
 
-/** The breakdown behind the rings: the answer leads, in colour only when something runs out, and so does the bar behind it. */
-function Panel({ data }: { data: PlanUsage }): JSX.Element {
+const spendDollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+
+/** The spend against the user's budget, or null with no budget to compare it with, or no estimate. */
+function openAIMeter(budget: OpenAIBudget): Meter | null {
+  if (budget.usd === null || budget.limitUsd == null) return null;
+  return { percent: 100 * budget.usd / budget.limitUsd, tone: budget.usd >= budget.limitUsd ? 'rose' : 'calm' };
+}
+
+function OpenAISection({ budget }: { budget: OpenAIBudget }): JSX.Element {
+  const meter = openAIMeter(budget);
+  return (
+    <>
+      <Heading title="OpenAI API spend" aside="Lattice estimate" />
+      {budget.usd !== null && budget.limitUsd == null ? (
+        <p className="text-xs tabular-nums text-fg-2" data-testid="openai-spend-alone">{spendDollars.format(budget.usd)} so far</p>
+      ) : meter && budget.usd !== null && budget.limitUsd != null ? (
+        <div
+          className="grid grid-cols-[auto_1fr_auto] items-center gap-3 text-xs tabular-nums"
+          role="progressbar" aria-label="OpenAI API spending" aria-valuemin={0} aria-valuemax={budget.limitUsd}
+          aria-valuenow={Math.min(budget.usd, budget.limitUsd)} aria-valuetext={`${spendDollars.format(budget.usd)} of ${usd(budget.limitUsd)}`}
+        >
+          <span className={MARK_TEXT[meter.tone]}>{spendDollars.format(budget.usd)}</span>
+          <QuietBar percent={meter.percent} color={MARK_TEXT[meter.tone]} />
+          <span className="text-fg-3">{usd(budget.limitUsd)} budget</span>
+        </div>
+      ) : <p className="text-xs text-fg-3">Couldn't read Codex API usage</p>}
+      {budget.usd !== null && budget.incomplete && <p className="text-[11px] text-fg-3">Some requests not counted</p>}
+    </>
+  );
+}
+
+const GRID = 'grid grid-cols-[4.5rem_1fr_3rem] items-center gap-x-3 gap-y-2 text-xs';
+
+/** The Claude plan's weekly limit, the main one first. */
+function claudeLimits(data: PlanUsage): { main: PlanLimit | null; fable: PlanLimit | null } {
   const limits = data.claude.state === 'ok' ? data.claude.limits : [];
   const main = limits.find((l) => l.window === 'week' && (!l.scope || /^all models$/i.test(l.scope))) ?? limits[0] ?? null;
   const fable = limits.find((l) => l !== main && l.window === 'week') ?? null;
-  const b = data.gemini.budget;
-  const plan = geminiPlanOf(data);
+  return { main, fable };
+}
+
+function ClaudeSection({ data }: { data: PlanUsage }): JSX.Element {
+  const { main, fable } = claudeLimits(data);
   const cv = claudeVerdict(main, fable);
+  return (
+    <>
+      <Heading title="Claude plan" aside={main?.resets && !(cv.limit === main && main.percentUsed >= 100) ? `Resets ${shortReset(main.resets)}` : null} />
+      {data.claude.state !== 'ok' ? (
+        <p className="text-xs text-fg-3">Couldn't read the plan: {data.claude.reason}</p>
+      ) : (
+        <>
+          <VerdictLine v={cv} />
+          <div className={GRID}>
+            {main && <Row label="All models" percent={main.percentUsed} value={`${main.percentUsed}%`} color={cv.limit === main ? cv.color : undefined} elapsed={weekElapsedPercent(main)} windowName="week" />}
+            {fable && <Row label={fable.scope ?? 'Other'} percent={fable.percentUsed} value={`${fable.percentUsed}%`} color={cv.limit === fable ? cv.color : undefined} elapsed={weekElapsedPercent(fable)} windowName="week" />}
+          </div>
+        </>
+      )}
+    </>
+  );
+}
+
+function GeminiSection({ data }: { data: PlanUsage }): JSX.Element {
+  const plan = geminiPlanOf(data);
+  if (plan) return <GeminiPlanSection plan={plan} grid={GRID} />;
+  const b = data.gemini.budget;
   const gv = b ? geminiVerdict(data.gemini, b) : null;
   const all = b ? b.countedTurns + b.uncountedTurns : 0;
   const missing = b && all > 0 ? Math.round((b.uncountedTurns / all) * 100) : 0;
-  const grid = 'grid grid-cols-[4.5rem_1fr_3rem] items-center gap-x-3 gap-y-2 text-xs';
+  return (
+    <>
+      <Heading title="Gemini API" aside={b ? (b.limitUsd != null ? `${usd(b.limitUsd)} over ${b.days} days` : `Last ${b.days} days`) : null} />
+      {!b || !gv ? (
+        <p className="text-xs text-fg-3">The 30-day figure needs a server restart</p>
+      ) : (
+        <>
+          <VerdictLine v={gv} />
+          {b.limitUsd != null
+            ? <div className={GRID}><Row label="Spent" percent={(b.usd / b.limitUsd) * 100} value={usd(b.usd)} color={gv.color} /></div>
+            : <p className="text-xs tabular-nums text-fg-2" data-testid="gemini-spend-alone">{usd(b.usd)} spent</p>}
+          <p className="text-[11px] leading-4 text-fg-3">Estimated{missing > 0 ? `, ${missing}% of turns not counted` : ''}</p>
+        </>
+      )}
+    </>
+  );
+}
 
+function PaceKey({ className = '' }: { className?: string }): JSX.Element {
+  return (
+    <p className={`flex items-center gap-2 text-[11px] leading-4 text-fg-3 ${className}`}>
+      <span className="inline-block h-2.5 w-px bg-fg-2" aria-hidden />
+      Time gone in each limit's window
+    </p>
+  );
+}
+
+/** Every provider's figures in one panel, for the phone menu's Usage row. */
+function Panel({ data }: { data: PlanUsage }): JSX.Element {
   return (
     <div className="px-3.5 py-3.5">
-      <div className="space-y-3">
-        <Heading title="Claude plan" aside={main?.resets ? `Resets ${shortReset(main.resets)}` : null} />
-        {data.claude.state !== 'ok' ? (
-          <p className="text-xs text-fg-3">Couldn't read the plan: {data.claude.reason}</p>
-        ) : (
-          <>
-            <p className={`text-[15px] leading-5 ${cv.color}`}>{cv.text}</p>
-            <div className={grid}>
-              {main && <Row label="All models" percent={main.percentUsed} value={`${main.percentUsed}%`} color={cv.limit === main ? cv.color : undefined} />}
-              {fable && <Row label={fable.scope ?? 'Other'} percent={fable.percentUsed} value={`${fable.percentUsed}%`} color={cv.limit === fable ? cv.color : undefined} />}
-            </div>
-          </>
-        )}
-      </div>
-      <div className="mt-4 space-y-3 border-t border-line/60 pt-4">
-        {plan ? (
-          <GeminiPlanSection plan={plan} grid={grid} />
-        ) : (
-          <>
-            <Heading title="Gemini API" aside={b ? `${usd(b.limitUsd)} over ${b.days} days` : null} />
-            {!b || !gv ? (
-              <p className="text-xs text-fg-3">The 30-day figure needs a server restart</p>
-            ) : (
-              <>
-                <p className={`text-[15px] leading-5 ${gv.color}`}>{gv.text}</p>
-                <div className={grid}><Row label="Spent" percent={(b.usd / b.limitUsd) * 100} value={usd(b.usd)} color={gv.color} /></div>
-                <p className="text-[11px] leading-4 text-fg-3">Estimated{missing > 0 ? `, ${missing}% of turns not counted` : ''}</p>
-              </>
-            )}
-          </>
-        )}
-      </div>
+      <div className="space-y-3"><ClaudeSection data={data} /></div>
+      <div className="mt-4 space-y-3 border-t border-line/60 pt-4"><GeminiSection data={data} /></div>
+      {(claudeHasPaceMark(data) || geminiHasPaceMark(data)) && <PaceKey className="mt-4" />}
+      {data.openai && <div className="mt-4 space-y-3 border-t border-line/60 pt-4"><OpenAISection budget={data.openai} /></div>}
     </div>
   );
 }
 
-/** The ringed Claude and Google logos, and a spoken summary of what they show. */
-function usageRings(data: PlanUsage): { rings: JSX.Element; label: string } {
-  const limits = data.claude.state === 'ok' ? data.claude.limits : [];
-  const main = limits.find((l) => l.window === 'week' && (!l.scope || /^all models$/i.test(l.scope))) ?? limits[0] ?? null;
-  const fable = limits.find((l) => l !== main && l.window === 'week') ?? null;
-  const strokeFor = (l: PlanLimit) => RING_STROKE[tone(l.percentUsed, weekElapsedPercent(l)).text] ?? 'stroke-fg-3';
-  const claudeArcs: Arc[] = [
-    ...(main ? [{ percent: main.percentUsed, stroke: strokeFor(main), ...RING.outer }] : []),
-    ...(fable ? [{ percent: fable.percentUsed, stroke: strokeFor(fable), ...RING.inner }] : []),
-  ];
+/** Whether the Claude section draws a pace mark, so its key only shows when there is something to explain. */
+function claudeHasPaceMark(data: PlanUsage): boolean {
+  return data.claude.state === 'ok' && data.claude.limits.some((l) => weekElapsedPercent(l) != null);
+}
+
+function geminiHasPaceMark(data: PlanUsage): boolean {
+  const { weekly, fiveHour } = geminiLimits(geminiPlanOf(data));
+  return [weekly, fiveHour].some((l) => l != null && geminiElapsedPercent(l) != null);
+}
+
+type Provider = 'claude' | 'gemini' | 'openai';
+const MARK_KIND: Record<Provider, 'claude' | 'antigravity' | 'openai'> = { claude: 'claude', gemini: 'antigravity', openai: 'openai' };
+
+/** One provider's header meter: its bars and what a screen reader says for them. `unreadable` dims it; a spend with no budget has no bar but reads fine. */
+interface ProviderMeter { provider: Provider; meters: Meter[]; label: string; unreadable: boolean }
+
+function providerMeters(data: PlanUsage): ProviderMeter[] {
+  const { main, fable } = claudeLimits(data);
+  const claudeMeters: Meter[] = [main, fable]
+    .filter((l): l is PlanLimit => Boolean(l))
+    .map((l) => ({ percent: l.percentUsed, tone: toneOf(tone(l.percentUsed, weekElapsedPercent(l)).text) }));
   const budget = data.gemini.budget;
-  const geminiStroke = budget ? budgetTone(data.gemini, budget).stroke : 'stroke-fg-3';
   const plan = geminiPlanOf(data);
   const { weekly, fiveHour } = geminiLimits(plan);
-  const geminiArcs: Arc[] = [
-    ...(weekly ? [{ percent: weekly.percentUsed, stroke: RING_STROKE[geminiTone(weekly).text] ?? 'stroke-fg-3', ...RING.outer }] : []),
-    ...(fiveHour ? [{ percent: fiveHour.percentUsed, stroke: RING_STROKE[geminiTone(fiveHour).text] ?? 'stroke-fg-3', ...(weekly ? RING.inner : RING.outer) }] : []),
-  ];
+  const geminiMeters: Meter[] = plan
+    ? [weekly, fiveHour].filter((l): l is GeminiLimit => Boolean(l)).map((l) => ({ percent: l.percentUsed, tone: toneOf(geminiTone(l).text) }))
+    : budget && budget.limitUsd != null ? [{ percent: (budget.usd / budget.limitUsd) * 100, tone: toneOf(budgetTone(data.gemini, budget).text) }] : [];
   const geminiLabel = plan
-    ? (geminiArcs.length > 0
+    ? (geminiMeters.length > 0
       ? [weekly ? `Gemini weekly ${weekly.percentUsed}% used` : null, fiveHour ? `5-hour ${fiveHour.percentUsed}% used` : null].filter(Boolean).join(', ')
       : 'Gemini plan unreadable')
-    : budget ? `Gemini ${usd(budget.usd)} of ${usd(budget.limitUsd)} estimated` : 'Gemini 30-day figure unavailable';
-  const label = [
-    main ? `Claude all models ${main.percentUsed}% used` : 'Claude plan unreadable',
-    fable ? `${fable.scope} ${fable.percentUsed}% used` : null,
-    geminiLabel,
-  ].filter(Boolean).join(', ');
-  const rings = (
-    <>
-      {main ? (
-        <Ring arcs={claudeArcs}><span className={fable ? 'text-fg-3' : 'text-fg-2'}><ModelMark kind="claude" size={fable ? RING.logo : RING.soloLogo} /></span></Ring>
-      ) : (
-        <span className="relative">
-          <Ring arcs={[{ percent: 0, stroke: 'stroke-fg-3', ...RING.outer }]}><span className="text-fg-2 opacity-50"><ModelMark kind="claude" size={RING.soloLogo} /></span></Ring>
-          <span className="absolute -right-0.5 -bottom-0.5 rounded-full bg-bg p-px"><AlertTriangle size={10} className="text-rose-300" aria-hidden /></span>
-        </span>
-      )}
-      {!plan ? (
-        <Ring arcs={[{ percent: budget ? (budget.usd / budget.limitUsd) * 100 : 0, stroke: geminiStroke, ...RING.outer }]}>
-          <span className={budget ? 'text-fg-2' : 'text-fg-2 opacity-50'}><ModelMark kind="antigravity" size={RING.soloLogo - 1} /></span>
-        </Ring>
-      ) : geminiArcs.length > 0 ? (
-        <Ring arcs={geminiArcs}>
-          <span className={geminiArcs.length > 1 ? 'text-fg-3' : 'text-fg-2'}><ModelMark kind="antigravity" size={(geminiArcs.length > 1 ? RING.logo : RING.soloLogo) - 1} /></span>
-        </Ring>
-      ) : (
-        <span className="relative">
-          <Ring arcs={[{ percent: 0, stroke: 'stroke-fg-3', ...RING.outer }]}><span className="text-fg-2 opacity-50"><ModelMark kind="antigravity" size={RING.soloLogo - 1} /></span></Ring>
-          <span className="absolute -right-0.5 -bottom-0.5 rounded-full bg-bg p-px"><AlertTriangle size={10} className="text-rose-300" aria-hidden /></span>
-        </span>
-      )}
-    </>
-  );
-
-  return { rings, label };
+    : budget ? (budget.limitUsd != null ? `Gemini ${usd(budget.usd)} of ${usd(budget.limitUsd)} estimated` : `Gemini ${usd(budget.usd)} estimated in the last ${budget.days} days`) : 'Gemini 30-day figure unavailable';
+  const result: ProviderMeter[] = [
+    {
+      provider: 'claude',
+      meters: claudeMeters,
+      unreadable: claudeMeters.length === 0,
+      label: [main ? `Claude all models ${main.percentUsed}% used` : 'Claude plan unreadable', fable ? `${fable.scope} ${fable.percentUsed}% used` : null].filter(Boolean).join(', '),
+    },
+    { provider: 'gemini', meters: geminiMeters, label: geminiLabel, unreadable: plan ? geminiMeters.length === 0 : !budget },
+  ];
+  if (data.openai) {
+    const openai = openAIMeter(data.openai);
+    result.push({
+      provider: 'openai',
+      meters: openai ? [openai] : [],
+      unreadable: data.openai.usd === null,
+      label: data.openai.usd === null ? 'OpenAI API spend unavailable'
+        : `OpenAI API ${spendDollars.format(data.openai.usd)}${data.openai.limitUsd != null ? ` of ${usd(data.openai.limitUsd)}` : ''} estimated${data.openai.incomplete ? ', some requests not counted' : ''}`,
+    });
+  }
+  return result;
 }
 
-/** Phone menu row: the rings beside "Usage"; tapping the row shows the figures inline beneath it. */
-export function PlanUsageMenuRow({ open, onToggle, className }: { open: boolean; onToggle: () => void; className: string }): JSX.Element | null {
-  const { data } = useQuery({ queryKey: ['plan-usage'], queryFn: fetchPlanUsage, refetchInterval: POLL_MS, staleTime: POLL_MS });
-  if (!data) return null;
-  const { rings, label } = usageRings(data);
+/** All providers' marks in one row with one label, for the phone menu's Usage row. */
+function usageMeters(data: PlanUsage): { marks: JSX.Element; label: string } {
+  const all = providerMeters(data);
+  return {
+    marks: <>{all.map((p) => <MeterMark key={p.provider} kind={MARK_KIND[p.provider]} meters={p.meters} unreadable={p.unreadable} />)}</>,
+    label: all.map((p) => p.label).join(', '),
+  };
+}
+
+/** One provider's popover body: its own section, with the pace key when it draws a pace mark. */
+function ProviderPanel({ data, provider }: { data: PlanUsage; provider: Provider }): JSX.Element {
+  const paceKey = provider === 'claude' ? claudeHasPaceMark(data) : provider === 'gemini' ? geminiHasPaceMark(data) : false;
+  return (
+    <div className="space-y-3 px-3.5 py-3.5">
+      {provider === 'claude' ? <ClaudeSection data={data} /> : provider === 'gemini' ? <GeminiSection data={data} /> : data.openai ? <OpenAISection budget={data.openai} /> : null}
+      {paceKey && <PaceKey className="pt-1" />}
+    </div>
+  );
+}
+
+/** The marks shown while usage loads or when it can't be fetched: the logos alone, dimmed, with no bars to misread. */
+function PendingMarks({ failed }: { failed: boolean }): JSX.Element {
   return (
     <>
-      <button type="button" data-testid="plan-usage" aria-expanded={open} aria-label={`Usage: ${label}`} onClick={onToggle} className={`${className} justify-between`}>
-        <span className="flex items-center gap-3"><Gauge size={16} />Usage</span>
-        <span className="flex items-center gap-2">{rings}<ChevronDown size={14} className={`text-fg-3 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden /></span>
-      </button>
-      {open && <div className="-mx-0.5"><Panel data={data} /></div>}
+      <MeterMark kind="claude" meters={[]} unreadable={failed} />
+      <MeterMark kind="antigravity" meters={[]} unreadable={failed} />
     </>
   );
 }
 
-/** The strongest tone the usage rings show, for a phone menu icon that stands in for them: rose, amber, or null while all are grey. */
+/** What the popover and phone row say when the usage request itself failed. */
+function LoadError({ retry, retrying }: { retry: () => void; retrying: boolean }): JSX.Element {
+  return (
+    <div className="flex items-center justify-between gap-4 px-3.5 py-3 text-xs">
+      <span className="text-fg-2">Couldn't load usage right now</span>
+      <button type="button" onClick={retry} disabled={retrying} className="rounded px-1.5 py-0.5 text-accent hover:bg-surface-2 disabled:text-fg-3">{retrying ? 'Retrying…' : 'Retry'}</button>
+    </div>
+  );
+}
+
+const LOADING_LABEL = 'Usage loading';
+const FAILED_LABEL = "Usage couldn't be loaded";
+
+/** Phone menu row: the marks beside "Usage"; tapping the row shows the figures inline beneath it. */
+export function PlanUsageMenuRow({ open, onToggle, className }: { open: boolean; onToggle: () => void; className: string }): JSX.Element | null {
+  const { data, error, refetch, isFetching } = useQuery({ queryKey: ['plan-usage'], queryFn: fetchPlanUsage, refetchInterval: POLL_MS, staleTime: POLL_MS });
+  const { marks, label } = data ? usageMeters(data) : { marks: <PendingMarks failed={Boolean(error)} />, label: error ? FAILED_LABEL : LOADING_LABEL };
+  return (
+    <>
+      <button type="button" data-testid="plan-usage" aria-expanded={open} aria-label={`Usage: ${label}`} onClick={onToggle} disabled={!data && !error} className={`${className} justify-between`}>
+        <span className="flex items-center gap-3"><Gauge size={16} />Usage</span>
+        <span className="flex items-center gap-2.5">{marks}<ChevronDown size={14} className={`-ml-1 text-fg-3 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden /></span>
+      </button>
+      {open && (data || error) && <div className="-mx-0.5">{data ? <Panel data={data} /> : <LoadError retry={() => void refetch()} retrying={isFetching} />}</div>}
+    </>
+  );
+}
+
+/** The strongest tone the usage marks show, for a phone menu icon that stands in for them: rose, amber, or null while all are grey. */
 export function usePlanUsageAlert(): 'rose' | 'amber' | null {
   const { data } = useQuery({ queryKey: ['plan-usage'], queryFn: fetchPlanUsage, refetchInterval: POLL_MS, staleTime: POLL_MS });
   return data ? planUsageAlert(data) : null;
 }
 
-/** The strongest tone across the Claude plan's weekly limits and the Gemini plan (or API budget). */
 export function planUsageAlert(data: PlanUsage): 'rose' | 'amber' | null {
+  if (data.openai && openAIMeter(data.openai)?.tone === 'rose') return 'rose';
   const tones = (data.claude.state === 'ok' ? data.claude.limits.filter((l) => l.window === 'week') : []).map((l) => tone(l.percentUsed, weekElapsedPercent(l)).text);
   const plan = geminiPlanOf(data);
   if (plan) {
@@ -444,52 +559,93 @@ export function planUsageAlert(data: PlanUsage): 'rose' | 'amber' | null {
 }
 
 /**
- * Header control: will the Claude and Gemini plans run out before they reset?
- * Hover or tap for each plan limit.
+ * The header's usage meters, one button per provider, each with its own
+ * popover. Hovering a meter opens its popover and moving to the next one
+ * switches straight to that one; a click pins it open until it is dismissed
+ * or another meter is clicked.
  */
 export function PlanUsageControl({ align = 'end' }: { align?: 'start' | 'end' }): JSX.Element | null {
-  const { data } = useQuery({ queryKey: ['plan-usage'], queryFn: fetchPlanUsage, refetchInterval: POLL_MS, staleTime: POLL_MS });
-  const [open, setOpen] = useState(false);
+  const { data, error, refetch, isFetching } = useQuery({ queryKey: ['plan-usage'], queryFn: fetchPlanUsage, refetchInterval: POLL_MS, staleTime: POLL_MS });
+  const [open, setOpen] = useState<Provider | 'error' | null>(null);
   const pinned = useRef(false);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  if (!data) return null;
+  const escaped = useRef(false);
+  if (!data && !error) {
+    return <span data-testid="plan-usage" aria-label={LOADING_LABEL} className="flex items-center gap-4 h-11 px-0.5"><PendingMarks failed={false} /></span>;
+  }
 
-  const hoverOpen = () => { if (closeTimer.current) clearTimeout(closeTimer.current); setOpen(true); };
-  const hoverClose = () => { if (!pinned.current) closeTimer.current = setTimeout(() => setOpen(false), 150); };
+  const cancelClose = () => { if (closeTimer.current) { clearTimeout(closeTimer.current); closeTimer.current = null; } };
+  const hoverOpen = (key: Provider | 'error') => () => {
+    cancelClose();
+    if (!pinned.current) setOpen(key);
+  };
+  const hoverClose = () => { if (!pinned.current) closeTimer.current = setTimeout(() => setOpen(null), 150); };
   const mouseOnly = (handler: () => void) => (event: PointerEvent) => { if (event.pointerType === 'mouse') handler(); };
-  const onOpenChange = (next: boolean) => { if (!next) pinned.current = false; setOpen(next); };
-  const onTriggerClick = (event: MouseEvent) => {
-    if (open && !pinned.current) { event.preventDefault(); pinned.current = true; return; }
-    pinned.current = !open;
+
+  const item = (key: Provider | 'error', label: string, trigger: JSX.Element, body: JSX.Element, width: string) => {
+    const isOpen = open === key;
+    const onOpenChange = (next: boolean) => {
+      cancelClose();
+      if (next) { setOpen(key); return; }
+      // Another meter may already have taken over; closing this one must not close it.
+      pinned.current = false;
+      setOpen((current) => (current === key ? null : current));
+    };
+    const onTriggerClick = (event: MouseEvent) => {
+      // Open from hovering: the click pins it rather than closing it.
+      if (isOpen && !pinned.current) { event.preventDefault(); pinned.current = true; return; }
+      pinned.current = !isOpen;
+    };
+    return (
+      <Popover key={key} open={isOpen} onOpenChange={onOpenChange}>
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            data-testid={`plan-usage-${key}`}
+            aria-label={label}
+            onClick={onTriggerClick}
+            onPointerEnter={mouseOnly(hoverOpen(key))}
+            onPointerLeave={mouseOnly(hoverClose)}
+            className="flex items-center h-11 px-0.5 rounded-md cursor-pointer touch-manipulation"
+          >
+            {trigger}
+          </button>
+        </PopoverTrigger>
+        <PopoverContent
+          align={align}
+          sideOffset={6}
+          onPointerEnter={mouseOnly(cancelClose)}
+          onPointerLeave={mouseOnly(hoverClose)}
+          onOpenAutoFocus={(event) => event.preventDefault()}
+          onEscapeKeyDown={() => { escaped.current = true; }}
+          // Focus goes back to the meter only after Escape: after a hover it would land on the
+          // meter just left, pulling focus out of the next popover and closing it.
+          onCloseAutoFocus={(event) => { if (!escaped.current) event.preventDefault(); escaped.current = false; }}
+          className={`${width} max-w-[calc(100vw-24px)] max-h-[var(--radix-popover-content-available-height)] p-0 shadow-none z-[100] overflow-y-auto data-[state=closed]:animate-none`}
+        >
+          {body}
+        </PopoverContent>
+      </Popover>
+    );
   };
 
-  const { rings: trigger, label } = usageRings(data);
+  if (!data) {
+    return (
+      <span data-testid="plan-usage" className="flex items-center">
+        {item('error', FAILED_LABEL, <span className="flex items-center gap-4"><PendingMarks failed /></span>, <LoadError retry={() => void refetch()} retrying={isFetching} />, 'w-auto')}
+      </span>
+    );
+  }
 
   return (
-    <Popover open={open} onOpenChange={onOpenChange}>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          data-testid="plan-usage"
-          aria-label={label}
-          onClick={onTriggerClick}
-          onPointerEnter={mouseOnly(hoverOpen)}
-          onPointerLeave={mouseOnly(hoverClose)}
-          className="flex items-center gap-3 sm:gap-1.5 h-11 px-0.5 rounded-md cursor-pointer touch-manipulation"
-        >
-          {trigger}
-        </button>
-      </PopoverTrigger>
-      <PopoverContent
-        align={align}
-        sideOffset={6}
-        onPointerEnter={mouseOnly(hoverOpen)}
-        onPointerLeave={mouseOnly(hoverClose)}
-        onOpenAutoFocus={(event) => event.preventDefault()}
-        className="w-72 max-w-[calc(100vw-24px)] p-0 shadow-none z-[100] overflow-hidden"
-      >
-        <Panel data={data} />
-      </PopoverContent>
-    </Popover>
+    <span data-testid="plan-usage" className="flex items-center gap-3">
+      {providerMeters(data).map((p) => item(
+        p.provider,
+        p.label,
+        <MeterMark kind={MARK_KIND[p.provider]} meters={p.meters} unreadable={p.unreadable} />,
+        <ProviderPanel data={data} provider={p.provider} />,
+        'w-72',
+      ))}
+    </span>
   );
 }

@@ -1,4 +1,5 @@
-import React, { type JSX, useCallback, useRef } from 'react';
+import React, { type JSX } from 'react';
+import { usePress } from '@liggi/agent-ui-toolkit';
 import {
   ArrowRight,
   FileCode,
@@ -51,43 +52,33 @@ function getIcon(iconName?: string): IconComponent | null {
 }
 
 /**
- * Pill button that handles both click and touch reliably.
- * On mobile, onClick can be flaky due to 300ms delay, scroll interference,
- * or hover-transform styles. This component uses onTouchEnd as the primary
- * handler on touch devices, preventing the duplicate onClick.
+ * Pill button on the shared press: it sinks under the pointer and acts on the
+ * click, so a finger that slides off it, or starts a scroll on it, does
+ * nothing. The tooltip trigger's own pointer handlers still run.
  */
 type PillButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
   onTap: () => void;
 };
 
 const PillButton = React.forwardRef<HTMLButtonElement, PillButtonProps>(
-  function PillButton({ onTap, className, children, onClick: externalOnClick, ...rest }, ref) {
-    const touchedRef = useRef(false);
-
-    const handleTouchEnd = useCallback((e: React.TouchEvent) => {
-      e.preventDefault(); // Prevent ghost click
-      touchedRef.current = true;
-      onTap();
-      // Reset after a tick so subsequent clicks on desktop still work
-      setTimeout(() => { touchedRef.current = false; }, 300);
-    }, [onTap]);
-
-    const handleClick = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
-      // Skip if this was already handled by touch
-      if (touchedRef.current) return;
-      onTap();
-      // Also fire Radix's onClick passed via asChild spread
-      externalOnClick?.(e);
-    }, [onTap, externalOnClick]);
-
+  function PillButton({ onTap, className, children, onClick, onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onPointerLeave, ...rest }, ref) {
+    const press = usePress(onTap);
     return (
       <button
         ref={ref}
+        type="button"
         {...rest}
-        onClick={handleClick}
-        onTouchEnd={handleTouchEnd}
-        className={className}
-        style={{ touchAction: 'manipulation', WebkitTapHighlightColor: 'transparent' }}
+        onPointerDown={(event) => { press.onPointerDown(event); onPointerDown?.(event); }}
+        onPointerMove={(event) => { press.onPointerMove(event); onPointerMove?.(event); }}
+        onPointerUp={(event) => { press.onPointerUp(event); onPointerUp?.(event); }}
+        onPointerCancel={(event) => { press.onPointerCancel(event); onPointerCancel?.(event); }}
+        onPointerLeave={(event) => { press.onPointerLeave(event); onPointerLeave?.(event); }}
+        onClick={(event) => {
+          press.onClick(event);
+          // A withdrawn press is no click for the tooltip either.
+          if (!event.defaultPrevented) onClick?.(event);
+        }}
+        className={`tac-press ${className ?? ''}`}
       >
         {children}
       </button>
@@ -141,7 +132,7 @@ export function NextStepsPrompt({ steps, onSelect, onDismiss }: NextStepsPromptP
                            bg-surface border border-line-2
                            text-fg text-[13px]
                            hover:bg-surface-2 active:bg-line-2
-                           transition-colors duration-100 cursor-pointer select-none"
+                           cursor-pointer select-none"
               >
                 {Icon && <Icon size={14} />}
                 <span>{step.label}</span>
@@ -157,7 +148,7 @@ export function NextStepsPrompt({ steps, onSelect, onDismiss }: NextStepsPromptP
                          bg-surface border border-line-2
                          text-fg-3
                          hover:bg-surface-2 hover:text-fg active:bg-line-2
-                         transition-colors duration-100 cursor-pointer select-none"
+                         cursor-pointer select-none"
             >
               <X size={14} />
             </PillButton>

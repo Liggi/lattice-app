@@ -79,12 +79,14 @@ describe('plan usage route', () => {
 
   function route(mode: 'plan' | 'api', plan: () => Promise<unknown>) {
     const server = express();
-    server.use('/api/plan-usage', createPlanUsageRoutes(claude, spend, { get: plan } as unknown as GeminiPlanUsageService, () => mode));
+    const openai = async () => ({ usd: 42, limitUsd: 500, incomplete: false });
+    server.use('/api/plan-usage', createPlanUsageRoutes(claude, spend, { get: plan } as unknown as GeminiPlanUsageService, () => mode, openai));
     return supertest(server).get('/api/plan-usage');
   }
 
   it('sends the Gemini plan in plan mode, read alongside Claude', async () => {
     const response = await route('plan', async () => ({ state: 'ok', limits: [], checkedAt: 2 }));
+    expect(response.body.openai).toEqual({ usd: 42, limitUsd: 500, incomplete: false });
     expect(response.body).toMatchObject({ geminiMode: 'plan', geminiPlan: { state: 'ok' }, gemini: { budget: { usd: 1402 } }, claude: { state: 'ok' } });
   });
 

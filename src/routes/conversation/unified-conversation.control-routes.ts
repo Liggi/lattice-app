@@ -18,6 +18,7 @@ import { buildUnifiedUserContent } from '@/services/sessions/unified-user-conten
 import type { UnifiedContentBlock } from '@/types/unified-messages.js';
 import { SessionBranchService } from '@/services/sessions/session-branch-service.js';
 import { TurnRepository } from '@/services/sessions/turn-repository.js';
+import { setSubSessionsArchived } from '@/session-history/repository.js';
 import { SessionAnalysisService } from '@/services/sessions/session-analysis-service.js';
 import { pinnedCharacterService } from '@/services/sessions/pinned-character-service.js';
 import type { InsightsEngine } from '@/services/insights/insights-engine.js';
@@ -480,6 +481,11 @@ export function registerUnifiedConversationControlRoutes(
           error: err instanceof Error ? err.message : String(err),
         });
       });
+    }
+
+    if (updates.archived !== undefined) {
+      const followed = setSubSessionsArchived(conversationId, updates.archived);
+      if (followed.length) logger.info('[CONV] Sub-sessions followed archive', { conversationId, archived: updates.archived, followed });
     }
 
     let analysisEligibility: { eligible: boolean; reason?: string } | undefined;

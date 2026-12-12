@@ -1,39 +1,35 @@
 /**
- * Jobs: one calm, full-width grouped list of every long-running job across
- * Lattice (local `lattice run` / `lattice job` work and plugin job providers),
- * with a full-height slide-over inspector drawer on desktop and
- * inline expand on phone.
+ * Jobs: how every long-running job across Lattice is going (local `lattice
+ * run` / `lattice job` work and plugin job providers). Nothing here asks the
+ * reader to act: a stall or failure is its agent's to deal with, and what
+ * needs the reader goes to Inbox. A list on the left (what runs now, then
+ * what finished recently) and the selected job, with where its project
+ * stands, on the right. On phone a row opens its job full width.
  */
 
-import { type JSX, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, ChevronDown, ChevronRight, Cloud, PanelLeft, Terminal } from 'lucide-react';
-import { isActiveJobState, type JobRecord, type JobsFeedResponse } from '@/types/jobs';
+import { type JSX, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { AlertTriangle, ArrowLeft, Cloud, Eye, Layers, PanelLeft, SquareTerminal } from 'lucide-react';
+import { isActiveJobState, isWork, type JobRecord, type JobsFeedResponse } from '@/types/jobs';
 import { useJobsFeed } from '../../hooks/useJobsFeed';
-import { JobProgressBar } from '../shared/JobProgressBar';
+import { ChoiceChips, type ChoiceChip } from '../shared/ChoiceChips';
+import { CountBar } from '../shared/CountBar';
+import { JobCubeMark } from '../shared/JobCubeMark';
+import { ProjectMark } from '../shared/ProjectMark';
+import { StageBar } from '../shared/StageBar';
 import { LatticeLogo } from '../shared/LatticeLogo';
-import { SessionStateIcon } from '../shared/session-state-icon/SessionStateIcon';
+import '../shared/stepped-list.css';
 import { useNow } from '../ConversationView/RunningJobsStrip';
-import {
-  formatClock,
-  formatCount,
-  formatDuration,
-  formatRate,
-  formatZeroRate,
-  JobStateMark,
-  RunningDetail,
-} from './RunningDetail';
+import { JOB_PARAM, JOBS_PLACE_KEY, readJobsPlace, resolveLinkedJob, SOURCE_PARAM, TAB_PARAM, writeJobsPlace } from './job-links';
+import { countText, countTone, etaText, failureReason, formatClock, jobActivity, jobTitle, RunningDetail } from './RunningDetail';
 
-export type JobsTab = 'all' | 'active' | 'finished';
+export type JobsTab = 'now' | 'finished';
 
-/** The default tab leads on the left, as Inbox's Priority does. */
+/** Now leads: what runs, with what just finished under it. Finished lists only the ended ones. */
 const JOB_TABS: ReadonlyArray<{ id: JobsTab; label: string }> = [
-  { id: 'active', label: 'Active' },
-  { id: 'all', label: 'All' },
+  { id: 'now', label: 'Now' },
   { id: 'finished', label: 'Finished' },
 ];
-
-/** Match the server's 24h job retention window so sidebar `⊗` and `Needs attention` stay 1:1. */
-const RECENT_FAILURE_MS = 24 * 60 * 60_000;
 
 function isDesktop(): boolean {
   return typeof window !== 'undefined' && window.matchMedia('(min-width: 768px)').matches;
@@ -44,484 +40,303 @@ function isTyping(target: EventTarget | null): boolean {
   return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
 }
 
-function formatTimeOnly(at: number): string {
-  return new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+/** A fixed moment in the fewest characters: `09:52` today, else `4 Dec`. The detail has the full time. */
+function shortClock(at: number, now: number): string {
+  const d = new Date(at);
+  if (d.toDateString() === new Date(now).toDateString()) return d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 }
 
-function formatRowStage(job: JobRecord): string | null {
-  const active = job.stages?.find((s) => s.status === 'active');
-  if (active) return active.name;
-  if (!job.stage) return null;
-  return /^\d+\s+of\s+\d+/.test(job.stage) ? `Stage ${job.stage}` : job.stage;
+type RowFact = { text: string; tone: string; hint?: string };
+
+/** Top right of a row, always a time: when it should end, else a fixed start or end; never a ticking duration. */
+function rowWhen(job: JobRecord, now: number): RowFact {
+  if (job.state === 'stalled') {
+    if (job.done > 0) return { text: `Moved ${shortClock(job.movedAt, now)}`, tone: 'text-fg-3', hint: `Last moved ${formatClock(job.movedAt, now)}` };
+    return { text: `Started ${shortClock(job.startedAt, now)}`, tone: 'text-fg-3', hint: `Started ${formatClock(job.startedAt, now)}` };
+  }
+  if (isActiveJobState(job.state)) {
+    if (job.etaAt && job.state === 'working') return { text: `Ends ~${shortClock(job.etaAt, now)}`, tone: 'text-sky-200/90', hint: etaText(job.etaAt, now) };
+    return { text: `Started ${shortClock(job.startedAt, now)}`, tone: 'text-fg-3', hint: `Started ${formatClock(job.startedAt, now)}` };
+  }
+  const end = job.endedAt ?? job.updatedAt;
+  return { text: shortClock(end, now), tone: 'text-fg-3', hint: `Ended ${formatClock(end, now)}` };
 }
 
-function sameWords(a: string, b: string | null | undefined): boolean {
-  if (!b) return false;
-  const norm = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-  return norm(a) === norm(b);
+function progressKind(job: JobRecord): 'stages' | 'items' | 'uncounted' {
+  return job.progressKind ?? (job.stages && job.stages.length > 1 ? 'stages' : job.total ? 'items' : 'uncounted');
 }
 
 /**
- * The one quiet line under a row's title saying why the job runs, else what
- * it is doing now; never a string already on the row (title, project, stage).
+ * Bottom right of a row: only what the cube on the left does not already say.
+ * The stage a staged job is in, Stalled, the failure, Stopped, Waiting; blank
+ * for a plain run and for Done.
  */
-export function rowContext(job: JobRecord): string | null {
-  const stage = formatRowStage(job);
-  const candidates = [job.why, isActiveJobState(job.state) ? job.message : null];
-  for (const raw of candidates) {
-    const text = raw?.trim();
-    if (!text) continue;
-    if (sameWords(text, job.label) || sameWords(text, job.project?.name) || sameWords(text, stage) || sameWords(text, job.stage)) continue;
-    return text;
+function rowStatus(job: JobRecord): RowFact {
+  switch (job.state) {
+    case 'failed':
+      return { text: failureReason(job) ?? 'Failed', tone: 'font-medium text-rose-300/90' };
+    case 'cancelled':
+      return { text: 'Stopped', tone: 'text-fg-3' };
+    case 'stalled':
+      return { text: 'Stalled', tone: 'font-medium text-amber-300' };
+    case 'waiting':
+      return { text: 'Waiting', tone: 'font-medium text-fg-2', hint: job.stateReason ? `Waiting for ${job.stateReason}` : undefined };
+    case 'completed':
+      return { text: '', tone: '' };
+  }
+  const active = progressKind(job) === 'stages' ? job.stages?.find((s) => s.status === 'active') : undefined;
+  return active ? { text: active.name, tone: 'font-medium text-sky-300/90' } : { text: '', tone: '' };
+}
+
+function Fact({ fact, testId }: { fact: RowFact; testId: string }): JSX.Element | null {
+  if (!fact.text) return null;
+  return (
+    <span className={`inline-flex shrink-0 items-center whitespace-nowrap tabular-nums ${fact.tone}`} title={fact.hint} data-testid={testId}>
+      {fact.text}
+    </span>
+  );
+}
+
+/** A 3px bar under a running row with honest progress, a count beside it when counted; stage names stay in the detail. */
+function rowBar(job: JobRecord): JSX.Element | null {
+  if (!isActiveJobState(job.state)) return null;
+  const kind = progressKind(job);
+  if (kind === 'stages' && job.stages) return <StageBar stages={job.stages} barOnly />;
+  if (kind === 'items' && job.total) {
+    return (
+      <span className="flex items-center gap-2.5">
+        <span className="min-w-0 flex-1"><CountBar done={job.done} of={job.total} tone={countTone(job.state)} barOnly /></span>
+        <span className="shrink-0 text-[11.5px] leading-4 tabular-nums text-fg-3" data-testid="job-row-count">{countText(job.done, job.total)}</span>
+      </span>
+    );
   }
   return null;
 }
 
-/** Who owns the job: its project or session with the sidebar's icon, else where it came from. */
-function JobOrigin({ job }: { job: JobRecord }): JSX.Element {
-  const isRemote = job.provider !== 'local';
+/**
+ * What the row's second line names. `none` inside a project's own section,
+ * whose header names it, so the row says what the run is doing (a dataset and
+ * a scan of one model share a title); `session` under Sessions, where each
+ * session's name tells them apart; `activity` under a provider's own section
+ * (a run no session started), whose header names the provider, so the row
+ * also says what the run is doing; `project` where rows from many projects
+ * mix (Recently finished, the Finished tab), with the project's small mark
+ * beside its name.
+ */
+type RowOwner = 'none' | 'session' | 'activity' | 'project';
+
+function OwnerLine({ job }: { job: JobRecord }): JSX.Element {
+  if (!job.project) return <span className="min-w-0 break-words text-fg-3">{job.providerLabel}</span>;
   return (
-    <>
-      {job.project?.name ? (
-        <span className="inline-flex min-w-0 items-start gap-1.5 text-fg-3">
-          <span className="mt-[1.5px] shrink-0 opacity-80">
-            <SessionStateIcon state={{ kind: 'idle' }} variant={job.project.kind === 'session' ? 'session' : 'project'} size={13} />
-          </span>
-          <span className="min-w-0 break-words">{job.project.name}</span>
-        </span>
-      ) : !isRemote ? (
-        <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-fg-3">
-          <Terminal size={11} strokeWidth={1.9} aria-hidden="true" />
-          <span>{job.providerLabel}</span>
-        </span>
-      ) : null}
-      {isRemote && (
-        <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-fg-3">
-          <Cloud size={11} strokeWidth={1.9} className="text-sky-400/75" aria-hidden="true" />
-          <span>{job.providerLabel}</span>
-        </span>
-      )}
-    </>
+    <span className="flex min-w-0 items-start gap-1.5 text-fg-2/80">
+      <span className="mt-[1px]"><ProjectMark seed={job.project.id} kind={job.project.kind} size={14} bare /></span>
+      <span className="min-w-0 break-words">{job.project.name}</span>
+    </span>
   );
 }
 
-function shortErrorPreview(raw: string): string {
-  // Strip verbose Python / Google client module prefixes so the actual error stays readable.
-  return raw.replace(/^(?:[a-z_][a-z0-9_]*\.){2,}([A-Z]\w*:\s*)/, '$1');
+/**
+ * The second line under Sessions: the session's name, which tells sessions
+ * apart. A session nothing has named yet says what the job is doing instead,
+ * so the row carries something a reader can go by.
+ */
+function SessionLine({ job }: { job: JobRecord }): JSX.Element {
+  const activity = job.project?.untitled ? jobActivity(job) ?? job.stateReason?.trim() : null;
+  if (activity) return <span className="min-w-0 break-words text-fg-3" data-testid="job-row-activity">{activity}</span>;
+  return <span className="min-w-0 break-words text-fg-3">{job.project?.name ?? job.providerLabel}</span>;
 }
 
-/** Primary + secondary status/timing lines for the right column of each row. */
-function rowTiming(job: JobRecord, now: number, inDayGroup = false): {
-  primary: string;
-  primaryTone: string;
-  secondary?: string;
-  showMark: boolean;
-} {
-  const clock = (at: number) => (inDayGroup ? formatTimeOnly(at) : formatClock(at, now));
-  if (job.state === 'stalled') {
-    const idleMs = job.done > 0 ? now - job.movedAt : now - job.startedAt;
-    const stageName = formatRowStage(job);
-    return {
-      primary: `Stalled ${formatDuration(idleMs)}`,
-      primaryTone: 'font-medium text-amber-400',
-      secondary: stageName ?? formatZeroRate(job.unit),
-      showMark: true,
-    };
-  }
-  if (job.state === 'waiting') {
-    return {
-      primary: 'Waiting on you',
-      primaryTone: 'font-medium text-amber-400',
-      secondary: formatDuration(now - job.startedAt),
-      showMark: true,
-    };
-  }
-  if (job.state === 'failed') {
-    const dur = job.endedAt ? formatDuration(job.endedAt - job.startedAt) : undefined;
-    return {
-      primary: job.endedAt ? `Failed ${clock(job.endedAt)}` : 'Failed',
-      primaryTone: 'font-medium text-rose-400',
-      secondary: dur ? (inDayGroup ? dur : `ran ${dur}`) : undefined,
-      showMark: true,
-    };
-  }
-  if (job.state === 'cancelled') {
-    return {
-      primary: job.endedAt ? `Stopped ${clock(job.endedAt)}` : 'Stopped',
-      primaryTone: 'text-fg-2',
-      secondary: job.endedAt ? formatDuration(job.endedAt - job.startedAt) : undefined,
-      showMark: true,
-    };
-  }
-  if (job.state === 'completed') {
-    return {
-      primary: job.endedAt ? clock(job.endedAt) : 'Done',
-      primaryTone: 'text-fg-2',
-      secondary: job.endedAt ? formatDuration(job.endedAt - job.startedAt) : undefined,
-      showMark: false,
-    };
-  }
-  if (job.state === 'starting') {
-    return {
-      primary: `Starting ${formatDuration(now - job.startedAt)}`,
-      primaryTone: 'text-fg-2',
-      secondary: formatRowStage(job) ?? undefined,
-      showMark: false,
-    };
-  }
-  // working
-  let primary = 'Running';
-  if (job.etaAt) {
-    const left = job.etaAt - now;
-    const hasPendingStages = Boolean(job.stages?.some((s) => s.status === 'pending'));
-    primary = left < 60_000
-      ? (hasPendingStages ? 'Stage <1m' : 'Under 1m left')
-      : `${hasPendingStages ? 'Stage est. ' : 'Est. '}${formatClock(job.etaAt, now)}`;
-  }
-  const secondary = formatRowStage(job)
-    ?? (job.ratePerMin && job.ratePerMin > 0 ? formatRate(job.ratePerMin, job.unit) : undefined);
-  return { primary, primaryTone: 'text-fg', secondary, showMark: false };
-}
-
-function SourceSegmented({
-  providers,
-  providerFilter,
-  onSelectProvider,
-  compactLabels = false,
-}: {
-  providers: Array<{ id: string; label: string }>;
-  providerFilter: string;
-  onSelectProvider: (id: string) => void;
-  compactLabels?: boolean;
-}): JSX.Element {
-  return (
-    <div
-      className="inline-flex items-center rounded-md border border-line/70 bg-bg-2/60 p-0.5"
-      role="tablist"
-      aria-label="Filter by source"
-    >
-      <button
-        type="button"
-        role="tab"
-        aria-selected={providerFilter === 'all'}
-        onClick={() => onSelectProvider('all')}
-        className={`rounded-[5px] px-2.5 py-1 text-[12px] transition-colors cursor-pointer ${
-          providerFilter === 'all' ? 'bg-surface-2 font-medium text-fg' : 'text-fg-3 hover:text-fg-2'
-        }`}
-      >
-        {compactLabels ? 'All' : 'All sources'}
-      </button>
-      {providers.map((p) => (
-        <button
-          key={p.id}
-          type="button"
-          role="tab"
-          aria-selected={providerFilter === p.id}
-          onClick={() => onSelectProvider(p.id)}
-          className={`inline-flex items-center gap-1.5 rounded-[5px] px-2.5 py-1 text-[12px] transition-colors cursor-pointer ${
-            providerFilter === p.id ? 'bg-surface-2 font-medium text-fg' : 'text-fg-3 hover:text-fg-2'
-          }`}
-        >
-          {p.id === 'local'
-            ? <Terminal size={11} aria-hidden="true" />
-            : <Cloud size={11} className={providerFilter === p.id ? 'text-sky-400/85' : 'text-sky-400/60'} aria-hidden="true" />}
-          <span>{p.label}</span>
-        </button>
-      ))}
-    </div>
-  );
-}
-
-function JobTableRow({
-  job,
-  now,
-  selected,
-  expanded,
-  inDayGroup,
-  onSelect,
-}: {
+/**
+ * One row: the job's state as a cube, the title with when on the right, then
+ * (when there is one) the owner on the left and what the cube cannot say on
+ * the right, then a hairline bar only while it runs with real progress. A
+ * row with nothing for its second line is one line, centred on its cube.
+ */
+function JobRow({ job, now, selected, owner, onSelect }: {
   job: JobRecord;
   now: number;
   selected: boolean;
-  expanded: boolean;
-  inDayGroup: boolean;
+  owner: RowOwner;
   onSelect: () => void;
 }): JSX.Element {
-  const timing = rowTiming(job, now, inDayGroup);
-  const active = isActiveJobState(job.state);
-  const hasSkips = Boolean(job.skipped && job.skipped > 0);
-  const hasFailedItems = Boolean(job.failedCount && job.failedCount > 0);
-  const unitSuffix = job.unit && job.unit !== 'items' ? ` ${job.unit}` : '';
-
-  const countWithUnit = job.total && job.total > 0
-    ? `${formatCount(job.done)} of ${formatCount(job.total)}${unitSuffix}`
-    : job.done > 0
-      ? `${formatCount(job.done)}${unitSuffix}`
-      : job.total === null && active
-        ? 'Counting items…'
+  const quiet = !isActiveJobState(job.state);
+  const title = jobTitle(job);
+  const bar = rowBar(job);
+  const status = rowStatus(job);
+  const ownerEl = owner === 'project'
+    ? <OwnerLine job={job} />
+    : owner === 'session'
+      ? <SessionLine job={job} />
+      : (owner === 'activity' || owner === 'none') && jobActivity(job)
+        ? <span className="min-w-0 break-words text-fg-3" data-testid="job-row-activity">{jobActivity(job)}</span>
         : null;
-
-  const cleanDoneCount = job.done > 0
-    ? `${formatCount(job.done)}${unitSuffix}`
-    : 'Done';
-
-  // Reserve the right-hand slot strictly for exceptions (never normal %).
-  const exceptionNote = hasFailedItems
-    ? { text: `${formatCount(job.failedCount!)} failed`, tone: 'text-rose-400' }
-    : hasSkips
-      ? { text: `${formatCount(job.skipped!)} skipped`, tone: 'text-fg-3' }
-      : null;
-
-  const stallHasDistinctReason = job.state === 'stalled'
-    && Boolean(job.stateReason)
-    && !/^No progress for\b/i.test(job.stateReason!)
-    && !/^No first item after\b/i.test(job.stateReason!);
-
-  const rawSubReason = job.state === 'failed'
-    ? (job.logTail?.at(-1)?.trim() ?? job.stateReason ?? null)
-    : job.state === 'cancelled'
-      ? (job.stateReason ?? null)
-      : stallHasDistinctReason
-        ? job.stateReason!
-        : null;
-  const subReason = rawSubReason
-    ? (job.state === 'failed' ? shortErrorPreview(rawSubReason) : rawSubReason)
-    : null;
-
-  const showBar = job.state !== 'completed';
-  const phoneStage = formatRowStage(job);
-  const context = subReason ? null : rowContext(job);
-
+  const second = ownerEl || status.text;
+  const single = !second && !bar;
   return (
     <button
       type="button"
       data-job-row={job.id}
       aria-current={selected ? 'true' : undefined}
-      aria-expanded={expanded || undefined}
       onClick={onSelect}
-      className={`group flex w-full min-w-0 flex-col gap-1.5 px-4 py-3 text-left transition-colors cursor-pointer md:grid md:grid-cols-[minmax(0,1fr)_240px_156px_18px] md:items-center md:gap-6 ${
-        selected ? 'md:bg-surface-2 md:ring-1 md:ring-inset md:ring-line-2/80' : 'hover:bg-surface/65'
+      className={`stepped-row stepped-pad flex w-full min-w-0 gap-3 px-3.5 text-left transition-colors cursor-pointer ${single ? 'items-center py-2.5' : 'items-start py-3'} ${
+        selected ? '' : 'hover:bg-white/[0.035]'
       }`}
     >
-      {/* Phone-only top meta row: origin on left, status + chevron on right so title spans full width */}
-      <span className="flex w-full min-w-0 items-start justify-between gap-2 text-[12px] leading-4 md:hidden">
-        <span className="flex min-w-0 items-center gap-2.5">
-          <JobOrigin job={job} />
+      <span className="shrink-0"><JobCubeMark state={job.state} size={34} /></span>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="flex min-w-0 items-baseline justify-between gap-3">
+          <span className={`min-w-0 break-words text-[13.5px] font-medium leading-[19px] ${quiet ? 'text-fg-2' : 'text-fg'}`}>{title}</span>
+          <span className="text-[12px] leading-[19px]"><Fact fact={rowWhen(job, now)} testId="job-row-when" /></span>
         </span>
-        <span className="ml-auto flex shrink-0 items-center gap-1.5 tabular-nums">
-          {timing.showMark && <JobStateMark state={job.state} size={12} />}
-          <span className={timing.primaryTone}>{timing.primary}</span>
-          {expanded
-            ? <ChevronDown size={14} className="text-fg-3" aria-hidden="true" />
-            : <ChevronRight size={14} className="text-fg-3/60" aria-hidden="true" />}
-        </span>
-      </span>
-
-      {/* Column 1: Job title, desktop origin, and exception reason */}
-      <span className="flex min-w-0 flex-col gap-0.5">
-        <span className={`min-w-0 break-words text-[14.5px] md:text-[14px] leading-snug ${selected || active || job.state === 'failed' ? 'font-medium text-fg' : 'text-fg/92'}`}>
-          {job.label}
-        </span>
-
-        {/* Desktop origin line */}
-        <span className="hidden min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-[12px] leading-4 md:flex">
-          <JobOrigin job={job} />
-        </span>
-
-        {context && (
-          <span className={`${expanded ? 'hidden md:block' : 'block'} truncate text-[12px] leading-4 text-fg-3`} data-job-context>
-            {context}
+        {second && (
+          <span className="mt-[2px] flex min-w-0 items-baseline justify-between gap-3 text-[12px] leading-[16px]">
+            {ownerEl ?? <Fact fact={status} testId="job-row-status" />}
+            {ownerEl && <Fact fact={status} testId="job-row-status" />}
           </span>
         )}
-
-        {/* Phone stage subtitle kept separate from exceptions so `3 failed` never drops the active stage */}
-        {!expanded && phoneStage && active && (
-          <span className="truncate text-[12px] leading-4 text-fg-3 md:hidden">
-            {phoneStage}
-          </span>
-        )}
-
-        {subReason && (
-          <span
-            className={`${expanded ? 'hidden md:block' : 'block'} mt-0.5 truncate text-[12px] leading-4 ${
-              job.state === 'failed'
-                ? 'font-mono text-[11.5px] text-rose-300/85'
-                : job.state === 'stalled'
-                  ? 'text-amber-400/90'
-                  : 'text-fg-3'
-            }`}
-          >
-            {subReason}
-          </span>
-        )}
-      </span>
-
-      {/* Column 2: Progress shape + count with explicit unit */}
-      <span className={`${expanded ? 'hidden md:flex' : 'flex'} mt-0.5 md:mt-0 min-w-0 flex-col gap-1.5`}>
-        {showBar ? (
-          <>
-            <JobProgressBar
-              done={job.done}
-              total={job.total}
-              state={job.state}
-              skipped={job.skipped}
-              failedCount={job.failedCount}
-              stages={job.stages}
-            />
-            <span className="flex items-baseline justify-between gap-2 text-[12px] leading-4 tabular-nums">
-              <span className="min-w-0 truncate text-fg-2">
-                {countWithUnit ?? ''}
-              </span>
-              {exceptionNote ? (
-                <span className={`shrink-0 text-right ${exceptionNote.tone}`}>
-                  {exceptionNote.text}
-                </span>
-              ) : timing.secondary && !phoneStage ? (
-                <span className="shrink-0 truncate text-right text-fg-3 md:hidden">
-                  {timing.secondary}
-                </span>
-              ) : null}
-            </span>
-          </>
-        ) : (
-          <span className="flex flex-col gap-0.5 text-[12.5px] tabular-nums">
-            <span className="flex items-baseline justify-between gap-2">
-              <span className="min-w-0 truncate text-fg-2">
-                {hasSkips ? (countWithUnit ?? cleanDoneCount) : cleanDoneCount}
-              </span>
-              {timing.secondary && <span className="shrink-0 text-fg-3 md:hidden">{timing.secondary}</span>}
-            </span>
-            {hasSkips && (
-              <span className="text-[12px] leading-4 text-fg-3">
-                {formatCount(job.skipped!)} skipped
-              </span>
-            )}
-          </span>
-        )}
-      </span>
-
-      {/* Column 3: Status / Time & Duration (desktop) */}
-      <span className="hidden min-w-0 flex-col items-end gap-0.5 text-right tabular-nums md:flex">
-        <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-[12.5px] leading-4">
-          {timing.showMark && <JobStateMark state={job.state} size={12} />}
-          <span className={timing.primaryTone}>{timing.primary}</span>
-        </span>
-        {timing.secondary && (
-          <span className="max-w-full truncate text-[12px] leading-4 text-fg-3">
-            {timing.secondary}
-          </span>
-        )}
-      </span>
-
-      {/* Column 4: Inspect chevron (desktop) */}
-      <span className="hidden justify-end md:flex" aria-hidden="true">
-        <ChevronRight
-          size={14}
-          className={`transition-colors ${selected ? 'text-fg' : 'text-fg-3/45 group-hover:text-fg-2'}`}
-        />
+        {bar && <span className="mt-2 block w-full">{bar}</span>}
       </span>
     </button>
+  );
+}
+
+/**
+ * A script watching several jobs: an eye instead of a cube, since it is not
+ * work of its own, and how many jobs it watches on its second line.
+ */
+function WatcherRow({ watcher, now, selected, onSelect }: {
+  watcher: JobRecord;
+  now: number;
+  selected: boolean;
+  onSelect: () => void;
+}): JSX.Element {
+  const count = watcher.watches?.length ?? 0;
+  return (
+    <button
+      type="button"
+      data-job-row={watcher.id}
+      data-watcher-row
+      aria-current={selected ? 'true' : undefined}
+      onClick={onSelect}
+      className={`stepped-row stepped-pad flex w-full min-w-0 items-start gap-3 px-3.5 py-3 text-left transition-colors cursor-pointer ${selected ? '' : 'hover:bg-white/[0.035]'}`}
+    >
+      <span className="flex h-[34px] w-[34px] shrink-0 items-center justify-center">
+        <Eye size={18} strokeWidth={1.8} className="text-fg-3" aria-hidden="true" />
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="flex min-w-0 items-baseline justify-between gap-3">
+          <span className="min-w-0 break-words text-[13.5px] font-medium leading-[19px] text-fg-2">{jobTitle(watcher)}</span>
+          <span className="text-[12px] leading-[19px]"><Fact fact={rowWhen(watcher, now)} testId="job-row-when" /></span>
+        </span>
+        <span className="mt-[2px] text-[12px] leading-[16px] text-fg-3">{count} linked {count === 1 ? 'job' : 'jobs'}</span>
+      </span>
+    </button>
+  );
+}
+
+/** A group's heading: louder than its rows, its project's mark leading when it has one, a hairline to the edge. */
+function GroupHeading({ heading, project, sectionKey }: { heading: string; project?: { id: string; kind?: 'project' | 'session' }; sectionKey?: string }): JSX.Element {
+  return (
+    <div className="flex items-start gap-2.5 px-1 pb-2.5" data-section={sectionKey}>
+      {project && <ProjectMark seed={project.id} kind={project.kind} size={20} />}
+      <h2 className="min-w-0 break-words text-[13.5px] font-semibold leading-5 text-fg">{heading}</h2>
+      <span aria-hidden="true" className="mt-[10px] h-px min-w-6 flex-1 bg-line" />
+    </div>
   );
 }
 
 interface JobGroupSection {
   key: string;
   heading: string;
-  col2Header: string;
-  col3Header: string;
-  showColumnHeaders: boolean;
   items: JobRecord[];
+  owner: RowOwner;
+  /** A project's own section: its mark leads the heading. */
+  project?: { id: string; kind?: 'project' | 'session' };
+  /** More ended jobs than Now shows: the rest are on Finished. */
+  more?: boolean;
+  /** Scripts watching several jobs, listed apart from the work and not counted. */
+  watchers?: boolean;
+}
+
+/** Now is about what runs: the last few endings under it, the rest one tap away on Finished. */
+const RECENT_ON_NOW = 3;
+
+/** Whether a tab lists the job: Now lists what runs and the last few endings, Finished every ending. */
+export function tabLists(jobs: readonly JobRecord[], job: JobRecord, tab: JobsTab): boolean {
+  if (tab === 'finished') return !isActiveJobState(job.state);
+  if (isActiveJobState(job.state)) return true;
+  return jobs
+    .filter((other) => !isActiveJobState(other.state))
+    .sort((x, y) => (y.endedAt ?? y.updatedAt) - (x.endedAt ?? x.updatedAt))
+    .slice(0, RECENT_ON_NOW)
+    .some((other) => other.id === job.id);
+}
+
+const ownProject = (job: JobRecord) => (job.project && job.project.kind !== 'session' ? job.project : null);
+
+/** A provider's run that no Lattice session or project started, such as a scan begun in Runbox itself. */
+const unlinkedRemote = (job: JobRecord) => job.provider !== 'local' && !job.project && !job.session;
+
+const SOURCE_LOOK: Record<string, Pick<ChoiceChip, 'icon' | 'tone'>> = {
+  all: { icon: Layers, tone: 'neutral' },
+  local: { icon: SquareTerminal, tone: 'sand' },
+};
+
+function SourceFilter({ providers, providerFilter, onSelectProvider }: {
+  providers: Array<{ id: string; label: string }>;
+  providerFilter: string;
+  onSelectProvider: (id: string) => void;
+}): JSX.Element {
+  const options: ChoiceChip[] = [{ id: 'all', label: 'All' }, ...providers].map((p) => ({
+    ...p,
+    ...(SOURCE_LOOK[p.id] ?? { icon: Cloud, tone: 'sky' as const }),
+  }));
+  return <ChoiceChips label="Filter by source" options={options} value={providerFilter} onChange={onSelectProvider} />;
 }
 
 export function RunningHeader({
   sidebarOpen,
   onToggleSidebar,
-  tab,
-  onSelectTab,
   providers,
   providerFilter,
   onSelectProvider,
 }: {
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
-  tab: JobsTab;
-  onSelectTab: (tab: JobsTab) => void;
+  tab?: JobsTab;
+  onSelectTab?: (tab: JobsTab) => void;
   providers: Array<{ id: string; label: string }>;
   providerFilter: string;
   onSelectProvider: (id: string) => void;
 }): JSX.Element {
-  const tabClass = (on: boolean): string =>
-    `relative flex h-[52px] items-center text-[13.5px] transition-colors cursor-pointer ${
-      on
-        ? 'font-medium text-fg after:absolute after:inset-x-0 after:bottom-0 after:h-[1.5px] after:bg-fg/80'
-        : 'text-fg-3 hover:text-fg-2'
-    }`;
-
   return (
-    <div className="flex h-[52px] flex-shrink-0 items-center border-b border-line bg-bg">
-      {/* Mobile / closed-sidebar chrome */}
+    <div className="flex h-[52px] flex-shrink-0 items-center gap-1 border-b border-line bg-bg px-4 sm:gap-2.5">
       {!sidebarOpen && (
-        <div className="flex shrink-0 items-center gap-2.5 pl-3 pr-2 sm:pl-4">
-          <button
-            type="button"
-            onClick={onToggleSidebar}
-            aria-label="Open sessions sidebar"
-            className="flex h-10 w-10 items-center justify-center ui-icon-btn touch-manipulation sm:hidden"
-          >
+        <>
+          <button type="button" onClick={onToggleSidebar} aria-label="Open sessions sidebar" className="flex h-10 w-10 items-center justify-center ui-icon-btn touch-manipulation sm:hidden">
             <PanelLeft size={20} />
           </button>
-          <button
-            type="button"
-            onClick={onToggleSidebar}
-            aria-label="Open sessions sidebar"
-            className="hidden p-1.5 ui-icon-btn sm:block"
-          >
+          <button type="button" onClick={onToggleSidebar} aria-label="Open sessions sidebar" className="hidden p-1.5 ui-icon-btn sm:block">
             <PanelLeft size={18} />
           </button>
           <span className="hidden items-center gap-2 sm:flex" aria-label="Lattice">
             <LatticeLogo size={24} interactive={true} colorScheme="gradient" />
             <span className="wordmark text-[15px] text-white">lattice</span>
           </span>
-          <h1 className="text-[16px] font-semibold tracking-[-0.01em] text-fg">Jobs</h1>
+        </>
+      )}
+      <h1 className="text-[15px] text-fg">Jobs</h1>
+      {providers.length > 1 && (
+        <div className="ml-auto hidden md:block">
+          <SourceFilter providers={providers} providerFilter={providerFilter} onSelectProvider={onSelectProvider} />
         </div>
       )}
-
-      {/* Desktop controls share the exact max-w-[960px] left/right edges as the grouped tables */}
-      <div className="mx-auto hidden h-full w-full max-w-[960px] items-center justify-between px-4 sm:flex sm:px-8">
-        <div className="flex items-center gap-5" role="tablist" aria-label="Job status">
-          {JOB_TABS.map(({ id, label }) => (
-            <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => onSelectTab(id)} className={tabClass(tab === id)}>
-              {label}
-            </button>
-          ))}
-        </div>
-
-        {providers.length > 1 && (
-          <SourceSegmented
-            providers={providers}
-            providerFilter={providerFilter}
-            onSelectProvider={onSelectProvider}
-          />
-        )}
-      </div>
-
-      {/* Phone-only right-aligned tabs cleanly separated from the `Jobs` title */}
-      <div className="ml-auto flex items-center gap-4 pr-4 sm:hidden" role="tablist" aria-label="Job status">
-        {JOB_TABS.map(({ id, label }) => (
-          <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => onSelectTab(id)} className={tabClass(tab === id)}>
-            {label}
-          </button>
-        ))}
-      </div>
     </div>
   );
 }
 
-/**
- * Full Jobs shell (header + list + full-height slide-over inspector drawer)
- * so the drawer rises cleanly over the header without stacking list filters
- * above a single job's details.
- */
+/** Jobs: the header, a list of jobs on the left and the selected job on the right, as Inbox lays out. Phone opens a job full width. */
 export function RunningShell({
   sidebarOpen,
   onToggleSidebar,
@@ -532,7 +347,15 @@ export function RunningShell({
   providerFilter,
   onSelectProvider,
   onStop,
-  onDismissFailure,
+  initialSelectedId,
+  selectedId: controlledSelectedId,
+  onSelect,
+  openId: controlledOpenId,
+  onOpenJob,
+  onCloseJob,
+  notice = null,
+  initialScrollTop = 0,
+  onScrollTop,
   testId = 'running-page',
 }: {
   sidebarOpen: boolean;
@@ -544,307 +367,290 @@ export function RunningShell({
   providerFilter: string;
   onSelectProvider: (id: string) => void;
   onStop?: (jobId: string) => Promise<void>;
-  onDismissFailure?: (jobId: string) => void;
+  initialSelectedId?: string | null;
+  /** The selected job, when the page owns it (Jobs keeps it in its saved place and in links). */
+  selectedId?: string | null;
+  onSelect?: (id: string) => void;
+  /** Phone: the job open full width, when the page owns it (a `?job=` link). */
+  openId?: string | null;
+  onOpenJob?: (id: string) => void;
+  onCloseJob?: () => void;
+  /** One quiet line over the list, such as a linked job that is no longer listed. */
+  notice?: string | null;
+  initialScrollTop?: number;
+  onScrollTop?: (top: number) => void;
   emptyFallback?: string;
   testId?: string;
 }): JSX.Element {
   const now = useNow(30_000);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [expandedId, setExpandedId] = useState<string | null>(null);
-  // Dismissed here at once; the server's copy (job.dismissed) takes over on the next read.
-  const [dismissedFailures, setDismissedFailures] = useState<Set<string>>(() => new Set());
+  const [ownSelectedId, setOwnSelectedId] = useState<string | null>(initialSelectedId ?? null);
+  const selectedId = controlledSelectedId !== undefined ? controlledSelectedId : ownSelectedId;
+  const setSelectedId = useCallback((id: string) => {
+    if (onSelect) onSelect(id);
+    else setOwnSelectedId(id);
+  }, [onSelect]);
+  // Phone: the job opened full width over the list.
+  const [ownOpenId, setOwnOpenId] = useState<string | null>(null);
+  const openId = controlledOpenId !== undefined ? controlledOpenId : ownOpenId;
   const listRef = useRef<HTMLDivElement | null>(null);
-
-  const handleDismissFailure = useCallback((jobId: string) => {
-    setDismissedFailures((prev) => {
-      const next = new Set(prev);
-      next.add(jobId);
-      return next;
-    });
-    onDismissFailure?.(jobId);
-  }, [onDismissFailure]);
+  // Where the list was scrolled, kept while a phone shows one job over it (a hidden list reads as 0).
+  const scrollTop = useRef(initialScrollTop);
 
   const filtered = useMemo(
     () => (feed ? (providerFilter === 'all' ? feed.jobs : feed.jobs.filter((job) => job.provider === providerFilter)) : []),
     [feed, providerFilter],
   );
 
-  const isUnseenRecentFailure = useCallback((job: JobRecord) => (
-    job.state === 'failed'
-    && !job.dismissed
-    && !dismissedFailures.has(job.id)
-    && (job.endedAt == null || now - job.endedAt <= RECENT_FAILURE_MS)
-  ), [dismissedFailures, now]);
-
-  const attentionJobs = useMemo(
-    () => filtered
-      .filter((job) => job.state === 'stalled' || isUnseenRecentFailure(job))
-      .sort((a, b) => (a.state === 'stalled' ? 0 : 1) - (b.state === 'stalled' ? 0 : 1) || b.updatedAt - a.updatedAt),
-    [filtered, isUnseenRecentFailure],
-  );
-
-  const runningJobs = useMemo(
-    () => filtered
-      .filter((job) => isActiveJobState(job.state) && job.state !== 'stalled')
-      .sort((a, b) => b.startedAt - a.startedAt),
-    [filtered],
-  );
-
-  // On `Finished`, include every non-active job from the last 24h (even recent failures).
-  // On `All`, avoid repeating unseen recent failures that already sit at the top in `Needs attention`.
-  const finishedJobs = useMemo(
-    () => filtered
-      .filter((job) => !isActiveJobState(job.state) && (tab === 'finished' || !isUnseenRecentFailure(job)))
-      .sort((a, b) => (b.endedAt ?? b.updatedAt) - (a.endedAt ?? a.updatedAt)),
-    [filtered, tab, isUnseenRecentFailure],
-  );
-
-  // Finished jobs the Active tab leaves out (recent failures already sit in Needs attention).
-  const hiddenFinished = tab === 'active' ? finishedJobs.length : 0;
-
-  const finishedByDay = useMemo(() => {
-    const todayStr = new Date(now).toDateString();
-    const yesterdayStr = new Date(now - 24 * 60 * 60_000).toDateString();
-    const groups: Array<{ label: string; items: JobRecord[] }> = [];
-    for (const job of finishedJobs) {
-      const ts = job.endedAt ?? job.updatedAt;
-      const d = new Date(ts);
-      const dayStr = d.toDateString();
-      const label = dayStr === todayStr
-        ? 'Today'
-        : dayStr === yesterdayStr
-          ? 'Yesterday'
-          : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-      const last = groups.at(-1);
-      if (last && last.label === label) last.items.push(job);
-      else groups.push({ label, items: [job] });
-    }
-    return groups;
-  }, [finishedJobs, now]);
-
   const sections = useMemo<JobGroupSection[]>(() => {
-    const out: JobGroupSection[] = [];
-    const includeActive = tab === 'all' || tab === 'active';
-    const includeFinished = tab === 'all' || tab === 'finished';
+    // Stalled stays in Running: amber on its row, its agent already told.
+    const live = filtered
+      .filter((job) => isActiveJobState(job.state))
+      .sort((a, b) => b.startedAt - a.startedAt);
+    const running = live.filter(isWork);
+    const watching = live.filter((job) => !isWork(job));
+    const finished = filtered
+      .filter((job) => !isActiveJobState(job.state))
+      .sort((a, b) => (b.endedAt ?? b.updatedAt) - (a.endedAt ?? a.updatedAt));
 
-    if (includeActive && attentionJobs.length > 0) {
-      out.push({
-        key: 'attention',
-        heading: 'Needs attention',
-        col2Header: 'Progress',
-        col3Header: 'Status',
-        showColumnHeaders: true,
-        items: attentionJobs,
-      });
+    const out: JobGroupSection[] = [];
+    if (tab === 'now') {
+      // Projects with work running, the most recently started first; their sections hold running work only.
+      const byProject = new Map<string, JobRecord[]>();
+      for (const job of running) {
+        const p = ownProject(job);
+        if (p) byProject.set(p.id, [...(byProject.get(p.id) ?? []), job]);
+      }
+      for (const [id, active] of byProject) {
+        const p = ownProject(active[0])!;
+        out.push({ key: `project:${id}`, heading: p.name, project: { id, kind: p.kind }, owner: 'none', items: active });
+      }
+      const sessions = running.filter((job) => !ownProject(job) && !unlinkedRemote(job));
+      if (sessions.length > 0) out.push({ key: 'sessions', heading: 'Sessions', owner: 'session', items: sessions });
+      // Runs no session started (a scan begun in Runbox itself) sit under their provider, not Sessions.
+      const byProvider = new Map<string, JobRecord[]>();
+      for (const job of running) {
+        if (unlinkedRemote(job)) byProvider.set(job.provider, [...(byProvider.get(job.provider) ?? []), job]);
+      }
+      for (const [provider, unlinked] of byProvider) {
+        out.push({ key: `provider:${provider}`, heading: unlinked[0].providerLabel, owner: 'activity', items: unlinked });
+      }
+      // Scripts watching several runs: findable, but apart from the work they watch.
+      if (watching.length > 0) out.push({ key: 'watching', heading: 'Watching', owner: 'activity', items: watching, watchers: true });
+      // Every ending sits together at the bottom, each row naming its project, so no header above reads as part-finished.
+      const recent = finished.slice(0, RECENT_ON_NOW);
+      if (recent.length > 0) out.push({ key: 'recent', heading: 'Recently finished', owner: 'project', items: recent, more: finished.length > recent.length });
+      return out;
     }
-    if (includeActive && runningJobs.length > 0) {
-      out.push({
-        key: 'running',
-        heading: 'Running',
-        col2Header: 'Progress',
-        col3Header: 'Status',
-        showColumnHeaders: out.length === 0,
-        items: runningJobs,
-      });
-    }
-    if (includeFinished) {
-      finishedByDay.forEach((group, idx) => {
-        out.push({
-          key: `day:${group.label}`,
-          heading: group.label,
-          col2Header: 'Processed',
-          col3Header: 'Finished',
-          showColumnHeaders: idx === 0,
-          items: group.items,
-        });
-      });
+    const today = new Date(now).toDateString();
+    const yesterday = new Date(now - 24 * 60 * 60_000).toDateString();
+    for (const job of finished) {
+      const d = new Date(job.endedAt ?? job.updatedAt);
+      const label = d.toDateString() === today ? 'Today' : d.toDateString() === yesterday ? 'Yesterday' : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+      const last = out.at(-1);
+      if (last?.key === `day:${label}`) last.items.push(job);
+      else out.push({ key: `day:${label}`, heading: label, owner: 'project', items: [job] });
     }
     return out;
-  }, [tab, attentionJobs, runningJobs, finishedByDay]);
+  }, [filtered, tab, now]);
 
   const flatRows = useMemo(() => sections.flatMap((s) => s.items), [sections]);
-  const current = selectedId ? (flatRows.find((job) => job.id === selectedId) ?? null) : null;
+  // The selected job stays selected while it moves out of the tab (a running job that ends); one
+  // no longer listed at all falls to the first row, unless a link asked for it, which says so instead.
+  const current = flatRows.find((job) => job.id === selectedId)
+    ?? (selectedId ? filtered.find((job) => job.id === selectedId) : undefined)
+    ?? (notice ? null : flatRows[0] ?? null);
+  const openFromDetail = useCallback((id: string) => {
+    if (!isDesktop()) {
+      if (onOpenJob) return onOpenJob(id);
+      setOwnOpenId(id);
+    }
+    setSelectedId(id);
+  }, [onOpenJob, setSelectedId]);
+  const detailLinks = (job: JobRecord) => {
+    const all = feed?.jobs ?? [];
+    const watched = job.watches ? all.filter((j) => job.watches!.includes(j.id)) : [];
+    return {
+      watchedRows: watched.length > 0 ? (
+        <section>
+          <GroupHeading heading="Linked jobs" />
+          <div className="stepped-panel divide-y divide-line/60 overflow-hidden rounded-[12px] border border-line bg-surface/50">
+            {watched.map((j) => (
+              <JobRow key={j.id} job={j} now={now} selected={false} owner="none" onSelect={() => openFromDetail(j.id)} />
+            ))}
+          </div>
+        </section>
+      ) : undefined,
+      watchedBy: all.filter((w) => w.watches?.includes(job.id) && isActiveJobState(w.state)),
+      onOpen: openFromDetail,
+    };
+  };
+  const opened = openId ? flatRows.find((job) => job.id === openId) ?? filtered.find((job) => job.id === openId) ?? null : null;
+
+  // The list's place comes back once there are rows to scroll, and again when a phone closes a job.
+  // A step of history with a place of its own (Back from a job a phone opened) brings that place.
+  const listShown = Boolean(feed) && !opened;
+  const adopted = useRef(initialScrollTop);
+  useLayoutEffect(() => {
+    if (adopted.current !== initialScrollTop) {
+      adopted.current = initialScrollTop;
+      scrollTop.current = initialScrollTop;
+    }
+    if (listShown && listRef.current) listRef.current.scrollTop = scrollTop.current;
+  }, [listShown, initialScrollTop]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isTyping(event.target) || !isDesktop()) return;
-      if (event.key === 'Escape' && selectedId) {
-        event.preventDefault();
-        setSelectedId(null);
-        return;
-      }
       if (!flatRows.length) return;
+      const at = Math.max(0, flatRows.findIndex((item) => item.id === current?.id));
       if (event.key === 'j' || event.key === 'ArrowDown') {
         event.preventDefault();
-        const at = current ? flatRows.findIndex((item) => item.id === current.id) : -1;
         setSelectedId(flatRows[Math.min(flatRows.length - 1, at + 1)].id);
       } else if (event.key === 'k' || event.key === 'ArrowUp') {
         event.preventDefault();
-        const at = current ? flatRows.findIndex((item) => item.id === current.id) : flatRows.length;
         setSelectedId(flatRows[Math.max(0, at - 1)].id);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [flatRows, current, selectedId]);
+  }, [flatRows, current, setSelectedId]);
 
+  // Only when the selection changes, so a refresh of the feed does not pull the list back to it, and
+  // only beside the list: a phone shows the job over the list, which keeps its own place.
+  const currentId = current?.id;
   useEffect(() => {
-    if (current) {
-      listRef.current?.querySelector(`[data-job-row="${CSS.escape(current.id)}"]`)?.scrollIntoView?.({ block: 'nearest' });
-    }
-  }, [current]);
+    if (currentId && isDesktop()) listRef.current?.querySelector(`[data-job-row="${CSS.escape(currentId)}"]`)?.scrollIntoView?.({ block: 'nearest' });
+  }, [currentId]);
 
-  const handleRowSelect = (jobId: string) => {
-    if (isDesktop()) {
-      setSelectedId((prev) => (prev === jobId ? null : jobId));
-    } else {
-      setExpandedId((open) => (open === jobId ? null : jobId));
-    }
-  };
+  const tabClass = (on: boolean): string =>
+    `relative flex items-center py-2.5 text-[13px] transition-colors cursor-pointer ${
+      on ? 'font-medium text-fg after:absolute after:inset-x-0 after:-bottom-px after:h-[1.5px] after:bg-fg/80' : 'text-fg-3 hover:text-fg-2'
+    }`;
 
   return (
-    <div
-      className={`relative flex h-full min-w-0 flex-1 flex-col overflow-hidden ${sidebarOpen ? 'hidden md:flex' : ''}`}
-      data-testid={testId}
-    >
+    <div className={`relative flex h-full min-w-0 flex-1 flex-col overflow-hidden ${sidebarOpen ? 'hidden md:flex' : ''}`} data-testid={testId}>
+      <div className={opened ? 'hidden md:block' : ''}>
       <RunningHeader
         sidebarOpen={sidebarOpen}
         onToggleSidebar={onToggleSidebar}
-        tab={tab}
-        onSelectTab={onSelectTab}
         providers={providers}
         providerFilter={providerFilter}
         onSelectProvider={onSelectProvider}
       />
-
-      {feed && (
-        <div ref={listRef} className="min-h-0 min-w-0 flex-1 overflow-y-auto" data-testid="running-list">
-          <div className="mx-auto flex w-full max-w-[960px] flex-col gap-7 px-4 py-5 sm:px-8 sm:py-7">
-            {/* Mobile-only segmented source filter */}
-            {providers.length > 1 && (
-              <div className="-mb-3 sm:hidden">
-                <SourceSegmented
-                  providers={providers}
-                  providerFilter={providerFilter}
-                  onSelectProvider={onSelectProvider}
-                  compactLabels
-                />
+      </div>
+      <div className="flex min-h-0 min-w-0 flex-1">
+        <div className={`${opened ? 'hidden md:flex' : 'flex'} w-full shrink-0 flex-col md:w-[410px] md:border-r md:border-line lg:w-[440px]`}>
+          <div className="flex items-center gap-5 border-b border-line/60 px-[18px] md:px-[22px]" role="tablist" aria-label="Job status">
+            {JOB_TABS.map(({ id, label }) => (
+              <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => onSelectTab(id)} className={tabClass(tab === id)}>
+                {label}
+              </button>
+            ))}
+          </div>
+          {providers.length > 1 && (
+            <div className="border-b border-line/60 px-3 py-2 md:hidden">
+              <SourceFilter providers={providers} providerFilter={providerFilter} onSelectProvider={onSelectProvider} />
+            </div>
+          )}
+          <div
+            ref={listRef}
+            onScroll={(event) => {
+              scrollTop.current = event.currentTarget.scrollTop;
+              onScrollTop?.(scrollTop.current);
+            }}
+            className="min-h-0 flex-1 overflow-y-auto px-3 pb-6 md:px-4"
+            data-testid="running-list"
+          >
+            {notice && (
+              <div className="px-3 pt-3 text-[13px] text-fg-3" role="status" data-testid="running-notice">{notice}</div>
+            )}
+            {feed?.warnings.map((w) => (
+              <div key={w.provider} className="flex items-start gap-2 px-3 pt-3 text-[12.5px] text-fg-3">
+                <AlertTriangle size={14} strokeWidth={2} className="mt-0.5 shrink-0 text-amber-400" aria-hidden="true" />
+                <span className="min-w-0 break-words">{w.providerLabel}: {w.message}</span>
+              </div>
+            ))}
+            {feed && sections.length === 0 && (
+              <div className="px-3 py-4 text-[13.5px] text-fg-3">
+                {tab === 'now' ? 'Nothing running or finished in the last 24 hours' : 'No finished jobs in the last 24 hours'}
               </div>
             )}
-
-            {feed.warnings.length > 0 && (
-              <div className="flex flex-col gap-1.5 text-[12.5px] text-fg-3">
-                {feed.warnings.map((w) => (
-                  <div key={w.provider} className="flex items-start gap-2">
-                    <AlertTriangle size={14} strokeWidth={2} className="mt-0.5 shrink-0 text-amber-400" aria-hidden="true" />
-                    <span className="min-w-0 break-words">{w.providerLabel}: {w.message}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {sections.length === 0 && (
-              <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 py-6 text-[13.5px] text-fg-3">
-                <span>
-                  {tab === 'active'
-                    ? 'Nothing running right now'
-                    : tab === 'finished'
-                      ? 'No finished jobs in the last 24 hours'
-                      : 'No active or recent jobs'}
-                </span>
-                {tab === 'active' && hiddenFinished > 0 && (
+            {sections.map((section) => (
+              <section key={section.key} className="pt-5">
+                <GroupHeading heading={section.heading} project={section.project} sectionKey={section.key} />
+                <div className="stepped-panel divide-y divide-line/60 overflow-hidden rounded-[12px] border border-line bg-surface/50">
+                  {section.items.map((job) => section.watchers ? (
+                    <WatcherRow
+                      key={job.id}
+                      watcher={job}
+                      now={now}
+                      selected={job.id === current?.id}
+                      onSelect={() => {
+                        if (!isDesktop() && onOpenJob) return onOpenJob(job.id);
+                        if (!isDesktop()) setOwnOpenId(job.id);
+                        setSelectedId(job.id);
+                      }}
+                    />
+                  ) : (
+                    <JobRow
+                      key={job.id}
+                      job={job}
+                      now={now}
+                      selected={job.id === current?.id}
+                      owner={section.owner}
+                      onSelect={() => {
+                        // A page that opens jobs itself selects the job as it opens it.
+                        if (!isDesktop() && onOpenJob) return onOpenJob(job.id);
+                        if (!isDesktop()) setOwnOpenId(job.id);
+                        setSelectedId(job.id);
+                      }}
+                    />
+                  ))}
+                </div>
+                {section.more && (
                   <button
                     type="button"
                     onClick={() => onSelectTab('finished')}
-                    className="text-fg-2 underline-offset-4 hover:text-fg hover:underline cursor-pointer"
+                    className="mt-2.5 px-1 text-[12.5px] text-fg-3 hover:text-accent cursor-pointer"
                   >
-                    Show {hiddenFinished} finished
+                    See all finished
                   </button>
                 )}
-              </div>
-            )}
-
-            {sections.map((section) => {
-              const isDayGroup = section.key.startsWith('day:');
-              return (
-                <section key={section.key} className="flex flex-col gap-2.5">
-                  <h2 className="px-0.5 text-[16px] font-semibold tracking-[-0.015em] text-fg">
-                    {section.heading}
-                  </h2>
-                  <div className="overflow-hidden rounded-lg border border-line/80 bg-surface/25 divide-y divide-line/60">
-                    {section.showColumnHeaders && (
-                      <div className="hidden grid-cols-[minmax(0,1fr)_240px_156px_18px] items-center gap-6 px-4 py-2 text-[12px] font-medium text-fg-2/75 md:grid">
-                        <span>Job</span>
-                        <span>{section.col2Header}</span>
-                        <span className="text-right">{section.col3Header}</span>
-                        <span />
-                      </div>
-                    )}
-                    {section.items.map((job) => (
-                      <div key={job.id}>
-                        <JobTableRow
-                          job={job}
-                          now={now}
-                          selected={job.id === current?.id}
-                          expanded={expandedId === job.id}
-                          inDayGroup={isDayGroup}
-                          onSelect={() => handleRowSelect(job.id)}
-                        />
-                        {expandedId === job.id && (
-                          <div data-inline-detail className="border-t border-line/50 bg-bg/40 px-4 pb-4 pt-3 md:hidden">
-                            <RunningDetail
-                              key={job.id}
-                              job={job}
-                              now={now}
-                              compact
-                              onStop={onStop}
-                              onDismissFailure={isUnseenRecentFailure(job) ? handleDismissFailure : undefined}
-                            />
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </section>
-              );
-            })}
-
-            {tab === 'active' && sections.length > 0 && hiddenFinished > 0 && (
-              <button
-                type="button"
-                onClick={() => onSelectTab('finished')}
-                className="-mt-3 self-start px-0.5 text-[12.5px] text-fg-3 underline-offset-4 hover:text-fg-2 hover:underline cursor-pointer"
-              >
-                {hiddenFinished} finished in the last 24h
-              </button>
-            )}
+              </section>
+            ))}
           </div>
         </div>
-      )}
-
-      {/* Full-height slide-over inspector drawer on desktop — covers header & dims table cleanly */}
-      {current && (
-        <>
-          <div
-            aria-hidden="true"
-            onClick={() => setSelectedId(null)}
-            className="hidden md:block absolute inset-0 z-20 bg-black/40"
-          />
-          <aside
-            aria-label="Job details"
-            className="hidden md:block absolute inset-y-0 right-0 z-30 w-[460px] lg:w-[500px] max-w-[92%] overflow-y-auto border-l border-line bg-bg shadow-2xl shadow-black/60"
-          >
+        {opened && (
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto md:hidden" data-testid="running-phone-detail">
+            <button
+              type="button"
+              onClick={() => (onCloseJob ? onCloseJob() : setOwnOpenId(null))}
+              className="flex h-11 shrink-0 items-center gap-1.5 self-start px-4 text-[13.5px] text-fg-2 hover:text-fg cursor-pointer"
+            >
+              <ArrowLeft size={16} aria-hidden="true" />
+              Jobs
+            </button>
+            <RunningDetail
+              key={opened.id}
+              job={opened}
+              now={now}
+              onStop={onStop}
+              {...detailLinks(opened)}
+            />
+          </div>
+        )}
+        <aside className="hidden min-w-0 flex-1 overflow-y-auto bg-bg-2/60 md:flex" aria-label="Job details">
+          {current && (
             <RunningDetail
               key={current.id}
               job={current}
               now={now}
-              onClose={() => setSelectedId(null)}
               onStop={onStop}
-              onDismissFailure={isUnseenRecentFailure(current) ? handleDismissFailure : undefined}
+              {...detailLinks(current)}
             />
-          </aside>
-        </>
-      )}
+          )}
+        </aside>
+      </div>
     </div>
   );
 }
@@ -856,9 +662,101 @@ export function RunningPage({
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
 }): JSX.Element {
-  const { data, isLoading, error, refresh } = useJobsFeed({ active: true });
-  const [tab, setTab] = useState<JobsTab>('active');
-  const [providerFilter, setProviderFilter] = useState<string>('all');
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const location = useLocation();
+  // Jobs keeps its place in the address, replaced as it changes (as Inbox does): the job, the tab
+  // when it is Finished, and the source when it is not All.
+  const jobParam = searchParams.get(JOB_PARAM);
+  const tab: JobsTab = searchParams.get(TAB_PARAM) === 'finished' ? 'finished' : 'now';
+  const providerFilter = searchParams.get(SOURCE_PARAM) ?? 'all';
+  // A job a link asked for stays listed after the feed's day while Jobs is open.
+  const [keepId, setKeepId] = useState<string | null>(jobParam);
+  const [missing, setMissing] = useState(false);
+  // The link last checked against the feed; one Jobs writes itself is already in view.
+  const [checked, setChecked] = useState<string | null>(null);
+  const { data, isLoading, error, refresh } = useJobsFeed({ active: true, keepId: keepId ?? jobParam });
+
+  const go = useCallback((next: { job?: string | null; tab?: JobsTab; source?: string }, opts: { push?: boolean; state?: unknown } = {}) => {
+    const params = new URLSearchParams(location.search);
+    const set = (key: string, value: string | null) => (value ? params.set(key, value) : params.delete(key));
+    if (next.job !== undefined) set(JOB_PARAM, next.job);
+    if (next.tab !== undefined) set(TAB_PARAM, next.tab === 'finished' ? 'finished' : null);
+    if (next.source !== undefined) set(SOURCE_PARAM, next.source === 'all' ? null : next.source);
+    const search = params.toString();
+    void navigate({ pathname: location.pathname, search: search ? `?${search}` : '' }, { replace: !opts.push, state: opts.state });
+  }, [location.pathname, location.search, navigate]);
+
+  // A bare /running (the sidebar) comes back to where Jobs was left.
+  useEffect(() => {
+    if (location.search) return;
+    const saved = readJobsPlace();
+    if (!saved) return;
+    const open = saved.open && !isDesktop();
+    if (!isDesktop() && !open) {
+      if (saved.tab !== 'now' || saved.source !== 'all') go({ tab: saved.tab, source: saved.source });
+      return;
+    }
+    if (saved.selectedId) setChecked(saved.selectedId);
+    go({ job: saved.selectedId, tab: saved.tab, source: saved.source });
+    // Only on arrival.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // A link names a job: show it under the tab and source that list it (a phone opens it), the job
+  // it was folded into for an earlier attempt, or, when it is no longer listed, nothing and a line saying so.
+  useEffect(() => {
+    if (!jobParam || !data || checked === jobParam) return;
+    setChecked(jobParam);
+    const job = resolveLinkedJob(data.jobs, jobParam);
+    if (!job) {
+      setMissing(true);
+      go({ job: null });
+      return;
+    }
+    setMissing(false);
+    setKeepId(jobParam);
+    const nextTab = tabLists(data.jobs, job, tab) ? tab : tab === 'now' ? 'finished' : 'now';
+    const nextSource = providerFilter === 'all' || providerFilter === job.provider ? providerFilter : 'all';
+    if (job.id !== jobParam || nextTab !== tab || nextSource !== providerFilter) {
+      setChecked(job.id);
+      go({ job: job.id, tab: nextTab, source: nextSource });
+    }
+  }, [jobParam, data, tab, providerFilter, go, checked]);
+
+  // On a phone the job in the address is open full width over the list.
+  const openId = jobParam && !isDesktop() && checked === jobParam ? jobParam : null;
+
+  // The list's scroll belongs to this step of history, so Back returns to the same rows. Keyed on the
+  // router's history index, which an in-place update of the address keeps (its location key does not).
+  const historyIdx = (typeof window !== 'undefined' ? (window.history.state as { idx?: number } | null)?.idx : undefined);
+  const scrollKey = `${JOBS_PLACE_KEY}:scroll:${historyIdx ?? location.key}`;
+  const initialScrollTop = useMemo(() => Number(sessionStorage.getItem(scrollKey)) || (location.search ? 0 : readJobsPlace()?.scrollTop ?? 0), [scrollKey, location.search]);
+  const scrollTop = useRef(initialScrollTop);
+  const save = useCallback((top?: number) => {
+    if (top !== undefined) {
+      scrollTop.current = top;
+      try { sessionStorage.setItem(scrollKey, String(Math.round(top))); } catch { /* the place is a convenience */ }
+    }
+    writeJobsPlace({ tab, source: providerFilter, selectedId: jobParam, open: Boolean(openId), scrollTop: scrollTop.current });
+  }, [tab, providerFilter, jobParam, openId, scrollKey]);
+  useEffect(() => save(), [save]);
+
+  const select = useCallback((id: string) => {
+    setMissing(false);
+    setChecked(id);
+    // A phone opens a row as a step of its own, so Back returns to the list.
+    if (isDesktop()) go({ job: id });
+    else go({ job: id }, { push: true, state: { jobsList: true } });
+  }, [go]);
+  const selectTab = useCallback((next: JobsTab) => {
+    setMissing(false);
+    go({ tab: next, job: null });
+  }, [go]);
+  const closeJob = useCallback(() => {
+    if ((location.state as { jobsList?: boolean } | null)?.jobsList) void navigate(-1);
+    else go({ job: null });
+  }, [location.state, navigate, go]);
 
   const providers = useMemo(() => {
     const map = new Map<string, string>();
@@ -879,10 +777,6 @@ export function RunningPage({
     refresh();
   }, [refresh]);
 
-  const handleDismissFailure = useCallback((jobId: string) => {
-    void fetch(`/api/jobs/${encodeURIComponent(jobId)}/dismiss`, { method: 'POST' }).then(() => refresh(), () => {});
-  }, [refresh]);
-
   if (!data) {
     return (
       <div
@@ -892,11 +786,9 @@ export function RunningPage({
         <RunningHeader
           sidebarOpen={sidebarOpen}
           onToggleSidebar={onToggleSidebar}
-          tab={tab}
-          onSelectTab={setTab}
           providers={providers}
           providerFilter={providerFilter}
-          onSelectProvider={setProviderFilter}
+          onSelectProvider={(id) => go({ source: id })}
         />
         <div className="mx-auto w-full max-w-[960px] px-4 pt-6 text-[13.5px] text-fg-3 sm:px-8">
           {isLoading ? '' : error ? `Could not load jobs: ${error instanceof Error ? error.message : String(error)}` : 'No active or recent jobs'}
@@ -910,13 +802,20 @@ export function RunningPage({
       sidebarOpen={sidebarOpen}
       onToggleSidebar={onToggleSidebar}
       feed={data}
-      onDismissFailure={handleDismissFailure}
       tab={tab}
-      onSelectTab={setTab}
+      onSelectTab={selectTab}
       providers={providers}
       providerFilter={providerFilter}
-      onSelectProvider={setProviderFilter}
+      onSelectProvider={(id) => { setMissing(false); go({ source: id }); }}
       onStop={handleStop}
+      selectedId={jobParam}
+      onSelect={select}
+      openId={openId}
+      onOpenJob={select}
+      onCloseJob={closeJob}
+      notice={missing ? 'That job is no longer listed' : null}
+      initialScrollTop={initialScrollTop}
+      onScrollTop={save}
       testId="running-page"
     />
   );

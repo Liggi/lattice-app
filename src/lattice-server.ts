@@ -2,6 +2,7 @@ import express, { Express } from 'express';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { dirname } from 'path';
+import { startSearchIndexerWhenOn, stopSearchIndexer } from './services/search/search-index-service.js';
 import { displayServerStartup } from './utils/server-startup.js';
 import { AGENT_CLI_PATH, writeAgentCli } from './services/infrastructure/agent-cli.js';
 import { AGENT_SKILLS_DIR, writeAgentSkills } from './services/infrastructure/agent-skills.js';
@@ -644,6 +645,7 @@ export class LatticeServer {
 
       await this.ensureViteExpressLoaded(isDev);
       await this.startHttpListener(isDev);
+      startSearchIndexerWhenOn();
 
       // Anything the previous process left unread in a session's inbox (a
       // worker's report, a user's message to a mid-turn Codex session) goes
@@ -818,6 +820,7 @@ export class LatticeServer {
     }
 
     this.stopBackgroundServices();
+    await stopSearchIndexer();
     await stopPlugins();
     // The daemon is left running with its agents, for the next server.
     await this.closeHttpServer();
@@ -922,6 +925,9 @@ export class LatticeServer {
     // Registered before the global parser because body-parser skips a second
     // parse once req._body is set — the narrower limit would win otherwise.
     this.app.use('/api/harness', express.json({ limit: HARNESS_JSON_BODY_LIMIT }));
+    // An annotation carries two screenshots as base64: a full-screen PNG of a
+    // large 2x display runs past the global 10mb, and the store caps each at 12 MB.
+    this.app.use('/api/annotations', express.json({ limit: '34mb' }));
     this.app.use(express.json({ limit: '10mb' }));
 
     // Static file serving

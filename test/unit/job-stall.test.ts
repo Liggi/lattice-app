@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { endedAt, HAND_REPORTED_REASON, isDealtWith, JobProgressStore, PROCESS_ENDED_REASON, ProgressError, type JobProgress, type JobStart } from '../../src/services/sessions/job-progress';
 import { JobCounter, countFiles, runCountCommand } from '../../src/services/sessions/job-count';
 import { JobWatch } from '../../src/services/sessions/job-watch';
-import { ABANDONED_REASON, abandonedJobs, jobAbandonedLine, jobStallLine } from '../../src/services/sessions/job-stall-watch';
+import { ABANDONED_REASON, abandonedJobs, jobAbandonedLine, jobFailedLine, jobStallLine, unhandledFailures } from '../../src/services/sessions/job-stall-watch';
 import type { WorkerState } from '../../src/types/worker-events';
 import { cannotRead, FIRST_ITEM_MS, isStalled, jobRate, MIN_STALL_MS, stallAfterMs } from '../../src/types/job-stall';
 
@@ -262,5 +262,27 @@ describe('hand-reported jobs from before', () => {
     expect(JSON.parse(fs.readFileSync(file.replace('.json', '.hand-reported.json'), 'utf-8'))).toEqual([legacy, finished]);
     expect(jobs.forSessions(['conv-a'], MIN)).toEqual(expect.arrayContaining([{ ...legacy, reportedAt: MIN, stopped: HAND_REPORTED_REASON }, finished]));
     expect(jobs.retireHandReported(2 * MIN)).toBe(0);
+  });
+});
+
+describe('telling the coordinator a job failed', () => {
+  const failed = job({ label: 'Snapshots judged', command: 'judge.py', done: 118, total: 128, exitCode: 124, stopped: 'Exited with code 124', reportedAt: 30 * MIN });
+
+  it('says what failed, how far it got, and who has it', () => {
+    expect(jobFailedLine(failed, { kind: 'worker', worker: 'conv-w', task: 'Judge snapshots', stopped: false }))
+      .toBe('A job in Running failed: "Snapshots judged" timed out at 118 of 128. It was started by conv-w (Judge snapshots). Its worker is still running and has the exit code.');
+    expect(jobFailedLine({ ...failed, exitCode: 3, stopped: 'Exited with code 3' }, { kind: 'coordinator' }))
+      .toBe('A job you started failed: "Snapshots judged" ended at 118 of 128: Exited with code 3. Find out why, then rerun it or mark it failed.');
+  });
+
+  it('leaves out clean exits, Stops, abandoned jobs, old failures and failures already rerun', () => {
+    const now = 31 * MIN;
+    expect(unhandledFailures([failed], now)).toEqual([failed]);
+    expect(unhandledFailures([job({ exitCode: 0, finishedAt: 10 })], now)).toEqual([]);
+    expect(unhandledFailures([job({ stopped: 'Stopped from Jobs' })], now)).toEqual([]);
+    expect(unhandledFailures([{ ...failed, abandoned: true }], now)).toEqual([]);
+    expect(unhandledFailures([failed], 30 * MIN + 25 * 60 * MIN)).toEqual([]);
+    const retry = job({ label: 'Snapshots judged, retry', command: 'judge.py', startedAt: 30 * MIN });
+    expect(unhandledFailures([failed, retry], now)).toEqual([]);
   });
 });

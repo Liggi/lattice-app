@@ -6,6 +6,8 @@ interface LazyCodeHighlightProps {
   code: string;
   language: string;
   showLineNumbers?: boolean;
+  /** See CodeHighlight: false for a block that sits bare on a card. */
+  outlined?: boolean;
   className?: string;
 }
 

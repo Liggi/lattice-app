@@ -50,7 +50,7 @@ const NEON_FRONT: CoordinatorProfile = {
     { label: 'Fable', provider: 'claude', model: 'claude-fable-5-2', effort: 'high', when: 'when the evidence shows a hard design problem.' },
   ],
 };
-const FIXED_ROUTING = 'Do not dispatch Fable.';
+const FIXED_ROUTING = 'Dispatch Opus (`--provider claude --model claude-opus-5-5`) for everyday work:';
 
 function push(conversationId: string, type: string, data: unknown, seq: number): void {
   storedEvents.set(conversationId, [

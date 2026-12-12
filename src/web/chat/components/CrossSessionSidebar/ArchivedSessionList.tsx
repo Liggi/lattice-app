@@ -27,7 +27,7 @@ function formatRelativeTime(timestamp: string): string {
 function getArchivedLabel(session: UnifiedConversationSummary): string {
   const insights = session.insights;
   const customName = session.customName?.trim();
-  const prompt = session.initialPromptPreview?.trim();
+  const prompt = session.topic?.trim();
 
   return customName
     || insights?.context?.mission
@@ -66,7 +66,8 @@ export function ArchivedSessionList({
     return (
       <div
         key={session.conversationId}
-        className={`group relative flex items-center gap-2.5 rounded-sm transition-colors ${
+        data-current={isCurrent || undefined}
+        className={`nav-row group relative flex items-center gap-2.5 rounded-sm transition-colors ${
           isCurrent ? 'bg-surface' : 'hover:bg-surface-2'
         }`}
       >
@@ -75,7 +76,7 @@ export function ArchivedSessionList({
           className="flex min-w-0 flex-1 items-baseline gap-2.5 py-[5px] pl-[46px] pr-2 text-left text-[13px] leading-snug cursor-pointer"
           type="button"
         >
-          <span className={`min-w-0 flex-1 break-words line-clamp-3 ${isCurrent ? 'text-fg' : 'text-fg-2'}`} title={label}>{label}</span>
+          <span className={`min-w-0 flex-1 break-words line-clamp-3 ${isCurrent ? 'text-fg' : 'nav-row-text text-fg-2'}`} title={label}>{label}</span>
           {/*
             Only a recorded archive time is shown. Rows archived before it was
             recorded show none: their last activity moves on every server boot,

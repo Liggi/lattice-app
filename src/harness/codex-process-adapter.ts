@@ -498,8 +498,7 @@ class CodexProcessHandle implements ProcessHandle {
   }
 
   async start(): Promise<void> {
-    const accountRead = await this.options.client.refreshChatGptAuth();
-    if (isSignedOut(accountRead)) {
+    if (!codexModelProvider(this.options.model) && isSignedOut(await this.options.client.refreshChatGptAuth())) {
       // A LatticeError so the create route answers with this text, not "Internal server error".
       throw new LatticeError('PROVIDER_NOT_SIGNED_IN', CODEX_NOT_SIGNED_IN_MESSAGE, 400);
     }

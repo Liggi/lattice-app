@@ -35,6 +35,12 @@ export interface SessionStatusInfo {
   workerWaits?: Record<string, string> | null;
   /** When a scheduled wake-up fires, epoch ms. */
   wakeAt?: number | null;
+  /** Context size now; null when it is not known. Optional: older servers omit it. */
+  contextTokens?: number | null;
+  /** The context size at which the session is compacted. */
+  contextLimitTokens?: number;
+  /** The model the latest segment runs on. */
+  model?: string | null;
   lastTurnUsage?: {
     input_tokens: number;
     output_tokens: number;

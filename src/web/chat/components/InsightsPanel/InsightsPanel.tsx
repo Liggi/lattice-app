@@ -65,14 +65,14 @@ const mobileSafeAreaInsetsStyle: React.CSSProperties = {
  * Running list draws, with the count, a progress strip and when each will end
  * or that it is stuck. Nothing when no job is running.
  */
-function RunningJobs({ conversationId }: { conversationId?: string }) {
+function RunningJobs({ conversationId, onOpenJob }: { conversationId?: string; onOpenJob?: (jobId: string) => void }) {
   const jobs = useLiveJobs(conversationId);
   const now = useNow(30_000);
   if (jobs.length === 0) return null;
   return (
     <section data-testid="panel-running" className="flex flex-col gap-1 -mx-2">
       <h3 className="px-2 pb-1 text-xs font-medium text-fg-2">Running</h3>
-      {jobs.map((job) => <JobRow key={`${job.session}:${job.label}`} job={job} now={now} />)}
+      {jobs.map((job) => <JobRow key={`${job.session}:${job.label}`} job={job} now={now} onOpen={onOpenJob} />)}
     </section>
   );
 }
@@ -88,9 +88,11 @@ interface InsightsPanelProps {
   onBranch?: (newSessionId: string) => void;  // Callback when user branches from a turn
   canBranch?: boolean;  // Provider contract may hide branching until history can be preserved
   onJumpToTurn?: (turn: Turn) => void | Promise<void>;  // Navigate to matching turn in message timeline
+  /** A running job opens its detail in Jobs (`job-links.ts`). */
+  onOpenJob?: (jobId: string) => void;
 }
 
-export function InsightsPanel({ insights, isLoading, isOpen, onClose, syncState, isPendingInsightsUpdate: _isPendingInsightsUpdate = false, sessionId, onBranch, canBranch = true, onJumpToTurn }: InsightsPanelProps): JSX.Element | null {
+export function InsightsPanel({ insights, isLoading, isOpen, onClose, syncState, isPendingInsightsUpdate: _isPendingInsightsUpdate = false, sessionId, onBranch, canBranch = true, onJumpToTurn, onOpenJob }: InsightsPanelProps): JSX.Element | null {
   const { showToast } = useToast();
   const [, setTick] = useState(0); // Force re-render for relative time updates
   const [turns, setTurns] = useState<Turn[]>([]);
@@ -321,7 +323,7 @@ export function InsightsPanel({ insights, isLoading, isOpen, onClose, syncState,
                 <X size={16} />
               </button>
             </div>
-            <RunningJobs conversationId={sessionId} />
+            <RunningJobs conversationId={sessionId} onOpenJob={onOpenJob} />
             <div className="flex items-center gap-2 text-[13px] text-fg-3 mt-8">
               <Circle size={6} className="text-fg-3 animate-pulse" />
               <span>History will appear as the session progresses.</span>
@@ -332,7 +334,7 @@ export function InsightsPanel({ insights, isLoading, isOpen, onClose, syncState,
         {/* Desktop */}
         <aside className="hidden md:block w-[360px] border-l border-line bg-bg flex-shrink-0 overflow-y-auto">
           <div className="p-5">
-            <RunningJobs conversationId={sessionId} />
+            <RunningJobs conversationId={sessionId} onOpenJob={onOpenJob} />
             <div className="flex items-center gap-2 text-[13px] text-fg-3 mt-8">
               <Circle size={6} className="text-fg-3 animate-pulse" />
               <span>History will appear as the session progresses.</span>
@@ -350,7 +352,7 @@ export function InsightsPanel({ insights, isLoading, isOpen, onClose, syncState,
   // Shared panel content
   const panelContent = (
       <div className="p-5 space-y-6">
-        <RunningJobs conversationId={sessionId} />
+        <RunningJobs conversationId={sessionId} onOpenJob={onOpenJob} />
         {/* Credit exhaustion warning — visible at top when updates are paused */}
         {creditsExhausted && (
           <div className="flex items-start gap-2 p-2.5 rounded-md bg-[rgb(var(--color-amber-rgb)/0.1)] mb-3">

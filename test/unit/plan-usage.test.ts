@@ -65,6 +65,6 @@ describe('Gemini spend estimate', () => {
     const spend = estimateGeminiSpend(db, now);
     expect(spend.today).toEqual({ usd: 30, countedTurns: 1, uncountedTurns: 2 });
     expect(spend.last7Days).toEqual({ usd: 45, countedTurns: 2, uncountedTurns: 2 });
-    expect(spend.budget).toEqual({ usd: 45, countedTurns: 2, uncountedTurns: 2, limitUsd: 500, days: 30 });
+    expect(spend.budget).toEqual({ usd: 45, countedTurns: 2, uncountedTurns: 2, limitUsd: null, days: 30 });
   });
 });

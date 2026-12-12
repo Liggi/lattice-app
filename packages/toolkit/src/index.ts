@@ -47,6 +47,8 @@ export type { ToolContentProps } from './components/ToolContent.js';
 // ── Card infrastructure (for building custom tool cards) ──
 export { CollapsibleToolCard } from './components/CollapsibleToolCard.js';
 export { CollapsedToolGroup } from './components/CollapsedToolGroup.js';
+export { Reveal } from './components/shared/Reveal.js';
+export { holdDisclosureAnchor, REVEAL_MS } from './utils/disclosure-anchor.js';
 export type { CollapsedGroupData, ToolCallData, TemporalState } from './components/CollapsedToolGroup.js';
 
 // ── Shared renderers (for building custom tool cards) ──
@@ -154,6 +156,39 @@ export type {
   ComposerEmojiButtonProps,
   Emoji,
 } from './components/Reactions/index.js';
+
+// ── Touch: the shared pointer foundation (needs `tactile.css`) ──
+export {
+  PRESS_SLOP,
+  SWIPE_ARM_AT,
+  SWIPE_DETENT,
+  attachDrag,
+  createPress,
+  detentTravel,
+  rubberBand,
+  useDrag,
+  usePress,
+  setHapticsEnabled,
+  tick,
+  sheetLeaveMs,
+  sheetLeaves,
+  useEscape,
+  useSheet,
+  HOLD_FILL_MS,
+  HOLD_TAP_MS,
+  HoldRing,
+  useHoldPress,
+} from './tactile/index.js';
+export type {
+  DragEnd,
+  DragOptions,
+  DragSample,
+  PressHandlers,
+  PressOptions,
+  PressPoint,
+  SheetOptions,
+  HoldHandlers,
+} from './tactile/index.js';
 
 // ── Hooks ──
 export { useLocalStorage } from './hooks/useLocalStorage.js';

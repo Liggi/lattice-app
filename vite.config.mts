@@ -77,10 +77,16 @@ export default defineConfig({
   ],
   publicDir: '../../public',
   resolve: {
-    alias: {
-      '@': path.resolve(import.meta.dirname, './src'),
-      ...(toolkitSrc ? { '@liggi/agent-ui-toolkit': path.resolve(toolkitSrc, 'index.ts') } : {}),
-    },
+    alias: [
+      { find: '@', replacement: path.resolve(import.meta.dirname, './src') },
+      // Exact matches, so the stylesheet subpath does not land under index.ts.
+      ...(toolkitSrc ? [
+        { find: /^@liggi\/agent-ui-toolkit$/, replacement: path.resolve(toolkitSrc, 'index.ts') },
+        { find: /^@liggi\/agent-ui-toolkit\/markdown-table\.css$/, replacement: path.resolve(toolkitSrc, 'styles/markdown-table.css') },
+        { find: /^@liggi\/agent-ui-toolkit\/motion\.css$/, replacement: path.resolve(toolkitSrc, 'styles/motion.css') },
+        { find: /^@liggi\/agent-ui-toolkit\/tactile\.css$/, replacement: path.resolve(toolkitSrc, 'styles/tactile.css') },
+      ] : []),
+    ],
     // One React: the toolkit checkout has its own node_modules.
     dedupe: ['react', 'react-dom'],
   },

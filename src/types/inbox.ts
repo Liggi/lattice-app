@@ -46,7 +46,9 @@ import { INPUT_DELIVERED_EVENT, type InputDeliveredData } from './immediate-deli
  * (see `message-reactions.ts`); the thread shows it as the reaction, not as
  * a message. `worker-stopped`: the user pressed Stop on one of the
  * coordinator's workers, as one attributed line in place of a report (see
- * `worker-report-delivery.ts`). `worker-permission`: a worker's permission
+ * `worker-report-delivery.ts`). `worker-failed`: a worker hit an infrastructure
+ * failure the coordinator should know about (tripped retry circuit, failed
+ * compaction), delivered as one server-attributed line. `worker-permission`: a worker's permission
  * prompt for the coordinator to decide (see `worker-permission-delivery.ts`).
  * `decision`: the user's answer to the session's own question (`lattice ask`,
  * see `decisions.ts`), as one attributed line. The thread shows the answer as
@@ -63,7 +65,7 @@ import { INPUT_DELIVERED_EVENT, type InputDeliveredData } from './immediate-deli
  * Logs from before 2026-09-26 may also hold `quick-answer` items from a
  * removed feature; the thread skips them like any source it does not show.
  */
-export type InboxSource = 'user' | 'agent' | 'worker-report' | 'worker-question' | 'coordination-review' | 'reaction' | 'worker-stopped' | 'worker-permission' | 'decision' | 'explain' | 'dismissal' | 'side-question';
+export type InboxSource = 'user' | 'agent' | 'worker-report' | 'worker-question' | 'coordination-review' | 'reaction' | 'worker-stopped' | 'worker-failed' | 'worker-permission' | 'decision' | 'explain' | 'dismissal' | 'side-question';
 
 /** Sources that wait for the next delivery rather than starting a turn. */
 export const RIDE_ALONG_SOURCES: readonly InboxSource[] = ['side-question'];

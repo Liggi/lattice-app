@@ -24,7 +24,7 @@ import { thumbnailImageBlocks } from '@/services/sessions/message-truncation.js'
 import { createLogger } from '@/services/infrastructure/logger.js';
 import { readWorkerHistory, readWorkerStates, workerReportTimes } from '@/services/sessions/worker-events.js';
 import { latestWorkerItemReached, retryInbox, unreadInboxSummaries } from '@/services/sessions/session-inbox.js';
-import { conversationContextTokens } from '@/services/sessions/context-compaction.js';
+import { autoCompactThresholdTokens, conversationContextTokens } from '@/services/sessions/context-compaction.js';
 import type { ProjectStateResponse, WorkerCardState, WorkersResponse } from '@/types/worker-events.js';
 import { profileForRecorded } from '@/constants/coordinator-profiles.js';
 import { coordinatorProfileSettings } from '@/services/sessions/coordinator-defaults.js';
@@ -37,6 +37,7 @@ import { appendProjectNote, readProjectState } from '@/services/sessions/project
 import { decisionsIn } from '@/services/sessions/open-decision.js';
 import { isOpenDecision } from '@/types/decisions.js';
 import { isDealtWith, PROGRESS_GONE, ProgressError, type ReporterFacts } from '@/services/sessions/job-progress.js';
+import { omitLocalPidWatchers } from '@/services/sessions/job-orientation.js';
 import { jobWatch } from '@/services/sessions/job-watch.js';
 import { shippingWatch } from '@/services/sessions/shipping-watch.js';
 import { isUsersMove } from '@/types/state-of-play.js';
@@ -49,6 +50,7 @@ import type { ReplyTarget } from '@/types/held-replies.js';
 import { isFromLatticePage } from '@/middleware/trusted-origin.js';
 import { senderIdentities, sessionReferences } from '@/services/sessions/sender-identity.js';
 import { readConversationOutputs } from '@/services/sessions/conversation-outputs.js';
+import { sessionTopic } from '@/services/sessions/session-topic.js';
 import {
   PROJECT_NOTE_KINDS,
   STORY_MAX_WORDS,
@@ -323,6 +325,8 @@ export function registerUnifiedConversationQueryRoutes(
           ? (convInfo?.pin_character_image || segmentInfo?.pin_character_image || null)
           : null,
         initialPromptPreview: promptPreview(conv.initialPrompt),
+        // What the session is titled by until something names it (session-topic.ts).
+        topic: sessionTopic(conv.conversationId, conv.initialPrompt),
         // Workers render under their coordinator in the sidebar, not as peers.
         pickedUpFrom: conv.pickedUpFrom,
         coordinator: conv.coordinator,
@@ -490,6 +494,7 @@ export function registerUnifiedConversationQueryRoutes(
     const workers: WorkerCardState[] = states.map((state) => ({
       ...state,
       contextTokens: conversationContextTokens(state.worker),
+      contextLimitTokens: autoCompactThresholdTokens(state.model, state.provider),
       archived: Boolean(workerInfo.get(state.worker)?.archived),
       reportReached: reached.get(state.worker) ?? false,
       runtime: runtimes.get(state.worker) ?? 'unknown',
@@ -616,6 +621,7 @@ export function registerUnifiedConversationQueryRoutes(
         managed: flag('managed'),
         runCommand: text('runCommand'),
         each: number('each'),
+        waiting: text('waiting'),
       });
       res.json(started);
     } catch (err) {
@@ -634,6 +640,14 @@ export function registerUnifiedConversationQueryRoutes(
     const num = (key: string) => (typeof body[key] === 'number' && Number.isFinite(body[key] as number) ? body[key] as number : undefined);
     const text = (key: string) => (typeof body[key] === 'string' ? body[key] as string : undefined);
     const logTail = Array.isArray(body.logTail) ? body.logTail.filter((line): line is string => typeof line === 'string') : undefined;
+    // A title on its own renames how Jobs shows the job and touches nothing else.
+    const title = text('title');
+    const progressKeys = ['done', 'total', 'skipped', 'failedCount', 'failed', 'stage', 'message', 'waiting', 'logTail', 'outputAt'];
+    if (title !== undefined && !progressKeys.some((key) => key in body)) {
+      res.json({ job: jobs.setTitle(conversationId, label, title) });
+      return;
+    }
+    if (title !== undefined) jobs.setTitle(conversationId, label, title);
     const job = jobs.update(conversationId, label, {
       done: num('done'),
       total: num('total'),
@@ -641,6 +655,7 @@ export function registerUnifiedConversationQueryRoutes(
       failedCount: num('failedCount') ?? num('failed'),
       stage: text('stage'),
       message: text('message'),
+      waiting: text('waiting'),
       logTail,
       outputAt: num('outputAt'),
     });
@@ -693,7 +708,7 @@ export function registerUnifiedConversationQueryRoutes(
     // been dealt with (thread 36545), read from the same record `session
     // state` lists as waiting on a disposition.
     const workers = readWorkerStates(conversationId).map((state) => state.worker);
-    const listed = jobs.forSessions([conversationId, ...workers]);
+    const listed = omitLocalPidWatchers(jobs.forSessions([conversationId, ...workers]));
     if (listed.every((job) => !job.finishedAt && !job.stopped)) {
       res.json({ jobs: listed });
       return;
@@ -729,14 +744,15 @@ export function registerUnifiedConversationQueryRoutes(
   }));
 
   // Screenshots and pull request links from the whole log, newest first; the
-  // browser holds only the tail of a long conversation.
+  // browser holds only the tail of a long conversation. `?all=1` lists every
+  // screenshot, for the Outputs browser, which asks only when it is opened.
   router.get('/:conversationId/outputs', (req: RequestWithRequestId, res) => {
     const { conversationId } = req.params;
     if (!conversationId.startsWith('conv-') || !conversationService.getConversation(conversationId)) {
       res.status(404).json({ error: 'Conversation not found' });
       return;
     }
-    res.json(readConversationOutputs(conversationId));
+    res.json(readConversationOutputs(conversationId, { mode: String(req.query.all) === '1' ? 'all' : 'shelf' }));
   });
 
   // Splitting a project: move a worker, or an open thread with its workers,
@@ -806,16 +822,18 @@ export function registerUnifiedConversationQueryRoutes(
     }));
   }
 
-  // A reply from a Your calls row, held a few seconds before it goes
-  // (`held-replies.ts`), and its Undo. From the page only: it is the user's.
+  // A reply from a Your calls row or an Inbox card, held a few seconds before
+  // it goes (`held-replies.ts`), and its Undo. From the page only: it is the
+  // user's. Any session can have a question card; only a project has threads.
   router.post('/:conversationId/project/replies', asyncHandler(async (req: RequestWithRequestId, res) => {
     if (!isFromLatticePage(req.headers)) {
       res.status(403).json({ error: 'Replies are sent from the Lattice page, by the user.' });
       return;
     }
     const { conversationId } = req.params;
-    if (!conversationService.getConversation(conversationId)?.coordinator) {
-      res.status(404).json({ error: 'Not a coordinator thread' });
+    const conversation = conversationService.getConversation(conversationId);
+    if (!conversation) {
+      res.status(404).json({ error: 'Conversation not found' });
       return;
     }
     const { target, text } = (req.body ?? {}) as { target?: ReplyTarget; text?: unknown };
@@ -823,6 +841,10 @@ export function registerUnifiedConversationQueryRoutes(
       : target.kind === 'thread' && Number.isInteger(target.thread));
     if (!valid) {
       res.status(400).json({ error: 'target is { kind: answer | dismiss, decision } or { kind: thread, thread }' });
+      return;
+    }
+    if (target.kind === 'thread' && !conversation.coordinator) {
+      res.status(404).json({ error: 'Not a coordinator thread' });
       return;
     }
     try {
@@ -836,6 +858,10 @@ export function registerUnifiedConversationQueryRoutes(
   router.post('/:conversationId/project/replies/:id/undo', asyncHandler(async (req: RequestWithRequestId, res) => {
     if (!isFromLatticePage(req.headers)) {
       res.status(403).json({ error: 'Replies are taken back from the Lattice page, by the user.' });
+      return;
+    }
+    if (!conversationService.getConversation(req.params.conversationId)) {
+      res.status(404).json({ error: 'Conversation not found' });
       return;
     }
     try {
@@ -928,6 +954,22 @@ export function registerUnifiedConversationQueryRoutes(
     if (kind === 'priority' && body.ref !== undefined) {
       if (!state.open.some((candidate) => candidate.seq === body.ref)) {
         res.status(400).json({ error: `a priority names an open thread: ${state.open.map((t) => t.seq).join(', ') || 'none open'}` });
+        return;
+      }
+    }
+    // A turn's `now` may name the open thread the coordinator is working
+    // itself this turn; the panel's Track shows it in progress until the turn ends.
+    if (kind === 'now' && body.ref !== undefined) {
+      // Only a turn in progress can say what it is working on: a link written
+      // between turns would light the thread while nothing works it, and carry
+      // into whatever turn comes next.
+      const { harnessStatus } = deriveSessionStatusFromEvents(getEventStorage().readStatusWindow(conversationId, 200));
+      if (harnessStatus !== 'starting' && harnessStatus !== 'streaming') {
+        res.status(400).json({ error: '--now --thread links the turn in progress to its thread, and no turn is in progress; write --now without --thread' });
+        return;
+      }
+      if (!state.open.some((candidate) => candidate.seq === body.ref)) {
+        res.status(400).json({ error: `--now --thread names an open thread: ${state.open.map((t) => t.seq).join(', ') || 'none open'}` });
         return;
       }
     }
@@ -1202,6 +1244,7 @@ export function registerUnifiedConversationQueryRoutes(
       ...(kind === 'outcome' && typeof body.name === 'string' && body.name.trim() ? { name: body.name.trim() } : {}),
       ...(threadName ? { name: threadName } : {}),
       ...(kind === 'update' || kind === 'close' ? { ref: body.ref } : {}),
+      ...(kind === 'now' && typeof body.ref === 'number' ? { ref: body.ref } : {}),
       ...(owner ? { owner } : {}),
       ...(typeof body.nextAction === 'string' && body.nextAction.trim() ? { nextAction: body.nextAction.trim() } : {}),
       ...((kind === 'open' || kind === 'update') && typeof body.label === 'string' && body.label.trim() ? { label: body.label.trim() } : {}),

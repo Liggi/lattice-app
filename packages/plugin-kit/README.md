@@ -51,7 +51,9 @@ place of `detail` (`web.cardView(name, Component)`); the view can hand the
 action text the user edited (`setEdit`, read as `context.edit`) and stop the
 action with a reason (`blockRuns`). `host.keys.get('slack')` reads the Slack
 token the user saved with `lattice keys import`. `host.sessions.create({ message, title })` starts a
-session named `title`. Write a command into an agent's instructions as
+session named `title`, for work the plugin kicks off itself. When the user
+clicks something to start a session about an item, call
+`web.startSession(origin)` instead (see below). Write a command into an agent's instructions as
 `${host.cli} plugin my-plugin draft`: agents' shells do not have `lattice` on
 PATH.
 
@@ -83,6 +85,24 @@ Its stylesheet starts with:
 
 Its classes apply only on the plugin's own pages, where `bg-surface-2`,
 `text-fg-3` and the rest mean what they mean in Lattice.
+
+
+### Starting a session from an item
+
+When the user clicks "Dig in", "Discuss" or the like on an item, call
+`web.startSession({ source, label, context, href?, title? })`. It opens the
+New screen with the item shown above an empty composer; the user picks
+Project or Session and the model as for any new session, and types their own
+first message or sends none. `context` goes in the session's preamble, not in
+their message.
+
+You do not know what the user wants to do with the item: ask about it, change
+it, act on it. So `context` says only what they clicked and gives the exact
+command that prints the item and its evidence, e.g. "You clicked Dig in on the
+Feed story "…". `${cli} plugin feed show --id s-1` prints it with every
+source event." No instructions, no summary in place of the item, no assumed
+task. Keep the item readable after your own data moves on (Feed snapshots a
+story when Dig in is clicked).
 
 ## Build
 

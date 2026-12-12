@@ -60,3 +60,26 @@ export function formatContextTokens(tokens: number): string {
   if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}K`;
   return String(tokens);
 }
+
+export const DEFAULT_COMPACT_THRESHOLD_TOKENS = 200_000;
+export const LARGE_WINDOW_COMPACT_THRESHOLD_TOKENS = 400_000;
+/** Gemini through Antigravity: sessions ran to 450-490K before compacting at 400K, so they compact earlier. */
+export const GEMINI_COMPACT_THRESHOLD_TOKENS = 250_000;
+
+/**
+ * Default auto-compaction threshold for a model/provider: 400K for 1M-window
+ * Claude models (Claude 5+, `[1m]`), 250K for Gemini/Antigravity, 200K for
+ * smaller-window or Codex models. Pure so both the compaction policy and `session show` agree.
+ */
+export function defaultCompactThresholdForModel(
+  model?: string | null,
+  provider?: string | null,
+): number {
+  if (provider === 'antigravity') return GEMINI_COMPACT_THRESHOLD_TOKENS;
+  const id = (model ?? '').trim().toLowerCase();
+  if (!id) return DEFAULT_COMPACT_THRESHOLD_TOKENS;
+  if (/^(agy:|gemini-)/.test(id)) return GEMINI_COMPACT_THRESHOLD_TOKENS;
+  if (/\[1m\]/.test(id)) return LARGE_WINDOW_COMPACT_THRESHOLD_TOKENS;
+  if (/^claude-(opus-5|fable-5|sonnet-5)/.test(id)) return LARGE_WINDOW_COMPACT_THRESHOLD_TOKENS;
+  return DEFAULT_COMPACT_THRESHOLD_TOKENS;
+}

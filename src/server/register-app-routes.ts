@@ -17,6 +17,7 @@ import type { DiagnosticsRuntimeDeps } from '@/diagnostics/collect-conversation-
 import { createInsightsRoutes } from '@/routes/insights/insights.routes.js';
 import { createTeamsRoutes } from '@/routes/teams.routes.js';
 import { createInboxRoutes } from '@/routes/inbox.routes.js';
+import { createAnnotationRoutes } from '@/routes/annotations.routes.js';
 import { createJobsRoutes } from '@/routes/jobs.routes.js';
 import { createNotificationRoutes } from '@/routes/system/notifications.routes.js';
 import { createFeedbackRoutes } from '@/routes/system/feedback.routes.js';
@@ -34,6 +35,7 @@ import { createBackgroundRoutes } from '@/routes/system/background.routes.js';
 import { createSessionTransferRoutes } from '@/routes/session/session-transfer.routes.js';
 import { createSessionStatusRoutes } from '@/routes/session/session-status.routes.js';
 import { createSessionHistoryRoutes } from '@/routes/session/session-history.routes.js';
+import { createSearchRoutes } from '@/routes/search.routes.js';
 import { createAmbientRoutes } from '@/routes/ambient.routes.js';
 import { createKnowledgeMapRoutes } from '@/routes/km.routes.js';
 import { errorHandler } from '@/middleware/error-handler.js';
@@ -140,6 +142,7 @@ export function registerAppRoutes(deps: RegisterAppRoutesDeps): void {
   }));
   app.use('/api/sessions', createSessionTransferRoutes({ historyReader: deps.historyReader }));
   app.use('/api/sessions', createSessionHistoryRoutes());
+  app.use('/api/search', createSearchRoutes());
 
   // Misc
   app.use('/api/context-transfers', createContextTransfersRoutes());
@@ -147,6 +150,7 @@ export function registerAppRoutes(deps: RegisterAppRoutesDeps): void {
   app.use('/api/side-questions', createSideQuestionRoutes());
   app.use('/api/teams', createTeamsRoutes());
   app.use('/api/inbox', createInboxRoutes());
+  app.use('/api/annotations', createAnnotationRoutes());
   app.use('/api/jobs', createJobsRoutes());
 
   // Learning map — agent write path for typed article nodes.

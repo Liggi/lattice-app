@@ -8,7 +8,7 @@
  * user turn" rather than "one event".
  */
 
-import { formatContextTokens } from './context-tokens.js';
+import { defaultCompactThresholdForModel, formatContextTokens } from './context-tokens.js';
 import type {
   RawEvent,
   SessionCategories,
@@ -345,7 +345,8 @@ export function renderShow(opts: ShowOptions): string {
     );
   }
   if (typeof opts.contextTokens === 'number') {
-    lines.push(`context:     ${formatContextTokens(opts.contextTokens)} tokens now (server compacts at ${formatContextTokens(200_000)})`);
+    const threshold = defaultCompactThresholdForModel(m.model, m.latestProvider);
+    lines.push(`context:     ${formatContextTokens(opts.contextTokens)} tokens now (server compacts at ${formatContextTokens(threshold)})`);
   }
 
   const cat = opts.categories;

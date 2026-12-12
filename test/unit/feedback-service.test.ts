@@ -59,11 +59,13 @@ describe('feedback drafts', () => {
     expect(carded.payload.session_ref).toMatch(/^[0-9a-f-]{36}$/);
   });
 
-  it('holds one agent proposal per session and five per install', () => {
+  it('holds three agent proposals per session and five per install', () => {
     const { service } = setup({ enabled: true, collectorUrl: COLLECTOR });
     service.createDraft({ source: 'agent', message: 'one', conversationId: 'conv-a' });
-    expect(() => service.createDraft({ source: 'agent', message: 'two', conversationId: 'conv-a' })).toThrow(/already has a feedback draft/);
-    for (let i = 0; i < 4; i++) service.createDraft({ source: 'agent', message: `app ${i}` });
+    service.createDraft({ source: 'agent', message: 'two', conversationId: 'conv-a' });
+    service.createDraft({ source: 'agent', message: 'three', conversationId: 'conv-a' });
+    expect(() => service.createDraft({ source: 'agent', message: 'four', conversationId: 'conv-a' })).toThrow(/already has 3 feedback drafts/);
+    for (let i = 0; i < 2; i++) service.createDraft({ source: 'agent', message: `app ${i}` });
     expect(() => service.createDraft({ source: 'agent', message: 'sixth' })).toThrow(/limit is 5/);
     expect(service.createDraft({ source: 'human', message: 'people are not limited here' }).source).toBe('human');
   });

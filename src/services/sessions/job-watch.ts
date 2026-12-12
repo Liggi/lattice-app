@@ -42,6 +42,7 @@ export interface JobStartRequest {
   managed?: boolean;
   runCommand?: string;
   each?: number;
+  waiting?: string;
 }
 
 export interface JobWatchDeps {
@@ -123,6 +124,7 @@ export class JobWatch {
       ...(request.managed ? { managed: true } : {}),
       ...(request.runCommand ? { command: request.runCommand } : {}),
       ...(request.each !== undefined ? { each: request.each } : {}),
+      ...(request.waiting ? { waiting: request.waiting } : {}),
     };
     try {
       const job = this.store.start(start, count, now);

@@ -6,7 +6,14 @@
  * for a note when a turn leaves either behind.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// The notes route reads the coordinator's turn status from its event log; here
+// every log is empty, so no coordinator is mid-turn.
+vi.mock('../../src/harness/event-message-reader.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/harness/event-message-reader.js')>(),
+  getEventStorage: () => ({ readStatusWindow: () => [] }),
+}));
 import express from 'express';
 import request from 'supertest';
 import {
@@ -497,11 +504,15 @@ describe('project routes', () => {
     expect((await request(server).post(`/api/conv/${coordinator.conversationId}/project/note`).send({ kind: 'decision', text: '  ' })).status).toBe(400);
     expect((await request(server).post(`/api/conv/${coordinator.conversationId}/project/note`).send({ kind: 'close', ref: 99 })).status).toBe(400);
     expect((await request(server).post(`/api/conv/${coordinator.conversationId}/project/note`).send({ kind: 'park', text: 'why', ref: 99 })).status).toBe(400);
+    // Between turns a --now cannot name a thread, so it cannot light one now or carry into the next turn.
+    const between = await request(server).post(`/api/conv/${coordinator.conversationId}/project/note`).send({ kind: 'now', text: 'measuring', ref: 99 });
+    expect(between.status).toBe(400);
+    expect(between.body.error).toMatch(/no turn is in progress/);
     const empty = await request(server).get(`/api/conv/${coordinator.conversationId}/project`);
     expect(empty.status).toBe(200);
     expect(empty.body).toEqual({
       outcome: null, story: null, decisions: [], retired: [], priority: null, rank: [], open: [], closed: [],
-      attention: [], historical: [], accountingFrom: null, now: null, answeredBefore: null, nudges: 0, revision: 0,
+      attention: [], historical: [], accountingFrom: null, now: null, nowThread: null, answeredBefore: null, nudges: 0, revision: 0,
       // Always sent, empty when no worker carrying an open thread has anything queued.
       unread: {},
     });
@@ -514,5 +525,46 @@ describe('a repeated wait the coordinator was not sent', () => {
     const repeat = event('worker:reported', { worker: 'conv-w', model: null, text: 'Waiting on: three lookups', quietRepeat: true });
     const state = foldProjectState([accounting(), dispatched('conv-w'), wait, repeat]);
     expect(state.attention.map((item) => item.seq)).toEqual([wait.seq]);
+  });
+});
+
+describe('the thread the current turn works directly (nowThread)', () => {
+  const ready = (name: string) => note('open', name, { name, owner: { kind: 'coordinator' }, waitingOn: null });
+
+  it('binds only when the now note names an open, ready thread, and a later unbound note replaces it', () => {
+    const opened = ready('Index rewrite');
+    const other = ready('Write-up');
+    expect(foldProjectState([opened, other, note('now', 'measuring p95')]).nowThread).toBeNull();
+    const bound = [opened, other, note('now', 'measuring p95', { ref: opened.seq })];
+    expect(foldProjectState(bound).nowThread).toBe(opened.seq);
+    expect(foldProjectState([...bound, note('now', 'answering a question')]).nowThread).toBeNull();
+    expect(foldProjectState([...bound, note('now', 'drafting', { ref: other.seq })]).nowThread).toBe(other.seq);
+    expect(foldProjectState([opened, note('now', 'x', { ref: 9999 })]).nowThread).toBeNull();
+  });
+
+  it('clears at turn end, so the next turn does not inherit it', () => {
+    const opened = ready('Index rewrite');
+    const turn = [opened, note('now', 'measuring p95', { ref: opened.seq }), event('turn:end')];
+    expect(foldProjectState(turn).nowThread).toBeNull();
+    expect(foldProjectState([...turn, event('input:sent', { text: 'unrelated' }), note('now', 'answering something else')]).nowThread).toBeNull();
+  });
+
+  it('clears when its thread waits, is parked or closes, and does not bind to one that already waits', () => {
+    const opened = ready('Index rewrite');
+    const bound = [opened, note('now', 'measuring p95', { ref: opened.seq })];
+    expect(foldProjectState([...bound, note('update', '', { ref: opened.seq, waitingOn: { kind: 'resource', text: 'benchmark box' } })]).nowThread).toBeNull();
+    expect(foldProjectState([...bound, note('park', 'later', { ref: opened.seq })]).nowThread).toBeNull();
+    expect(foldProjectState([...bound, note('close', 'done', { ref: opened.seq })]).nowThread).toBeNull();
+    const waiting = note('open', 'Write-up', { name: 'Write-up', owner: { kind: 'coordinator' }, waitingOn: { kind: 'dependency', text: 'p95' } });
+    expect(foldProjectState([waiting, note('now', 'x', { ref: waiting.seq })]).nowThread).toBeNull();
+  });
+
+  it('leaves owner, wait and priority as they were', () => {
+    const opened = ready('Index rewrite');
+    const plain = foldProjectState([opened, note('now', 'measuring p95')]);
+    const bound = foldProjectState([opened, note('now', 'measuring p95', { ref: opened.seq })]);
+    expect(bound.open).toEqual(plain.open);
+    expect(bound.priority).toEqual(plain.priority);
+    expect(bound.attention).toEqual(plain.attention);
   });
 });

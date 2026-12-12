@@ -36,6 +36,7 @@ import {
   resolveCodexReasoningEffort,
 } from '@/services/sessions/codex-effort.js';
 import { buildCoordinatorPreamble, buildSessionPreamble, buildWorkerPreamble, latticeCli } from '@/services/sessions/pickup-prompts.js';
+import { originOnlyMessage, parseSessionOrigin, withSessionOrigin } from '@/types/session-origin.js';
 import { claudeEndpointModels, installedProviders, sessionReadsImages } from '@/services/sessions/installed-providers.js';
 import { appendWorkerEvent } from '@/services/sessions/worker-events.js';
 import { readProjectState } from '@/services/sessions/project-state.js';
@@ -186,6 +187,12 @@ export function registerUnifiedConversationLifecycleRoutes(
        * a visible race, not a clean-up.
        */
       archived?: boolean;
+      /**
+       * What the user started this from (a Feed story, say): its `context`
+       * goes in the preamble, apart from `message`, which stays the user's own
+       * words (types/session-origin.ts). With an origin, `message` may be empty.
+       */
+      origin?: unknown;
     };
 
     // A worker picked up from a coordinator lands in the parent's working
@@ -271,8 +278,16 @@ export function registerUnifiedConversationLifecycleRoutes(
     const archived = Boolean(body.archived)
       || (parentConversation !== null && conversationService.wasCreatedHidden(parentConversation.conversationId));
 
+    const parsedOrigin = parseSessionOrigin(body.origin);
+    if (!parsedOrigin.ok) throw new LatticeError('INVALID_REQUEST', parsedOrigin.error, 400);
+    const origin = parsedOrigin.origin;
+
     const normalizedWorkingDirectory = normalizeWorkingDirectory(body.workingDirectory);
-    const { message, permissionMode: requestedMode, workspace } = body;
+    const { permissionMode: requestedMode, workspace } = body;
+    const hasAttachments = Array.isArray(body.initialContent) && body.initialContent.length > 0;
+    // Sent with nothing typed, the origin is the first message: it says what
+    // the user opened, so the bubble and the sidebar are not blank.
+    const message = !body.message?.trim() && !hasAttachments && origin ? originOnlyMessage(origin) : body.message;
     const endpointModels = claudeEndpointModels();
     const mismatch = modelProviderMismatch(body.provider, body.model, endpointModels);
     if (mismatch) throw new LatticeError('INVALID_REQUEST', mismatch, 400);
@@ -311,7 +326,6 @@ export function registerUnifiedConversationLifecycleRoutes(
     const workingDirectory = normalizedWorkingDirectory || body.workingDirectory;
     const traceId = generateTraceId('conv');
 
-    const hasAttachments = Array.isArray(body.initialContent) && body.initialContent.length > 0;
     if (!provider || (!message && !hasAttachments) || !workingDirectory) {
       throw new LatticeError('INVALID_REQUEST', 'provider, workingDirectory, and either message or initialContent are required', 400);
     }
@@ -398,7 +412,7 @@ export function registerUnifiedConversationLifecycleRoutes(
         // above keeps only the caller's text as initial_prompt.
         const readsImages = sessionReadsImages(model);
         const prompt = parentConversation
-          ? buildWorkerPreamble({
+          ? withSessionOrigin(buildWorkerPreamble({
               conversationId,
               parentConversationId: parentConversation.conversationId,
               parentProvider: parentConversation.latestProvider,
@@ -408,22 +422,24 @@ export function registerUnifiedConversationLifecycleRoutes(
               thread: threadAssignment ? { seq: threadAssignment.seq, text: threadAssignment.text } : null,
               readsImages,
               chiefOfStaff: body.workerRole === 'chief-of-staff',
-            }) + message
+            }), origin) + message
           : body.coordinator
-            ? buildCoordinatorPreamble({
+            ? withSessionOrigin(buildCoordinatorPreamble({
                 conversationId, workingDirectory, cli: latticeCli(), installedProviders: installedProviders(), claudeEndpointModels: claudeEndpointModels(), readsImages,
                 ...(resolvedProfile && !('error' in resolvedProfile) ? { profile: resolvedProfile } : {}),
-              }) + message
+              }), origin) + message
             : provider === 'inkling'
               // A local model re-reads every token: one line of orientation, not the full session guide.
-              ? INKLING_SESSION_PREAMBLE + (message ?? '')
-              : buildSessionPreamble(latticeCli(), conversationId, readsImages) + (message ?? '');
+              ? withSessionOrigin(INKLING_SESSION_PREAMBLE, origin) + (message ?? '')
+              : withSessionOrigin(buildSessionPreamble(latticeCli(), conversationId, readsImages), origin) + (message ?? '');
 
         // Prime conversation metadata
         await sessionInfoService.updateSessionInfo(conversationId, {
           archived,
           ...(permissionMode && { permission_mode: permissionMode }),
           workspace: workspace || 'main',
+          // Named as a rename from the sidebar would name it.
+          ...(origin?.title ? { custom_name: origin.title } : {}),
         });
 
         // Spawn via harness SessionManager — single pipeline.

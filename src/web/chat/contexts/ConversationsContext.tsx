@@ -6,6 +6,12 @@ import { useActivityStreamSubscription, useActivityStream } from './ActivityStre
 import type { UnifiedConversationSummary, MiniAction } from '../types';
 import { sessionStatusKeys, type SessionStatusInfo } from '../hooks/useSessionStatus';
 import type { Provider } from '@/types/unified-messages';
+import { linkLabel, requestTopic } from '@/types/session-title';
+
+/** The title an optimistic row shows until the server's list, with the same local topic, replaces it. */
+function localTopic(prompt: string | null | undefined): string | null {
+  return requestTopic(prompt) ?? linkLabel(prompt);
+}
 
 type ConversationProvider = Provider;
 
@@ -872,6 +878,9 @@ export function ConversationsProvider({ children }: { children: ReactNode }): JS
         projectWorkerTasks: status.workerTasks ?? null,
         projectWorkerWaits: status.workerWaits ?? null,
         wakeAt: status.wakeAt ?? null,
+        contextTokens: status.contextTokens ?? null,
+        contextLimitTokens: status.contextLimitTokens,
+        model: status.model ?? null,
         latestProvider: status.provider || conversation.latestProvider,
         streamingId: status.streamingId ?? conversation.streamingId ?? null,
         liveStatus,
@@ -1107,6 +1116,7 @@ export function ConversationsProvider({ children }: { children: ReactNode }): JS
       pinCharacterName: null,
       pinCharacterImage: null,
       initialPromptPreview: session.initialPrompt,
+      topic: localTopic(session.initialPrompt),
       createdAt: now,
       updatedAt: now,
       status: 'ongoing',
@@ -1174,6 +1184,7 @@ export function ConversationsProvider({ children }: { children: ReactNode }): JS
       pinCharacterName: null,
       pinCharacterImage: null,
       initialPromptPreview: launch.initialPrompt,
+      topic: localTopic(launch.initialPrompt),
       createdAt: now,
       updatedAt: now,
       status: 'pending', // Special status for launching sessions

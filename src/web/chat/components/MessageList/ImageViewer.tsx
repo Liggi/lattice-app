@@ -141,7 +141,14 @@ function clampAxis(pos: number, length: number, room: number, top = false): numb
  * it, which rides on the next message (image-notes-context.tsx). A drawn box
  * opens again on a tap, to change or delete its note.
  */
-export function ImageViewer({ items, start = 0, messageId, onClose }: { items: ViewerImage[]; start?: number; messageId?: string; onClose: () => void }): React.ReactPortal {
+export function ImageViewer({ items, start = 0, messageId, onClose, actions }: {
+  items: ViewerImage[];
+  start?: number;
+  messageId?: string;
+  onClose: () => void;
+  /** More buttons for the bar, before Close, given the image on show (the Outputs viewer's way back to the reply). */
+  actions?: (index: number) => React.ReactNode;
+}): React.ReactPortal {
   const count = items.length;
   const [index, setIndex] = useState(() => Math.min(Math.max(0, start), count - 1));
   const item = items[index];
@@ -466,13 +473,15 @@ export function ImageViewer({ items, start = 0, messageId, onClose }: { items: V
       className="fixed inset-0 z-[100] flex flex-col"
       style={{ background: '#000' }}
     >
-      <div data-image-viewer-bar className="flex items-start gap-3 px-2 pt-[var(--app-safe-area-top)]">
+      {/* With extra actions a phone has no room for the caption beside the buttons, so it takes a row of its own under them. */}
+      <div data-image-viewer-bar className={`flex items-start gap-3 px-2 pt-[var(--app-safe-area-top)] ${actions ? 'max-sm:flex-wrap max-sm:justify-end max-sm:gap-x-1 max-sm:gap-y-0' : ''}`}>
+        {actions && <span aria-hidden className="hidden h-0 basis-full max-sm:order-1 max-sm:block" />}
         {count > 1 && (
-          <span data-image-viewer-position className="shrink-0 pl-2 pt-[13px] font-mono text-[13px] tabular-nums text-fg-2">
+          <span data-image-viewer-position className={`shrink-0 pl-2 pt-[13px] font-mono text-[13px] tabular-nums text-fg-2 ${actions ? 'max-sm:order-2 max-sm:pt-[3px]' : ''}`}>
             {index + 1} of {count}
           </span>
         )}
-        <p data-image-viewer-caption className={`min-w-0 flex-1 py-[11px] text-[14px] font-medium sm:text-[15px] leading-snug text-fg ${count > 1 ? '' : 'pl-2'}`}>
+        <p data-image-viewer-caption className={`min-w-0 flex-1 py-[11px] text-[14px] font-medium sm:text-[15px] leading-snug text-fg ${count > 1 ? '' : 'pl-2'} ${actions ? 'max-sm:order-2 max-sm:pt-0 max-sm:pl-2' : ''}`}>
           {item.alt}
         </p>
         {anyNotes && (
@@ -502,6 +511,7 @@ export function ImageViewer({ items, start = 0, messageId, onClose }: { items: V
             <span className="hidden sm:inline">Add note</span>
           </button>
         )}
+        {actions?.(index)}
         <button
           type="button"
           data-image-viewer-close

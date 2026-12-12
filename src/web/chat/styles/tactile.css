@@ -1,0 +1,173 @@
+/*
+ * Lattice's own touch surfaces: swipe rows, the Inbox's edge drag-back, the
+ * command palette's travelling highlight and toasts. They sit on the
+ * toolkit's pointer foundation and its springs (`--tac-spring`,
+ * `--tac-spring-soft`, `--tac-out` from `@liggi/agent-ui-toolkit/tactile.css`).
+ *
+ * Positions that follow a pointer are CSS variables written straight from the
+ * pointer handlers. A surface being dragged carries `data-dragging`, which
+ * switches its transition off so it tracks the finger exactly.
+ */
+
+/* ── Swipe rows (Inbox, Your calls) ───────────────────────────────────────── */
+
+.tac-swipe {
+  --tac-x: 0px;
+  --tac-p: 0;
+  position: relative;
+  overflow: hidden;
+}
+.tac-swipe-under {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  background: color-mix(in srgb, var(--color-bg) 78%, black);
+  transition: background-color 140ms linear;
+  visibility: hidden;
+}
+.tac-swipe[data-side] .tac-swipe-under,
+.tac-swipe[data-away] .tac-swipe-under {
+  visibility: visible;
+}
+/* Each action sits in the 72px the row opens at its detent, so its word is never cut. */
+.tac-swipe-action {
+  display: flex;
+  width: 72px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--color-fg-3);
+  opacity: 0;
+  scale: calc(0.9 + 0.1 * var(--tac-p));
+  transition: color 120ms linear, scale 320ms var(--tac-spring);
+}
+.tac-swipe[data-side='right'] .tac-swipe-action[data-for='right'],
+.tac-swipe[data-side='left'] .tac-swipe-action[data-for='left'] {
+  opacity: var(--tac-p);
+}
+/* Armed: the label takes its colour and steps forward. This is the detent you see. */
+.tac-swipe[data-armed][data-side='right'] .tac-swipe-action[data-for='right'],
+.tac-swipe[data-armed][data-side='left'] .tac-swipe-action[data-for='left'] {
+  color: var(--color-fg);
+  scale: 1.06;
+}
+.tac-swipe[data-armed][data-side='right'] .tac-swipe-action[data-for='right'][data-danger],
+.tac-swipe[data-armed][data-side='left'] .tac-swipe-action[data-for='left'][data-danger] {
+  color: rgb(var(--color-rose-rgb));
+}
+.tac-swipe[data-away] .tac-swipe-action {
+  opacity: 0;
+}
+
+.tac-swipe-row {
+  position: relative;
+  z-index: 1;
+  transition: transform 460ms var(--tac-spring);
+  /* The row owns the horizontal axis only; a vertical drag stays the browser's scroll. */
+  touch-action: pan-y;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+/*
+ * Transformed, and given its own page colour to hide what is behind it, only
+ * while it is away from home: at rest it is an ordinary box for whatever it holds.
+ */
+.tac-swipe[data-side] .tac-swipe-row,
+.tac-swipe[data-away] .tac-swipe-row {
+  background: var(--tac-row-bg, var(--color-bg));
+  transform: translate3d(var(--tac-x), 0, 0);
+}
+.tac-swipe[data-dragging] .tac-swipe-row {
+  transition: none;
+}
+/* Leaving, it goes without the spring's overshoot. */
+.tac-swipe[data-away] .tac-swipe-row {
+  transition: transform 240ms var(--tac-out);
+}
+
+/* What the Inbox shows in a swiped row's place: what was done, and Undo. */
+.tac-swipe-held {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+  padding: 0 6px 0 14px;
+}
+
+/* ── The Inbox's phone detail, carried back by its left edge ──────────────── */
+
+.tac-edge {
+  --tac-edge-x: 0px;
+  /* The horizontal axis is the drag-back's; vertical scrolling stays the browser's. */
+  touch-action: pan-y;
+}
+/* Transformed only while it is being carried or is settling, so at rest it is an ordinary box for whatever it holds. */
+.tac-edge[data-moving] {
+  transform: translate3d(var(--tac-edge-x), 0, 0);
+  transition: transform 420ms var(--tac-spring-soft);
+  box-shadow: -14px 0 30px -14px rgb(0 0 0 / 0.7);
+}
+.tac-edge[data-moving][data-dragging] {
+  transition: none;
+}
+.tac-edge[data-moving][data-settle='closed'] {
+  transition: transform 220ms var(--tac-out);
+}
+
+/* ── Command palette: one highlight that travels between rows ─────────────── */
+
+.tac-palette-list {
+  position: relative;
+}
+.tac-palette-hi {
+  position: absolute;
+  top: 0;
+  right: 8px;
+  left: 8px;
+  height: var(--tac-hi-h, 40px);
+  border-radius: 8px;
+  background: var(--color-surface-2);
+  transform: translate3d(0, var(--tac-hi-y, 0px), 0);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 260ms var(--tac-spring-soft), height 160ms var(--tac-out), opacity 100ms linear;
+}
+.tac-palette-hi[data-on] {
+  opacity: 1;
+}
+.tac-palette-hi[data-jump] {
+  transition: opacity 100ms linear;
+}
+
+/* ── Toasts: swiped off to the right ──────────────────────────────────────── */
+
+.tac-toast {
+  --tac-x: 0px;
+  transform: translate3d(var(--tac-x), 0, 0);
+  opacity: calc(1 - var(--tac-p, 0) * 0.7);
+  transition: transform 380ms var(--tac-spring-soft), opacity 200ms linear;
+  touch-action: pan-y;
+}
+.tac-toast[data-dragging] {
+  transition: none;
+}
+.tac-toast[data-away] {
+  transition: transform 180ms var(--tac-out), opacity 180ms linear;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tac-swipe-row,
+  .tac-swipe-action,
+  .tac-edge,
+  .tac-palette-hi,
+  .tac-toast {
+    transition-duration: 1ms !important;
+  }
+}

@@ -1,0 +1,31 @@
+/*
+ * A grouped card list beside a detail pane (Inbox, Jobs, Annotations): on
+ * desktop the selected row is a stepped tile inside its card.
+ *
+ * Put `stepped-panel` on the card that holds the rows and `stepped-row` on
+ * each row's own element, which marks itself selected with `aria-current`.
+ * `stepped-pad` goes on the element that carries the row's side padding (the
+ * row itself, or the button inside it), which gives back the room the card's
+ * new padding takes, so the row's content does not move.
+ * A row may be wrapped (a swipe row, a leaving row): the panel's dividers are
+ * between its direct children, whatever they are.
+ *
+ * Desktop only. On a phone a row opens its item over the list and nothing
+ * stays selected, so the card is left as it is.
+ */
+
+@media (min-width: 768px) {
+  .stepped-panel { padding: 4px; }
+  .stepped-row { border-radius: 8px; }
+  .stepped-pad { padding-inline: 10px; }
+  .stepped-row[aria-current] {
+    background: linear-gradient(to bottom, rgb(255 255 255 / 0.085), rgb(255 255 255 / 0.055));
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.1),
+      inset 0 0 0 1px rgb(255 255 255 / 0.045),
+      inset 0 -1px 0 rgb(0 0 0 / 0.28);
+  }
+  /* The tile needs no rule against it: its own divider (below it) and the one above it go. */
+  .stepped-panel > :is(.stepped-row[aria-current], :has(.stepped-row[aria-current])),
+  .stepped-panel > :has(+ :is(.stepped-row[aria-current], :has(.stepped-row[aria-current]))) { border-color: transparent; }
+}

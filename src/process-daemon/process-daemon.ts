@@ -78,6 +78,7 @@ import {
 import { HeldStreams } from './held-streams.js';
 import { CONFIG_DIR } from '../utils/constants.js';
 import { claudePluginDir } from '../services/infrastructure/agent-skills.js';
+import { askModeClaudeSettingsPath } from '../services/infrastructure/managed-claude-hooks-service.js';
 import { createLogger } from '../services/infrastructure/logger.js';
 import { getEventJournal } from '../services/infrastructure/event-journal.js';
 import { parseJson } from '../utils/json.js';
@@ -1823,9 +1824,16 @@ export class ProcessDaemon extends EventEmitter {
    */
   private applyPermissionMode(args: string[], permissionMode?: string): void {
     switch (permissionMode) {
-      case 'default':
-        // Default mode is Claude's built-in ask behavior.
+      case 'default': {
+        // Default (ASK) mode bridges every tool call through Lattice's
+        // session-scoped PreToolUse HTTP hook (not installed globally in
+        // ~/.claude/settings.json).
+        const askSettings = askModeClaudeSettingsPath();
+        if (existsSync(askSettings)) {
+          args.push('--settings', askSettings);
+        }
         break;
+      }
       case 'acceptEdits':
         args.push('--permission-mode', 'acceptEdits');
         args.push('--permission-prompt-tool', 'stdio');
@@ -1888,21 +1896,13 @@ export class ProcessDaemon extends EventEmitter {
 
     // Add system prompt with Lattice environment info and personality profile
     const latticeEnvInfo = `
-## Lattice Orchestrator Environment
+## Lattice Environment
 
-You are running inside the Lattice orchestrator dashboard.
+You are running inside Lattice.
 
 **Server logs** (for debugging issues):
 - \`${path.join(CONFIG_DIR, 'logs', 'server.jsonl')}\` - Express server logs
 - \`${path.join(CONFIG_DIR, 'logs', 'daemon.log')}\` - Process daemon logs
-
-**Canonical session API** (for launching/managing Lattice sessions):
-- Start new unified session: \`POST /api/conv/create\` with \`{ provider, message, workingDirectory, permissionMode?, workspace? }\`
-- Default \`permissionMode\` to \`"bypassPermissions"\` (trust mode) unless the parent session uses ask mode
-- Continue existing unified session: \`POST /api/conv/:conversationId/resume\`
-- Switch provider in-place: \`POST /api/conv/:conversationId/switch\`
-- Resolve legacy IDs first: \`GET /api/conv/resolve/:id\`
-- Prefer \`/api/conv/*\` over legacy \`/api/conversations/start\` for new orchestration flows
 `;
     const personalityProfile = this.loadPersonalityProfile();
     const systemPromptParts = [

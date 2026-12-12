@@ -1,0 +1,99 @@
+/*
+ * Motion primitives the toolkit's components use, shipped as
+ * `@liggi/agent-ui-toolkit/motion.css` and inside the precompiled stylesheet.
+ * A host that renders the components imports it once; its own disclosures and
+ * scrollers can use the same two classes.
+ */
+
+/* ---- A body that opens and closes by height ---- */
+
+/*
+ * `.tk-reveal` wraps one child. Mounted, it grows from nothing to its
+ * content's height; `data-open="false"` shrinks it again (see Reveal.tsx,
+ * which unmounts the body once it has closed).
+ */
+.tk-reveal {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@starting-style {
+  .tk-reveal {
+    grid-template-rows: 0fr;
+  }
+}
+.tk-reveal[data-open='false'] {
+  grid-template-rows: 0fr;
+}
+.tk-reveal > * {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tk-reveal {
+    transition: none;
+  }
+}
+
+/* ---- Edges that fade only where more content is hidden ---- */
+
+/* How far the scroller has been scrolled, and how far it still can be, in pixels. */
+@property --tk-scrolled {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
+@property --tk-remaining {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
+
+/*
+ * `.tk-scroll-fade` goes on an element that already scrolls vertically. Its
+ * own scroll timeline drives the two numbers above, one unit per pixel, and
+ * the mask's fades are plain maths on them: full at 40px from an edge, gone at
+ * the edge. No listener, no observer, no class.
+ *
+ * Each number runs over a range far longer than any scroller. That matters: a
+ * scroller that stops overflowing has an inactive timeline, and an animation
+ * that had already finished keeps its last value when that happens. Fading
+ * over a 40px range left the top fade stuck on in Chromium after a scrolled
+ * queue drained. Here the first animation can never finish, and the second
+ * finishes only at the very end, where its value is 0.
+ *
+ * The mask covers the element's own border and background too, so put those on
+ * a wrapper and this class on the scroller inside it.
+ */
+@supports (animation-timeline: scroll()) {
+  .tk-scroll-fade {
+    --tk-fade-top: min(32px, var(--tk-scrolled) * 0.8px);
+    --tk-fade-bottom: min(32px, var(--tk-remaining) * 0.8px);
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      transparent 0,
+      #000 var(--tk-fade-top),
+      #000 calc(100% - var(--tk-fade-bottom)),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0,
+      #000 var(--tk-fade-top),
+      #000 calc(100% - var(--tk-fade-bottom)),
+      transparent 100%
+    );
+    animation: tk-scrolled linear both, tk-remaining linear both;
+    animation-timeline: scroll(self), scroll(self);
+    animation-range: 0px 100000px, calc(100% - 100000px) 100%;
+  }
+}
+@keyframes tk-scrolled {
+  from { --tk-scrolled: 0; }
+  to { --tk-scrolled: 100000; }
+}
+@keyframes tk-remaining {
+  from { --tk-remaining: 100000; }
+  to { --tk-remaining: 0; }
+}

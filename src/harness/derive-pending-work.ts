@@ -59,9 +59,11 @@ export function derivePendingWork(events: readonly SessionEvent[]): PendingWork 
       running.set(data.taskId, PENDING_WORK_BY_TASK_TYPE[data.taskType] ?? 'background_task');
     } else if (event.type === 'task:updated') {
       const data = event.data as TaskUpdatedData;
-      // Only 'running' keeps a task alive — completed, failed, killed and any
-      // future terminal status all mean it is done.
-      if (data.patch?.status !== 'running') running.delete(data.taskId);
+      // Any status but 'running' (completed, failed, killed, ...) means it is
+      // done. A patch with no status, such as Claude's { is_backgrounded: true }
+      // for a command moved past its timeout, leaves it running.
+      const status = data.patch?.status;
+      if (typeof status === 'string' && status !== 'running') running.delete(data.taskId);
     } else if (event.type === 'task:notification') {
       running.delete((event.data as TaskNotificationData).taskId);
     }

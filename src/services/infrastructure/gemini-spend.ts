@@ -1,6 +1,8 @@
 import type Database from 'better-sqlite3';
 import { DatabaseProvider } from './database-provider.js';
 import { parseJson } from '../../utils/json.js';
+import { ConfigService } from './config-service.js';
+import { userBudgetUsd } from './spend-budget.js';
 
 /** Gemini 4 Neon standard API list price in USD per million tokens, as published November 2026. */
 export const GEMINI_NEON_PRICE = { input: 3, cachedInput: 0.15, output: 15 } as const;
@@ -12,8 +14,8 @@ export const GEMINI_NEON_PRICE = { input: 3, cachedInput: 0.15, output: 15 } as 
  */
 const ANTIGRAVITY_PER_TURN_SINCE = Date.parse('2026-11-22T17:10:51Z');
 
-/** The estimated API spend the header ring fills towards, and the period it is measured over. */
-export const GEMINI_BUDGET = { usd: 500, days: 30 } as const;
+/** The period the Gemini API spend is summed over, and compared with the user's own budget when they set one. */
+export const GEMINI_BUDGET_DAYS = 30;
 
 export interface GeminiSpendWindow {
   /** Estimated USD for the turns that could be priced. */
@@ -26,8 +28,8 @@ export interface GeminiSpendWindow {
 export interface GeminiSpend {
   today: GeminiSpendWindow;
   last7Days: GeminiSpendWindow;
-  /** Spend over the budget period, with the budget it is measured against. */
-  budget: GeminiSpendWindow & { limitUsd: number; days: number };
+  /** Spend over the last `days`, with the user's budget (`gemini.spendBudgetUsd`), or null when they set none. */
+  budget: GeminiSpendWindow & { limitUsd: number | null; days: number };
   checkedAt: number;
 }
 
@@ -56,11 +58,11 @@ function startOfToday(now: number): number {
  * for Antigravity sessions and Claude Code sessions pointed at a Gemini
  * endpoint. Turns without usable counts are counted, not guessed.
  */
-export function estimateGeminiSpend(db: Database.Database, now: number = Date.now()): GeminiSpend {
+export function estimateGeminiSpend(db: Database.Database, now: number = Date.now(), limitUsd: number | null = null): GeminiSpend {
   const todayStart = startOfToday(now);
   const DAY = 24 * 60 * 60 * 1000;
   const weekStart = now - 7 * DAY;
-  const budgetStart = now - GEMINI_BUDGET.days * DAY;
+  const budgetStart = now - GEMINI_BUDGET_DAYS * DAY;
   const scanStart = Math.min(weekStart, budgetStart);
   const empty = (): GeminiSpendWindow => ({ usd: 0, countedTurns: 0, uncountedTurns: 0 });
   const today = empty();
@@ -96,7 +98,7 @@ export function estimateGeminiSpend(db: Database.Database, now: number = Date.no
       }
     }
   }
-  return { today, last7Days, budget: { ...budget, limitUsd: GEMINI_BUDGET.usd, days: GEMINI_BUDGET.days }, checkedAt: now };
+  return { today, last7Days, budget: { ...budget, limitUsd, days: GEMINI_BUDGET_DAYS }, checkedAt: now };
 }
 
 const FRESH_MS = 2 * 60_000;
@@ -105,5 +107,10 @@ let cached: GeminiSpend | null = null;
 /** The estimate, recomputed at most every two minutes. */
 export function geminiSpend(now: number = Date.now()): GeminiSpend {
   if (!cached || now - cached.checkedAt >= FRESH_MS) cached = estimateGeminiSpend(DatabaseProvider.getInstance().getDb(), now);
-  return cached;
+  // Read per call, so a budget set in config.json shows without waiting for the next estimate.
+  return { ...cached, budget: { ...cached.budget, limitUsd: userBudgetUsd(configuredBudget()) } };
+}
+
+function configuredBudget(): unknown {
+  try { return ConfigService.getInstance().getConfig().gemini?.spendBudgetUsd; } catch { return undefined; }
 }

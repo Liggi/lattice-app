@@ -23,6 +23,7 @@ import {
   listSessions,
   searchSessions,
   setArchived,
+  setSubSessionsArchived,
 } from '@/session-history/repository.js';
 import {
   GREP_ROLES,
@@ -272,6 +273,7 @@ export function createSessionHistoryRoutes(): Router {
         res.status(404).json({ error: `no session row for ${conv}` });
         return;
       }
+      setSubSessionsArchived(conv, true);
       res.json({ conversationId: conv, archived: true });
     }),
   );
@@ -285,6 +287,7 @@ export function createSessionHistoryRoutes(): Router {
         res.status(404).json({ error: `no session row for ${conv}` });
         return;
       }
+      setSubSessionsArchived(conv, false);
       res.json({ conversationId: conv, archived: false });
     }),
   );

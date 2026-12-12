@@ -234,6 +234,20 @@ describe('checkColdReadQuality', () => {
     expect(() => checkColdReadQuality('Delete the stale dev record?', baseOptions, baseMeta)).not.toThrow();
   });
 
+  it('refuses an amount a shell emptied before the card was sent, and keeps real amounts and calls', () => {
+    // zsh turns "Spend ~$16 more" into "Spend ~ more" (the 16th argument, empty); a real card went out that way.
+    expect(() => checkColdReadQuality('Spend ~ more to rerun Astra on the 14 bug PRs?', baseOptions, baseMeta)).toThrow(/"Spend ~ more" has an amount with its number missing/);
+    expect(() => checkColdReadQuality('Delete the stale dev record?', [
+      { label: 'Run the ~ Astra rerun', consequence: 'Reruns it.', recommended: true },
+      { label: 'Stop here', consequence: 'Keeps Astra.' },
+    ], baseMeta)).toThrow(/number missing/);
+    expect(() => checkColdReadQuality('Delete the stale dev record?', baseOptions, { ...baseMeta, context: ['Keeps the exact comparison (~ API cost) and finishes today.'] })).toThrow(/number missing/);
+    expect(() => checkColdReadQuality('Delete the stale dev record?', baseOptions, { ...baseMeta, context: ['Rerunning it costs () and settles the gap.'] })).toThrow(/number missing/);
+    expect(() => checkColdReadQuality('Spend ~$16 more to rerun Astra on the 14 bug PRs?', baseOptions, baseMeta)).not.toThrow();
+    expect(() => checkColdReadQuality('Wait ~ 3 hours for the queue to clear?', baseOptions, baseMeta)).not.toThrow();
+    expect(() => checkColdReadQuality('Delete the stale dev record?', baseOptions, { ...baseMeta, context: ['The query moves to a single-pass lag() so it no longer runs out of memory.'] })).not.toThrow();
+  });
+
   it('rejects raw hashes, conversation ids, file paths, and chat pointers', () => {
     expect(() => checkColdReadQuality('Leave bf904e63 untouched?', baseOptions, baseMeta)).toThrow(/raw IDs, hashes, or file paths/);
     expect(() => checkColdReadQuality('Check conv-a1B2c3D4e5F6?', baseOptions, baseMeta)).toThrow(/raw IDs, hashes, or file paths/);

@@ -45,12 +45,13 @@ import { enqueueInboxItem, withdrawInboxItem } from './session-inbox.js';
 import { handOverNow } from './immediate-delivery.js';
 import { UserName } from '../user-profile.js';
 import { noteUserSent } from './project-needs-you.js';
-import { noteStatusChanged } from './session-status-changes.js';
+import { noteInboxChanged, noteStatusChanged } from './session-status-changes.js';
 import { decisionsIn, openDecision } from './open-decision.js';
 import { readProjectState } from './project-state.js';
 import { pluginConfirmHandler } from '../plugins/plugin-registry.js';
 import type { SessionManager } from '@liggi/agent-ui-harness/server';
 import { anthropicClientFactory } from '../infrastructure/anthropic-client-factory.js';
+import { isGenerationEnabled } from '../infrastructure/generation-gates.js';
 import { createLogger } from '../infrastructure/logger.js';
 import { bounceMessage, judgeCard, type JudgeCard, type JudgeVerdict } from './ask-judge.js';
 
@@ -176,6 +177,28 @@ const BUNDLED_CLAUSE_RE = /,\s+and\s+(?:how|what|which|when|where|who|shall|shou
 const VISUAL_CHOICE_RE = /\b(?:(?<!-)layouts?|ui\s+(?:layout|design|option|variant|change|polish|restyle|direction)|looks?\s+better|which\s+(?:mock|screen|card|chart|figure|diagram|theme|palette|style)|which\s+(?:[\w'-]+\s+){0,2}(?:look|icons?)|as\s+(?:mocked(?:\s+up)?|shown)|mock\s+(?:agreed|approved|ok(?:ay)?)|from\s+(?:the\s+)?(?:[\w-]+\s+)?screenshots|in\s+the\s+mock(?:-?up|up)?|(?:the\s+)?mock(?:-?up|up)?\s+shows|revised\s+(?:[\w-]+\s+){0,3}mock(?:-?up|up)?|review\s+(?:the\s+)?(?:mock|screenshot|screenshots|visual|ui|figure|diagram|chart))\b/i;
 const DEFER_OPTION_RE = /^(?:hold|not\s+now|wait|cancel|skip|neither|none|keep\s+as\s+is|leave\s+as\s+is|more\s+comments|tweak|pass|later|dismiss|no\b)/i;
 
+/**
+ * An amount whose number a shell removed before the CLI saw it. In double
+ * quotes a shell expands `$16` as a parameter: bash reads `$1` and leaves
+ * `6`, zsh reads the 16th argument and leaves nothing, so `"Spend ~$16 more"`
+ * arrives as "Spend ~ more" (seen on a real card). What survives is an
+ * approximation mark with no number after it, or empty brackets where
+ * `($16)` was. Returns the text around the first one found.
+ */
+export function findShellEatenAmount(texts: string[]): string | null {
+  for (const text of texts) {
+    const match = SHELL_EATEN_AMOUNT_RE.exec(text);
+    if (match) {
+      const start = Math.max(0, text.lastIndexOf(' ', Math.max(0, match.index - 2)) + 1);
+      const end = text.indexOf(' ', match.index + match[0].length + 1);
+      return text.slice(start, end < 0 ? undefined : end).trim();
+    }
+  }
+  return null;
+}
+
+const SHELL_EATEN_AMOUNT_RE = /(?:^|[\s(])~(?=\s+[^\d\s]|\s*[,.;:)?!]|$)|(?:^|\s)\(\s*\)/;
+
 function findRawIdentifier(texts: string[]): string | null {
   for (const text of texts) {
     const conv = RAW_CONVERSATION_ID_RE.exec(text);
@@ -245,6 +268,14 @@ export function checkColdReadQuality(
   if (rawId) {
     throw new DecisionError(
       `Remove raw IDs, hashes, or file paths ("${rawId}") from the card. Use plain names the user recognises cold from Inbox without opening chat.`,
+      400,
+    );
+  }
+
+  const eaten = findShellEatenAmount(userFacingTexts);
+  if (eaten) {
+    throw new DecisionError(
+      `"${eaten}" has an amount with its number missing: your shell expanded a $ amount such as $16 inside double quotes before lattice ask received it. Put text that contains $ in single quotes, or write \\$16.`,
       400,
     );
   }
@@ -393,8 +424,10 @@ export function askDecision(
 }
 
 /**
- * An agent's `lattice ask`: checked like any card, then read by the cold-read
- * judge, which refuses a card the user could not decide from the Inbox alone.
+ * An agent's `lattice ask`: checked like any card, then, when
+ * `generation.questionCheck` is on, read by the cold-read judge, which
+ * refuses a card the user could not decide from the Inbox alone. The judge
+ * bills the Anthropic API key, so it is off unless the user turns it on.
  * A refusal is given once: the session's next ask is put up whatever the judge
  * says, and a judge that cannot be reached lets the ask through.
  */
@@ -404,10 +437,11 @@ export async function askAgentDecision(
   options: DecisionOptionData[],
   projectThread?: number,
   meta?: DecisionAskMeta,
-  judge: AskJudgeDeps = liveAskJudge(threadId),
+  judge?: AskJudgeDeps,
 ): Promise<{ id: string; replaced: string | null }> {
   const normalizedMeta = validateAsk(threadId, question, options, projectThread, undefined, meta);
-  await screenAgentAsk(threadId, { question, options, meta: normalizedMeta }, judge);
+  const deps = judge ?? (isGenerationEnabled('questionCheck') ? liveAskJudge(threadId) : null);
+  if (deps) await screenAgentAsk(threadId, { question, options, meta: normalizedMeta }, deps);
   return writeAsk(threadId, question, options, projectThread, undefined, normalizedMeta);
 }
 
@@ -462,6 +496,8 @@ function writeAsk(
   if (!appendCustomHarnessEvent(manager, threadId, DECISION_ASKED_EVENT, data)) {
     throw new Error(`The question could not be written to ${threadId}`);
   }
+  // A card shown at once is waiting on the user now; one that waits for its turn's end is announced there.
+  if (data.shownAtOnce || open) noteInboxChanged(threadId);
   return { id: data.id, replaced: open?.asked.id ?? null };
 }
 
@@ -476,6 +512,7 @@ export async function recordCodexQuestion(threadId: string, data: DecisionAskedD
   if (!manager) throw new Error('No harness session manager');
   if (!isWorker(threadId)) {
     appendCustomHarnessEvent(manager, threadId, DECISION_ASKED_EVENT, data);
+    noteInboxChanged(threadId);
     return;
   }
   const inboxId = enqueueInboxItem({ sessionId: threadId, source: 'decision', text: `Your question "${data.question}" was not shown to anyone. ${WORKER_ASK_REFUSAL}` });
@@ -531,6 +568,7 @@ export async function answerDecision(threadId: string, decisionId: string, rawAn
   const line = answerLine(decision.asked.question, answer, ownWords, correction);
   const inboxId = enqueueInboxItem({ sessionId: threadId, source: 'decision', text: outcome ? `${line}\n${outcome}` : line });
   appendCustomHarnessEvent(manager, threadId, DECISION_ANSWERED_EVENT, { id: decisionId, answer, inboxId } satisfies DecisionAnsweredData);
+  noteInboxChanged(threadId);
   // An answer is the user replying, so it clears Needs you as a typed message does.
   noteUserSent(manager, threadId);
   await handOverNow(threadId, inboxId);
@@ -577,6 +615,7 @@ export async function dismissDecision(threadId: string, decisionId: string): Pro
     throw new Error(`The dismissal could not be written to ${threadId}`);
   }
   noteStatusChanged(threadId);
+  noteInboxChanged(threadId);
   const inboxId = enqueueInboxItem({ sessionId: threadId, source: 'decision', text: `${UserName()} dismissed your question "${decision.asked.question}" without answering.` });
   await handOverNow(threadId, inboxId);
 }
@@ -606,6 +645,7 @@ export function withdrawDecision(threadId: string, options: { thread?: number; r
     throw new Error(`The withdrawal could not be written to ${threadId}`);
   }
   noteStatusChanged(threadId);
+  noteInboxChanged(threadId);
   return { id: latest.asked.id, question: latest.asked.question };
 }
 
@@ -617,5 +657,7 @@ export function withdrawDecision(threadId: string, options: { thread?: number; r
  */
 export function settleOpenDecision(manager: SessionManager, threadId: string): void {
   const open = openDecision(threadId);
-  if (open) appendCustomHarnessEvent(manager, threadId, DECISION_SETTLED_EVENT, { id: open.asked.id });
+  if (!open) return;
+  appendCustomHarnessEvent(manager, threadId, DECISION_SETTLED_EVENT, { id: open.asked.id });
+  noteInboxChanged(threadId);
 }

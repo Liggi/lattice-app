@@ -223,13 +223,15 @@ export function BashTool({ input, result: rawResult, isPending = false, fetchBac
             </div>
           )}
           {bgOutputPath && taskOutput.content && (
-            <div className={`border-t ${tk.separator} ${tk.codeBg} px-3 py-2.5 max-h-96 overflow-auto`} ref={outputRef}>
-              {taskOutput.truncated && (
-                <div className={`text-[13px] ${tk.text.faint} mb-1`}>
-                  … showing last {(MAX_DISPLAY_CHARS / 1000).toFixed(0)}K chars
-                </div>
-              )}
-              <PlainOutput code={taskOutput.content} />
+            <div className={`border-t ${tk.separator} ${tk.codeBg}`}>
+              <div className="px-3 py-2.5 max-h-96 overflow-auto tk-scroll-fade" ref={outputRef}>
+                {taskOutput.truncated && (
+                  <div className={`text-[13px] ${tk.text.faint} mb-1`}>
+                    … showing last {(MAX_DISPLAY_CHARS / 1000).toFixed(0)}K chars
+                  </div>
+                )}
+                <PlainOutput code={taskOutput.content} />
+              </div>
             </div>
           )}
           {bgOutputPath && backgroundState === 'running' && !taskOutput.content && (

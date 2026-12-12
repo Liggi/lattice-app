@@ -22,9 +22,17 @@ export interface CodexEffortEntry {
 // 5.6 models folded under "Older models".
 export const CODEX_MODELS: CodexModelEntry[] = [
   {
+    id: 'gpt-6.3-astra',
+    label: 'Astra 6.3 (API)',
+    description: 'Newest Astra for complex coding, design and research, billed to the OpenAI API key',
+    composerSelectable: true,
+    efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+    apiKeyBilled: true,
+  },
+  {
     id: 'gpt-6.2-astra',
     label: 'Astra 6.2 (API)',
-    description: 'Newest Astra, on the OpenAI API key rather than the ChatGPT plan',
+    description: 'Previous Astra, billed to the OpenAI API key',
     composerSelectable: true,
     efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
     apiKeyBilled: true,
@@ -32,7 +40,7 @@ export const CODEX_MODELS: CodexModelEntry[] = [
   {
     id: 'gpt-6-astra',
     label: 'Astra 6',
-    description: 'Most capable model for complex, demanding work',
+    description: 'Original Astra for complex, demanding work',
     composerSelectable: true,
     efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
   },

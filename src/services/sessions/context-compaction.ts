@@ -26,9 +26,17 @@ import { createLogger } from '../infrastructure/logger.js';
 import { getHarnessSessionManager } from '../../harness/setup.js';
 import { getEvents, iterateEventsNewestFirst } from '../../session-history/repository.js';
 import type { RawEvent } from '../../session-history/types.js';
-import { contextTokensNewestFirst, type UsageEventLike } from '../../session-history/context-tokens.js';
+import {
+  contextTokensNewestFirst,
+  defaultCompactThresholdForModel,
+  formatContextTokens,
+  type UsageEventLike,
+} from '../../session-history/context-tokens.js';
+import { ConfigService } from '../infrastructure/config-service.js';
+import { claudeEndpoints } from '../../constants/claude-endpoint.js';
 import { ConversationService } from './conversation-service.js';
 import { buildCoordinatorPreamble, buildSessionPreamble, buildWorkerPreamble, latticeCli } from './pickup-prompts.js';
+import { originFromPreamble } from '../../types/session-origin.js';
 import { profileForRecorded } from '../../constants/coordinator-profiles.js';
 import { coordinatorProfileSettings } from './coordinator-defaults.js';
 import { claudeEndpointModels, installedProviders, sessionReadsImages } from './installed-providers.js';
@@ -53,19 +61,91 @@ import { userName } from '../user-profile.js';
 
 const logger = createLogger('ContextCompaction');
 
-const DEFAULT_THRESHOLD_TOKENS = 200_000;
 /** A failed or ignored attempt is not retried at every turn end. */
 const RETRY_AFTER_MS = 5 * 60 * 1000;
+/** Surface a 1-line resource header once context passes this fraction of the threshold. */
+const RESOURCE_HEADER_RATIO = 0.5;
 
-export function autoCompactThresholdTokens(): number {
+function customEndpointThreshold(model: string | null | undefined): number | null {
+  if (!model) return null;
+  try {
+    const endpoint = claudeEndpoints(ConfigService.getInstance().getConfig())
+      .find((entry) => entry.model === model && typeof entry.contextWindow === 'number' && entry.contextWindow > 0);
+    if (!endpoint?.contextWindow) return null;
+    return Math.max(100_000, Math.min(500_000, Math.round(endpoint.contextWindow * 0.6)));
+  } catch {
+    return null;
+  }
+}
+
+export function autoCompactThresholdTokens(model?: string | null, provider?: string | null): number {
   const raw = Number(process.env.LATTICE_AUTO_COMPACT_TOKENS);
-  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_THRESHOLD_TOKENS;
+  if (Number.isFinite(raw) && raw > 0) return raw;
+  const custom = customEndpointThreshold(model);
+  if (custom !== null) return custom;
+  return defaultCompactThresholdForModel(model, provider);
+}
+
+/**
+ * One-line context & resource header when a session has passed 50% of its
+ * auto-compaction threshold; empty below that so fresh turns stay quiet.
+ */
+export function buildContextResourceNote(conversationId: string, now = Date.now()): string {
+  const service = ConversationService.getInstance();
+  const conversation = service.getConversation(conversationId);
+  if (!conversation) return '';
+  const model = service.getLatestSegment(conversationId)?.model ?? null;
+  const provider = conversation.latestProvider ?? null;
+  const tokens = conversationContextTokens(conversationId);
+  const threshold = autoCompactThresholdTokens(model, provider);
+  if (tokens === null || tokens < Math.round(threshold * RESOURCE_HEADER_RATIO)) return '';
+
+  let turns = 0;
+  let earliestTs: number | null = null;
+  let compacted = false;
+  for (const event of iterateEventsNewestFirst(conversationId, ['turn:end', 'input:sent'])) {
+    if (event.type === 'turn:end') {
+      const data = event.data as { compact?: boolean } | undefined;
+      if (data?.compact) {
+        compacted = true;
+        if (typeof event.timestamp === 'number') earliestTs = event.timestamp;
+        break;
+      }
+      turns += 1;
+    }
+    if (typeof event.timestamp === 'number') earliestTs = event.timestamp;
+  }
+
+  const pct = Math.min(100, Math.round((tokens / threshold) * 100));
+  const parts = [`Context: ${formatContextTokens(tokens)} / ${formatContextTokens(threshold)} (${pct}% of auto-compact threshold)`];
+  if (turns > 0) parts.push(`${turns} turn${turns === 1 ? '' : 's'}`);
+  if (earliestTs !== null && now >= earliestTs) {
+    const mins = Math.max(1, Math.round((now - earliestTs) / 60_000));
+    const elapsed = mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins}m`;
+    parts.push(`${elapsed} since ${compacted ? 'compaction' : 'start'}`);
+  }
+  return `${SERVER_NOTE_PREFIX} ${parts.join(' · ')}.]\n${SERVER_NOTE_END}\n\n`;
 }
 
 /** Context size of a conversation from its stored events; null when unknown. */
 export function conversationContextTokens(conversationId: string): number | null {
   const provider = ConversationService.getInstance().getConversation(conversationId)?.latestProvider ?? null;
   return contextTokensNewestFirst(iterateEventsNewestFirst(conversationId, ['turn:end', 'content']), provider);
+}
+
+/**
+ * What a session's icon draws its context level from: its context size, the
+ * size at which it is compacted, and the model its latest segment runs on.
+ */
+export function conversationContextUse(conversationId: string): { contextTokens: number | null; contextLimitTokens: number; model: string | null } {
+  const service = ConversationService.getInstance();
+  const provider = service.getConversation(conversationId)?.latestProvider ?? null;
+  const model = service.getLatestSegment(conversationId)?.model ?? null;
+  return {
+    contextTokens: conversationContextTokens(conversationId),
+    contextLimitTokens: autoCompactThresholdTokens(model, provider),
+    model,
+  };
 }
 
 const lastAttemptAt = new Map<string, number>();
@@ -89,7 +169,10 @@ export async function maybeAutoCompact(sessionId: string): Promise<boolean> {
   if (stoppedSinceLastInput(sessionId)) return false;
 
   const tokens = conversationContextTokens(sessionId);
-  const threshold = autoCompactThresholdTokens();
+  const service = ConversationService.getInstance();
+  const model = service.getLatestSegment(sessionId)?.model ?? null;
+  const provider = service.getConversation(sessionId)?.latestProvider ?? null;
+  const threshold = autoCompactThresholdTokens(model, provider);
   if (tokens === null || tokens < threshold) return false;
 
   const last = lastAttemptAt.get(sessionId) ?? 0;
@@ -200,6 +283,16 @@ export function renderWorkerRoster(events: readonly WorkerEventLike[], cli: stri
 }
 
 /**
+ * What the session was started from (types/session-origin.ts), as its first
+ * input's preamble said it, so the pointer to the item outlives a compaction.
+ */
+function startedFrom(events: readonly RawEvent[]): string | null {
+  const first = events.find((event) => event.type === 'input:sent');
+  const text = (first?.data as { text?: unknown } | undefined)?.text;
+  return typeof text === 'string' ? originFromPreamble(text) : null;
+}
+
+/**
  * The block to put in front of a coordinator's next input after it compacts:
  * its preamble, worker roster and the project state it noted (see
  * `types/project-state.ts`). Empty when the conversation has not compacted
@@ -228,10 +321,12 @@ function buildCoordinatorRestoreBlock(
   // `project-orientation.ts`, which the compaction is one of the reasons for
   // — so it arrives once, in the same words, on the compacted turn and on
   // every other turn where the record has moved.
+  const origin = startedFrom(events);
   return [
     ...opening,
     '',
     preamble.trimEnd(),
+    ...(origin ? ['', origin] : []),
     '',
     roster,
     '',
@@ -399,11 +494,13 @@ export function buildCoordinatorRestore(conversationId: string): string {
   }
   // A New-screen session, whose only standing instruction is how to draw a picture.
   if (!conversation.pickedUpFrom) {
+    const origin = startedFrom(events);
     return [
       `${CONTEXT_RESTORE_PREFIX} Your context was just compacted. What follows is your standing preamble; the message after`,
       'the end marker is the one to act on.]',
       '',
       buildSessionPreamble(latticeCli(), conversationId, sessionReadsImages(ConversationService.getInstance().getLatestSegment(conversationId)?.model)).replace(/\n+---\s*$/, '').trimEnd(),
+      ...(origin ? ['', origin] : []),
       '',
       CONTEXT_RESTORE_END,
       '',

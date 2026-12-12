@@ -21,6 +21,12 @@
  * A job that has not finished its first item in time, or whose count can't
  * be read, is reported the same way, in its own words.
  *
+ * A job that fails (a non-zero exit under `lattice run`) gets one line too,
+ * so the agent can find out why and restart it or mark it as failed. Jobs only shows how
+ * work is going, so a failure nobody was told about sat there unread. A
+ * failure its session already reran, within a minute of it ending, is left
+ * alone: the worker has it in hand.
+ *
  * Left alone: finished and stopped jobs (they are not stuck, they ended), jobs
  * of a worker archived out of a live project (its coordinator is done with
  * it; a fixture project's workers are archived from the start, so there the
@@ -28,9 +34,10 @@
  * moved over a day ago, whose stall long predates anyone acting on this line.
  */
 
+import { DatabaseProvider } from '../infrastructure/database-provider.js';
 import { createLogger } from '../infrastructure/logger.js';
 import { cannotRead, hasStarted, isIndeterminateJob, needsLook, quietSince } from '../../types/job-stall.js';
-import { type JobProgress } from './job-progress.js';
+import { endedAt, type JobProgress } from './job-progress.js';
 import { processAlive } from './job-count.js';
 import { jobWatch } from './job-watch.js';
 import { readProjectState } from './project-state.js';
@@ -67,6 +74,48 @@ export function jobStallLine(job: JobProgress, owner: JobOwner, now: number): st
   return owner.stopped
     ? `${whose} Its worker has stopped: no turn is running and nothing is armed, so nobody is watching it unless you send it something.`
     : `${whose} Its worker is still running.`;
+}
+
+/** The line the coordinator gets when a job fails. Exported for tests. */
+export function jobFailedLine(job: JobProgress, owner: JobOwner): string {
+  const at = job.total ? ` at ${count(job.done)} of ${count(job.total)}` : '';
+  const how = job.exitCode === 124 ? `timed out${at}` : `ended${at}: ${job.stopped ?? `exit code ${job.exitCode}`}`;
+  const what = `"${job.label}" ${how}`;
+  if (owner.kind === 'coordinator') return `A job you started failed: ${what}. Find out why, then rerun it or mark it failed.`;
+  const whose = `A job in Running failed: ${what}. It was started by ${owner.worker} (${owner.task}).`;
+  return owner.stopped
+    ? `${whose} Its worker has stopped: no turn is running and nothing is armed, so nobody will look into it unless you send it something.`
+    : `${whose} Its worker is still running and has the exit code.`;
+}
+
+/** A failure retried within this long of ending was taken over by its session; the pass runs every minute. */
+const RETRY_LEAD_MS = 60_000;
+
+/** Failed under `lattice run`, not ended by the server or a Stop, and not already rerun by its session. Exported for tests. */
+export function unhandledFailures(jobs: JobProgress[], now: number): JobProgress[] {
+  return jobs.filter((job) => {
+    if (job.abandoned || job.exitCode === undefined || job.exitCode === 0 || job.stopped === undefined) return false;
+    const ended = endedAt(job) ?? job.reportedAt;
+    if (now - ended >= STALE_STALL_MS) return false;
+    return !jobs.some((other) => other !== job && other.session === job.session
+      && other.startedAt > job.startedAt && other.startedAt >= ended - RETRY_LEAD_MS
+      && ((job.command && other.command === job.command) || other.label.toLowerCase().startsWith(job.label.toLowerCase())));
+  });
+}
+
+/**
+ * When the server last told a coordinator that this run of a job stalled,
+ * could not be read or failed: what Jobs shows as "Agent notified". Null
+ * when it has not.
+ */
+export function jobNoticeAt(session: string, label: string, since: number): number | null {
+  const esc = (text: string) => text.replace(/[\\%_]/g, (c) => `\\${c}`);
+  const tail = `${esc(session)}:${esc(label)}:%`;
+  const row = DatabaseProvider.getInstance().getDb().prepare(
+    `SELECT MAX(created_at) AS at FROM session_inbox
+      WHERE created_at >= ? AND (delivery_id LIKE ? ESCAPE '\\' OR delivery_id LIKE ? ESCAPE '\\' OR delivery_id LIKE ? ESCAPE '\\')`,
+  ).get(new Date(since).toISOString(), `job-stall:${tail}`, `job-unreadable:${tail}`, `job-failed:${tail}`) as { at: string | null } | undefined;
+  return row?.at ? Date.parse(row.at) : null;
 }
 
 /** " (it usually moves every 7 min)", from the measured moves. */
@@ -139,7 +188,8 @@ export async function checkJobStalls(coordinator: string, now: number = Date.now
     const jobsOf = deps.jobs ?? ((sessions: string[]) => store.forSessions(sessions, now));
     const stoppedOf = deps.workerStopped ?? workerHasStopped;
     const abandon = deps.abandon ?? ((job: JobProgress) => store.abandon(job.session, job.label, ABANDONED_REASON, now));
-    const running = jobsOf([coordinator, ...workers.map((state) => state.worker)]).filter((job) => !job.finishedAt && !job.stopped);
+    const all = jobsOf([coordinator, ...workers.map((state) => state.worker)]);
+    const running = all.filter((job) => !job.finishedAt && !job.stopped);
 
     const left = new Set<JobProgress>();
     for (const { job, state } of abandonedJobs(running, workers, stoppedOf, deps.alive)) {
@@ -155,7 +205,9 @@ export async function checkJobStalls(coordinator: string, now: number = Date.now
     }
 
     const live = running.filter((job) => !left.has(job) && needsLook(job, now) && now - quietSince(job) < STALE_STALL_MS);
-    if (live.length === 0) {
+    const failed = unhandledFailures(all, now)
+      .filter((job) => !alreadyQueued(coordinator, `job-failed:${job.session}:${job.label}:${job.startedAt}`));
+    if (live.length === 0 && failed.length === 0) {
       if (sent.length > 0) await drainInbox(coordinator);
       return sent;
     }
@@ -169,17 +221,27 @@ export async function checkJobStalls(coordinator: string, now: number = Date.now
     const parkedSeqs = new Set(parkedThreads.map((thread) => thread.seq));
     const projectArchived = isArchived(coordinator);
 
+    const ownerOf = (job: JobProgress): JobOwner | null => {
+      if (job.session === coordinator) return { kind: 'coordinator' };
+      const state = workers.find((worker) => worker.worker === job.session);
+      if (!state) return null;
+      if (parked.has(state.worker) || (state.thread !== null && parkedSeqs.has(state.thread))) return null;
+      if (!projectArchived && isArchived(state.worker)) return null;
+      return { kind: 'worker', worker: state.worker, task: state.task, stopped: stoppedOf(state.worker) };
+    };
+
+    for (const job of failed) {
+      const owner = ownerOf(job);
+      if (!owner) continue;
+      const text = jobFailedLine(job, owner);
+      enqueueInboxItem({ sessionId: coordinator, source: 'agent', sender: SENDER, text, deliveryId: `job-failed:${job.session}:${job.label}:${job.startedAt}` });
+      logger.info('A job failed; told its coordinator', { coordinator, session: job.session, label: job.label, exitCode: job.exitCode });
+      sent.push(text);
+    }
+
     for (const job of live) {
-      let owner: JobOwner;
-      if (job.session === coordinator) {
-        owner = { kind: 'coordinator' };
-      } else {
-        const state = workers.find((worker) => worker.worker === job.session);
-        if (!state) continue;
-        if (parked.has(state.worker) || (state.thread !== null && parkedSeqs.has(state.thread))) continue;
-        if (!projectArchived && isArchived(state.worker)) continue;
-        owner = { kind: 'worker', worker: state.worker, task: state.task, stopped: stoppedOf(state.worker) };
-      }
+      const owner = ownerOf(job);
+      if (!owner) continue;
       // Keyed by the last sign of life (move, or output for a job judged by output), or by when reads began failing, so each new stretch gets one line.
       const deliveryId = cannotRead(job) !== null
         ? `job-unreadable:${job.session}:${job.label}:${job.readError!.since}`

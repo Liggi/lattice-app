@@ -1,0 +1,55 @@
+/*
+ * Popovers the browser holds on their anchor (CSS anchor positioning): they
+ * stay locked through every scroll frame and flip at the screen's edges with
+ * no measuring. Each has a plain fallback for a browser without it.
+ */
+
+/* ── The Annotate overlay's frame and the label naming what it frames ──── */
+
+.annotate-frame {
+  anchor-name: --annotate-frame;
+  anchor-scope: --annotate-frame;
+}
+
+/* Fallback: the label hangs off the frame, on the side the overlay says has room. */
+.annotate-frame__label {
+  position: absolute;
+  left: -1.5px;
+  width: max-content;
+  max-width: max(96px, min(420px, calc(100vw - var(--annotate-frame-x, 0px) - 12px)));
+}
+
+.annotate-frame__label[data-side='top'] { bottom: calc(100% + 1.5px); }
+.annotate-frame__label[data-side='bottom'] { top: calc(100% + 5.5px); }
+
+@supports (position-area: top span-right) and (position-try-fallbacks: flip-block) {
+  /* Above the frame and running right from its left edge; below it, or running left, when that would leave the screen. */
+  .annotate-frame > .annotate-frame__label[data-side] {
+    position: fixed;
+    inset: auto;
+    position-anchor: --annotate-frame;
+    position-area: top span-right;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    margin: 2px 0;
+    max-width: min(420px, calc(100vw - 24px));
+  }
+}
+
+/* ── The model menu opened from a launch button (LaunchModelPicker) ────── */
+
+.launch-model-picker {
+  anchor-name: --launch-model;
+  anchor-scope: --launch-model;
+}
+
+@supports (top: anchor(top)) and (height: anchor-size(height)) {
+  /* A box over the button, widened to the menu and kept 12px in from the screen's edges. */
+  .launch-model-picker > .launch-model-picker__box {
+    --w: min(524px, calc(100vw - 24px));
+    position-anchor: --launch-model;
+    top: anchor(top);
+    left: max(12px, min(anchor(left), calc(100vw - var(--w) - 12px)));
+    width: var(--w);
+    height: anchor-size(height);
+  }
+}

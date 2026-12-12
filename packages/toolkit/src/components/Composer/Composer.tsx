@@ -17,6 +17,7 @@ import { AutocompleteDropdown } from './AutocompleteDropdown.js';
 import { ModelMenu, resolveModelSelection } from './ModelMenu.js';
 import { isLongPaste, pastedSpansForSubmit, pastedTextAsInserted, shiftPastedRanges, type PastedRange } from './pasted-spans.js';
 import type { ComposerProps, ComposerRef, FileSystemEntry, Command, EmojiSuggestion } from './types.js';
+import { HoldRing, useHoldPress } from '../../tactile/hold.js';
 
 interface AutocompleteState {
   isActive: boolean;
@@ -82,6 +83,44 @@ const TOUCH_TARGET_32 =
 
 const ACCEPTED_FILE_TYPES =
   'image/jpeg,image/png,image/gif,image/webp,application/pdf,text/plain,text/markdown,text/csv,text/html,text/css,text/javascript,application/json,application/xml,text/xml,.json,.md,.txt,.csv,.html,.css,.js,.ts,.yaml,.yml';
+
+/**
+ * Stop, with two weights. A tap asks the session to stop, as it always has.
+ * Holding until the ring closes force-kills it, which is the only way to
+ * reach force-kill without a keyboard; letting go early does nothing.
+ */
+function StopButton({ requested, className, onStop, onForce }: {
+  requested: boolean;
+  className: string;
+  onStop?: () => void | Promise<void>;
+  onForce?: () => void | Promise<void>;
+}): React.JSX.Element {
+  const hold = useHoldPress({
+    onTap: () => { void onStop?.(); },
+    onHold: onForce ? () => { void onForce(); } : undefined,
+  });
+  const label = requested ? 'Stop requested' : 'Stop session';
+  return (
+    <button
+      type="button"
+      className={cn(
+        'tac-press tac-hold',
+        className,
+        requested
+          ? 'text-composer-caution'
+          : 'text-composer-text [@media(hover:hover)]:hover:bg-composer-danger/15 [@media(hover:hover)]:hover:text-composer-danger',
+        requested && !onForce ? 'cursor-default' : 'cursor-pointer',
+      )}
+      {...hold}
+      data-testid="stop-button"
+      aria-label={onForce ? `${label}. Hold to force stop` : label}
+      title={onForce ? 'Hold to force stop' : undefined}
+    >
+      {onForce && <HoldRing />}
+      {requested ? <Loader2 size={14} className="animate-spin" /> : <Square size={12} fill="currentColor" />}
+    </button>
+  );
+}
 
 export const Composer = forwardRef<ComposerRef, ComposerProps>(function Composer(
   props: ComposerProps,
@@ -1067,28 +1106,9 @@ export const Composer = forwardRef<ComposerRef, ComposerProps>(function Composer
                 >
                   <Send size={16} />
                 </button>
-                {/* Stop button */}
+                {/* Stop: a tap stops; holding until the ring closes force-kills. */}
                 {(isSessionActive || isStopRequested) && (
-                  <button
-                    key="stop"
-                    type="button"
-                    className={cn(
-                      TOUCH_TARGET_44,
-                      footButton,
-                      isStopRequested
-                        ? 'text-composer-caution cursor-default'
-                        : 'text-composer-text hover:bg-composer-danger/15 hover:text-composer-danger cursor-pointer',
-                    )}
-                    onClick={() => onStop?.()}
-                    data-testid="stop-button"
-                    aria-label={isStopRequested ? 'Stop requested' : 'Stop session'}
-                  >
-                    {isStopRequested ? (
-                      <Loader2 size={14} className="animate-spin" />
-                    ) : (
-                      <Square size={12} fill="currentColor" />
-                    )}
-                  </button>
+                  <StopButton key="stop" requested={Boolean(isStopRequested)} className={cn(TOUCH_TARGET_44, footButton)} onStop={onStop} onForce={onInterrupt} />
                 )}
               </div>
             </div>

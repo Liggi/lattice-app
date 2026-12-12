@@ -46,6 +46,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseJson } from '../../utils/json.js';
 import { PROCESS_ENDED_REASON, READ_FAILURES_SHOWN } from '../../types/job-stall.js';
+import { MAX_JOB_LABEL } from '../../types/jobs.js';
 
 export { PROCESS_ENDED_REASON };
 
@@ -84,6 +85,8 @@ export interface JobProgress {
   stage?: string;
   /** Latest plain status note from the job. */
   message?: string;
+  /** Set while the job only waits (for a time, an upstream run, a sweep): what it waits for. Jobs shows it as Waiting, not Running, and never as stuck. */
+  waiting?: string;
   /** Where the total was measured, when it was ("lines in /x/input.jsonl"); absent when the agent stated it. */
   totalFrom?: string;
   /** The process doing the work, when the agent named it or `lattice run` spawned it. */
@@ -106,6 +109,11 @@ export interface JobProgress {
   startDone: number;
   /** When the server last read the count, or when the job ended. */
   reportedAt: number;
+  /**
+   * A plain title Jobs shows instead of the label. The label stays the job's
+   * identity: its id, updates and Stop all go by the label.
+   */
+  title?: string;
   /** When the count last changed (the start, until it moves). */
   movedAt: number;
   /** When a `lattice run` command last printed output or sent a stage or message; how a job without a count shows it is alive. */
@@ -135,6 +143,7 @@ export interface JobStart {
   managed?: boolean;
   command?: string;
   each?: number;
+  waiting?: string;
 }
 
 export interface JobUpdatePatch {
@@ -144,6 +153,8 @@ export interface JobUpdatePatch {
   failedCount?: number;
   stage?: string;
   message?: string;
+  /** What the job now waits for; an empty string means it is working again. */
+  waiting?: string;
   logTail?: string[];
   /** When the command last printed output, as `lattice run` saw it. */
   outputAt?: number;
@@ -170,7 +181,6 @@ const KEEP_ENDED_MS = 7 * 24 * 60 * 60_000;
 const KEEP_UNREPORTED_MS = 3 * 60 * 60_000;
 /** Moves kept per job: enough for the recent rate, small enough for the file. */
 const MAX_SAMPLES = 60;
-const MAX_LABEL = 80;
 /** A reason is one line under the job's title; longer is cut at a word. */
 export const MAX_WHY = 200;
 /** Why an open hand-reported job ended when Lattice started counting jobs itself. */
@@ -208,7 +218,7 @@ export class JobProgressStore {
   start(input: JobStart, count: number, now = Date.now()): JobProgress {
     const label = input.label.trim();
     if (!label) throw new ProgressError('A job needs a label.');
-    if (label.length > MAX_LABEL) throw new ProgressError(`Keep the label under ${MAX_LABEL} characters; it is one line in a narrow panel.`);
+    if (label.length > MAX_JOB_LABEL) throw new ProgressError(`Keep the label to ${MAX_JOB_LABEL} characters; it is one line in a narrow panel. Put the longer explanation in --why.`);
     const indeterminate = input.managed === true && input.source.kind === 'events' && input.total === 0;
     if (!indeterminate && (!Number.isInteger(input.total) || input.total <= 0)) throw new ProgressError('The total must be a whole number above 0.');
     if (input.each !== undefined && (!Number.isFinite(input.each) || input.each <= 0)) throw new ProgressError('--each needs a length of time, such as 25m.');
@@ -230,6 +240,7 @@ export class JobProgressStore {
       ...(input.managed ? { managed: true } : {}),
       ...(input.command ? { command: input.command } : {}),
       ...(input.each !== undefined ? { each: input.each } : {}),
+      ...(input.waiting?.trim() ? { waiting: input.waiting.trim() } : {}),
     };
     // A job the server ended under a worker that went quiet, started again,
     // carries on where it was rather than starting over.
@@ -267,6 +278,7 @@ export class JobProgressStore {
       ...(patch.failedCount !== undefined ? { failedCount: Math.max(0, Math.floor(patch.failedCount)) } : {}),
       ...(patch.stage !== undefined ? { stage: patch.stage.trim() || undefined } : {}),
       ...(patch.message !== undefined ? { message: patch.message.trim() || undefined } : {}),
+      ...(patch.waiting !== undefined ? { waiting: patch.waiting.trim() || undefined } : {}),
       ...(patch.logTail !== undefined ? { logTail: patch.logTail.slice(-40) } : {}),
     };
     // For non-managed jobs, reaching total finishes immediately; for `lattice run`
@@ -282,8 +294,26 @@ export class JobProgressStore {
       || next.failedCount !== previous.failedCount
       || next.stage !== previous.stage
       || next.message !== previous.message
+      || next.waiting !== previous.waiting
       || endedAt(next) !== undefined;
     if (visualChange) this.changed(next);
+    return next;
+  }
+
+  /**
+   * Give a running job the title Jobs shows, or clear it with an empty string.
+   * Only the title changes: no progress, no read time, nothing else.
+   */
+  setTitle(session: string, label: string, title: string, now = Date.now()): JobProgress | null {
+    const jobs = this.read(now);
+    const index = jobs.findIndex((job) => job.session === session && job.label === label.trim());
+    if (index < 0 || endedAt(jobs[index]) !== undefined) return null;
+    const { title: _old, ...rest } = jobs[index];
+    const clean = title.trim();
+    const next: JobProgress = clean ? { ...rest, title: clean } : rest;
+    jobs[index] = next;
+    this.write(jobs);
+    this.changed(next);
     return next;
   }
 

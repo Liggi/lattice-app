@@ -14,6 +14,7 @@ import { useConversations } from '../../contexts/ConversationsContext';
 import { deriveSessionActivity, describeSessionActivity, lastUsedAt } from '../../utils/session-activity';
 import { SessionStateIcon } from './session-state-icon/SessionStateIcon';
 import { SessionStateTooltip } from './session-state-icon/SessionStateTooltip';
+import { contextUsed, workerGlyph } from './session-state-icon/worker-glyph';
 import { StateGlyph } from './StateGlyph';
 import type { TeamRuntimeStatus } from '../../hooks/useTeamStatus';
 import type { AmbientRead } from '../AmbientPortfolio/ambient-types';
@@ -82,8 +83,9 @@ export function SessionCard({
   // Two-tier identity:
   // - mission: frozen at session start (what it was meant to do)
   // - purpose: current focus (evolves on pivots) - only show if different from mission
-  // - initialPromptPreview: first user message (preview) (shown for free users who don't have AI-generated mission)
-  const mission = insights?.context?.mission || insights?.purpose || conversation.initialPromptPreview || 'New session';
+  // Until either exists the card reads the local topic of the request, never
+  // the raw first message (often a pasted link), and "New session" without one.
+  const mission = insights?.context?.mission || insights?.purpose || conversation.topic?.trim() || 'New session';
   const customName = conversation.customName?.trim() || '';
   // The card carries one description, not two. Argus's read is the clearest
   // account of what the session exists to accomplish, so it becomes the title
@@ -95,8 +97,6 @@ export function SessionCard({
     description: orientation.description,
     conversationId: conversation.conversationId,
   });
-  // When showing raw user prompt (no AI mission, no custom name), clamp to 1 line
-  const isShowingRawPrompt = !customName && !insights?.context?.mission && !insights?.purpose && !!conversation.initialPromptPreview;
   const arrowPresentation = orientation.arrow && orientation.arrow.kind !== 'nothing-pending'
     ? ARROW_PRESENTATION[orientation.arrow.kind]
     : null;
@@ -238,7 +238,8 @@ export function SessionCard({
   return (
     <div
       data-testid={`session-${conversation.conversationId}`}
-      className={`group relative flex items-start gap-2.5 px-2 py-1.5 rounded-sm cursor-pointer transition-colors ${
+      data-current={isCurrent || undefined}
+      className={`nav-row group relative flex items-start gap-2.5 px-2 py-1.5 rounded-sm cursor-pointer transition-colors ${
         isCurrent ? 'bg-surface' : 'hover:bg-surface-2'
       }`}
       style={{ opacity: staleOpacity }}
@@ -255,9 +256,14 @@ export function SessionCard({
             aria-label={activityLabel}
             onPointerDown={handleIconPointerDown}
             onClick={handleIconClick}
-            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] ${isCurrent ? 'text-fg-2' : 'text-fg-3'}`}
+            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] ${isCurrent ? 'text-fg-2' : 'nav-row-dim text-fg-3'}`}
           >
-            <SessionStateIcon state={iconState} variant={conversation.coordinator ? 'project' : 'session'} />
+            <SessionStateIcon
+              state={iconState}
+              variant={conversation.coordinator ? 'project' : 'session'}
+              glyph={workerGlyph({ provider: conversation.latestProvider, model: conversation.model })}
+              context={contextUsed({ ...conversation, provider: conversation.latestProvider })}
+            />
           </span>
         </TooltipTrigger>
         <TooltipContentPlain side="bottom" align="start" alignOffset={-4} collisionPadding={8} className="p-0" onPointerDownOutside={ignoreIconTap}>
@@ -311,7 +317,7 @@ export function SessionCard({
                   setIsInlineRenaming(true);
                 } : undefined}
                 title={onRenameSessionName ? 'Double-click to rename' : undefined}
-                className={`text-sm leading-snug ${isCurrent ? 'text-fg' : 'text-fg-2'} ${isShowingRawPrompt ? 'line-clamp-2' : 'break-words'}`}
+                className={`text-sm leading-snug ${isCurrent ? 'text-fg' : 'nav-row-text text-fg-2'} break-words text-balance`}
               >
                 {sessionName}
               </div>
@@ -328,7 +334,7 @@ export function SessionCard({
         {statusLine && (
           <div className="mt-0.5 flex items-baseline gap-1.5 text-[12.5px] leading-[1.35]">
             <span className={`shrink-0 font-medium ${statusLine.labelClassName}`}>{statusLine.label}</span>
-            <span className={`truncate ${isCurrent || asksForYou ? 'text-fg-2' : 'text-fg-3'}`}>{statusLine.text}</span>
+            <span className={`truncate ${isCurrent || asksForYou ? 'text-fg-2' : 'nav-row-dim text-fg-3'}`}>{statusLine.text}</span>
           </div>
         )}
       </div>

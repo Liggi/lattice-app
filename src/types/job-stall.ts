@@ -36,7 +36,7 @@ export const FIRST_ITEM_MS = 20 * 60_000;
 const RATE_WINDOW_MS = 30 * 60_000;
 
 type StallFacts = Pick<JobProgress, 'done' | 'startDone' | 'startedAt' | 'movedAt' | 'samples' | 'each'>
-  & Partial<Pick<JobProgress, 'managed' | 'total' | 'source' | 'lastOutputAt'>>;
+  & Partial<Pick<JobProgress, 'managed' | 'total' | 'source' | 'lastOutputAt' | 'waiting'>>;
 
 /** A `lattice run` job started without `--total`: it has no item count, only its command's output. */
 export function isIndeterminateJob(job: Partial<Pick<JobProgress, 'managed' | 'total'>>): boolean {
@@ -88,8 +88,9 @@ export function stallAfterMs(job: StallFacts): number {
   return Math.max(MIN_STALL_MS, 2 * usualGap);
 }
 
-/** Whether a running job has stopped moving, never got to its first item, or (judged by output) went silent. Says nothing of an ended one. */
+/** Whether a running job has stopped moving, never got to its first item, or (judged by output) went silent. Says nothing of an ended one, nor of one that says it is waiting. */
 export function isStalled(job: StallFacts, now: number): boolean {
+  if (job.waiting) return false;
   return now - quietSince(job) > stallAfterMs(job);
 }
 

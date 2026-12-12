@@ -18,7 +18,7 @@ const setServerConfig = vi.hoisted(() => vi.fn());
 
 vi.mock('../../src/web/chat/services/api', () => ({ api }));
 vi.mock('../../src/web/chat/contexts/PreferencesContext', () => ({
-  usePreferencesContext: () => ({ setServerConfig, serverConfig: null }),
+  usePreferencesContext: () => ({ setServerConfig, serverConfig: null, features: {}, setFeaturesFrom: vi.fn() }),
 }));
 vi.mock('../../src/web/chat/hooks/useClaudeModels', () => ({
   useClaudeModels: () => ({ models: [{ id: 'claude-opus-5-5', label: 'Opus 5.5' }, { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5' }, { id: 'claude-opus-4-8', label: 'Opus 4.8', other: true }], cliDefaultModel: null, note: null }),

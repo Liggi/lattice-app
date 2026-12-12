@@ -1,7 +1,9 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Check, CheckCircle2, Pencil, Undo2, X } from 'lucide-react';
 import type { QuestionDefinition, QuestionOption } from '../types.js';
 import { tk } from '../tokens.js';
+import { tick } from '../tactile/haptics.js';
+import { useDrag } from '../tactile/pointer.js';
 
 export interface DecisionCardProps {
   questions: QuestionDefinition[];
@@ -174,40 +176,15 @@ export function DecisionCard({ questions, answered, closed, onAnswer, canChange,
             )}
           </div>
           {i === 0 && body ? <div className="mt-2">{body}</div> : q.detail && <QuestionDetail text={q.detail} />}
-          {q.options.length > 0 && <div className="mt-2.5 flex flex-col gap-1.5">
-            {q.options.map((option) => {
-              const selected = !writing[i] && (chosen[i] ?? []).includes(option.label);
-              const blockedWhy = blocked?.[option.label];
-              const enabled = interactive && !blockedWhy;
-              return (
-                <button
-                  key={option.label}
-                  type="button"
-                  disabled={!enabled}
-                  title={blockedWhy}
-                  onClick={() => pick(i, q, option.label)}
-                  style={{ touchAction: 'manipulation' }}
-                  data-testid="decision-card-option"
-                  className={`w-full rounded-md border px-3 py-2 text-left transition-colors ${
-                    selected
-                      ? 'border-cyan-500/50 bg-cyan-500/10 dark:border-cyan-400/50 dark:bg-cyan-400/10'
-                      : 'border-parchment-200 bg-parchment-50 dark:border-white/[0.08] dark:bg-stone-900/50'
-                  } ${enabled ? 'cursor-pointer hover:border-cyan-500/50 hover:bg-cyan-500/10 dark:hover:border-cyan-400/50 dark:hover:bg-cyan-400/10' : 'opacity-60 cursor-not-allowed'}`}
-                >
-                  <span className="flex items-baseline gap-3">
-                    {q.multiSelect && (
-                      <span className={`relative top-[2px] inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-sm border ${selected ? 'border-cyan-500 dark:border-cyan-400' : 'border-parchment-300 dark:border-white/[0.24]'}`}>
-                        {selected && <Check size={10} className="text-cyan-700 dark:text-cyan-400" />}
-                      </span>
-                    )}
-                    <span className={`min-w-0 flex-1 text-sm font-medium leading-[1.5] ${tk.text.heading}`}>{displayLabel(option.label)}</span>
-                    {isRecommended(option) && <span className={`shrink-0 text-[11px] ${tk.text.muted}`}>Recommended</span>}
-                  </span>
-                  {(blockedWhy ?? option.description) && <span className={`mt-0.5 block text-[13px] leading-[1.5] ${tk.text.secondary}`}>{blockedWhy ?? displayLabel(option.description ?? '')}</span>}
-                </button>
-              );
-            })}
-          </div>}
+          {q.options.length > 0 && (
+            <OptionList
+              question={q}
+              isSelected={(label) => !writing[i] && (chosen[i] ?? []).includes(label)}
+              blocked={blocked}
+              interactive={interactive}
+              onPick={(label) => pick(i, q, label)}
+            />
+          )}
           {isWriting(i) ? (
             <textarea
               value={words[i] ?? ''}
@@ -217,7 +194,7 @@ export function DecisionCard({ questions, answered, closed, onAnswer, canChange,
               disabled={sending}
               aria-label="Your answer"
               placeholder="Your answer"
-              className={`mt-2 w-full px-3 py-2 rounded-md border text-sm leading-[1.55] resize-y focus:outline-none focus:border-cyan-500/60 border-parchment-300 dark:border-white/[0.14] ${tk.surface} ${tk.text.primary}`}
+              className={`mt-2 w-full field-sizing-content min-h-[5.25rem] max-h-[50vh] px-3 py-2 rounded-md border text-sm leading-[1.55] resize-y focus:outline-none focus:border-cyan-500/60 border-parchment-300 dark:border-white/[0.14] ${tk.surface} ${tk.text.primary}`}
             />
           ) : (
             <button
@@ -259,6 +236,118 @@ export function DecisionCard({ questions, answered, closed, onAnswer, canChange,
   );
 }
 
+/** How far outside the options the pointer may stray before the pick is withdrawn. */
+const OPTION_STRAY = 20;
+/**
+ * How long a finger rests on an option before the list owns the gesture. Short
+ * enough to feel immediate, long enough that a scroll, which moves within the
+ * first frames, is never taken.
+ */
+const OPTION_HOLD_MS = 135;
+
+/**
+ * A question's options as one surface: press an option, slide to another,
+ * release to choose; slide off the options to back out. One highlight travels
+ * between the rows. A plain tap or click chooses the option under it, and the
+ * keyboard chooses the focused one.
+ */
+function OptionList({ question, isSelected, blocked, interactive, onPick }: {
+  question: QuestionDefinition;
+  isSelected: (label: string) => boolean;
+  blocked?: Record<string, string>;
+  interactive: boolean;
+  onPick: (label: string) => void;
+}): React.JSX.Element {
+  const list = useRef<HTMLDivElement | null>(null);
+  const highlight = useRef<HTMLDivElement | null>(null);
+  const active = useRef(-1);
+
+  const rows = (): HTMLButtonElement[] => Array.from(list.current?.querySelectorAll<HTMLButtonElement>('[data-option]') ?? []);
+
+  /** The enabled option under a point; -1 over a blocked one, or once the pointer has strayed off the options. */
+  const optionAt = (x: number, y: number): number => {
+    const bounds = list.current?.getBoundingClientRect();
+    if (!bounds || x < bounds.left - OPTION_STRAY || x > bounds.right + OPTION_STRAY || y < bounds.top - OPTION_STRAY || y > bounds.bottom + OPTION_STRAY) return -1;
+    let best = -1;
+    let bestGap = Infinity;
+    rows().forEach((node, index) => {
+      const rect = node.getBoundingClientRect();
+      const gap = y < rect.top ? rect.top - y : y > rect.bottom ? y - rect.bottom : 0;
+      if (gap < bestGap) { bestGap = gap; best = index; }
+    });
+    return best >= 0 && rows()[best]?.disabled ? -1 : best;
+  };
+
+  const setActive = (index: number) => {
+    const bar = highlight.current;
+    if (index === active.current || !bar) return;
+    const from = active.current;
+    active.current = index;
+    const target = rows()[index];
+    if (!target) { delete bar.dataset.on; return; }
+    // Arriving from nowhere, the highlight appears in place; between options it travels.
+    if (from < 0) bar.style.transition = 'opacity 80ms linear';
+    bar.style.setProperty('--tac-hi-y', `${target.offsetTop}px`);
+    bar.style.setProperty('--tac-hi-h', `${target.offsetHeight}px`);
+    if (from < 0) { void bar.offsetHeight; bar.style.transition = ''; }
+    bar.dataset.on = '';
+    tick();
+  };
+
+  useDrag(list, {
+    axis: 'y',
+    holdMs: OPTION_HOLD_MS,
+    onStart: () => interactive,
+    onArm: ({ x, y }) => setActive(optionAt(x, y)),
+    onMove: ({ x, y }) => setActive(optionAt(x, y)),
+    onEnd: ({ x, y, cancelled, tap }) => {
+      const picked = cancelled ? -1 : tap ? optionAt(x, y) : active.current;
+      setActive(-1);
+      const label = picked >= 0 ? question.options[picked]?.label : undefined;
+      if (label !== undefined) { tick(); onPick(label); }
+    },
+  });
+
+  return (
+    <div ref={list} className="tac-options mt-2.5 flex flex-col gap-1.5">
+      <div ref={highlight} className="tac-options-hi" aria-hidden="true" />
+      {question.options.map((option) => {
+        const selected = isSelected(option.label);
+        const blockedWhy = blocked?.[option.label];
+        const enabled = interactive && !blockedWhy;
+        return (
+          <button
+            key={option.label}
+            type="button"
+            disabled={!enabled}
+            title={blockedWhy}
+            data-option=""
+            // Pointer picks are settled on release above; a click with no pointer behind it is the keyboard.
+            onClick={(event) => { if (event.detail === 0) onPick(option.label); }}
+            data-testid="decision-card-option"
+            className={`w-full rounded-md border px-3 py-2 text-left transition-colors ${
+              selected
+                ? 'border-cyan-500/50 bg-cyan-500/10 dark:border-cyan-400/50 dark:bg-cyan-400/10'
+                : 'border-parchment-200 bg-parchment-50 dark:border-white/[0.08] dark:bg-stone-900/50'
+            } ${enabled ? 'cursor-pointer [@media(hover:hover)]:hover:border-cyan-500/50 [@media(hover:hover)]:hover:bg-cyan-500/10 dark:[@media(hover:hover)]:hover:border-cyan-400/50 dark:[@media(hover:hover)]:hover:bg-cyan-400/10' : 'opacity-60 cursor-not-allowed'}`}
+          >
+            <span className="flex items-baseline gap-3">
+              {question.multiSelect && (
+                <span className={`relative top-[2px] inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-sm border ${selected ? 'border-cyan-500 dark:border-cyan-400' : 'border-parchment-300 dark:border-white/[0.24]'}`}>
+                  {selected && <Check size={10} className="text-cyan-700 dark:text-cyan-400" />}
+                </span>
+              )}
+              <span className={`min-w-0 flex-1 text-sm font-medium leading-[1.5] ${tk.text.heading}`}>{displayLabel(option.label)}</span>
+              {isRecommended(option) && <span className={`shrink-0 text-[11px] ${tk.text.muted}`}>Recommended</span>}
+            </span>
+            {(blockedWhy ?? option.description) && <span className={`mt-0.5 block text-[13px] leading-[1.5] ${tk.text.secondary}`}>{blockedWhy ?? displayLabel(option.description ?? '')}</span>}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 /** Text the answer is about, verbatim: never trimmed, rewritten or cut short. */
 function QuestionDetail({ text }: { text: string }): React.JSX.Element {
   return (
@@ -273,7 +362,7 @@ function QuestionText({ text }: { text: string }): React.JSX.Element {
   const [ask, ...rest] = text.split(/\n\s*\n/);
   return (
     <div className="min-w-0 flex-1">
-      <p className={`text-[15px] leading-[1.5] font-medium whitespace-pre-wrap break-words ${tk.text.heading}`}>{ask}</p>
+      <p className={`text-[15px] leading-[1.5] font-medium whitespace-pre-wrap break-words text-balance ${tk.text.heading}`}>{ask}</p>
       {rest.length > 0 && <p className={`mt-1 text-[13px] leading-[1.5] whitespace-pre-wrap break-words ${tk.text.muted}`}>{rest.join('\n\n').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')}</p>}
     </div>
   );

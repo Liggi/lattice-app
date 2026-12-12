@@ -17,13 +17,15 @@
       "import": "./dist/index.js"
     },
     "./styles.css": "./dist/styles/toolkit.css",
-    "./markdown-table.css": "./dist/styles/markdown-table.css"
+    "./markdown-table.css": "./dist/styles/markdown-table.css",
+    "./motion.css": "./dist/styles/motion.css",
+    "./tactile.css": "./dist/styles/tactile.css"
   },
   "files": [
     "dist"
   ],
   "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.build.json && tailwindcss -i ./src/styles/toolkit.dist.css -o ./dist/styles/toolkit.css --minify && cp src/styles/markdown-table.css dist/styles/markdown-table.css",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && tailwindcss -i ./src/styles/toolkit.dist.css -o ./dist/styles/toolkit.css --minify && cp src/styles/markdown-table.css src/styles/motion.css src/styles/tactile.css dist/styles/",
     "build:css": "tailwindcss -i ./src/styles/toolkit.dist.css -o ./dist/styles/toolkit.css --minify",
     "dev": "tsc --watch",
     "typecheck": "tsc --noEmit",

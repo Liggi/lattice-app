@@ -26,10 +26,12 @@ import { WHY_FLAGS, whyFromFlags } from './job-command.js';
 import { serverAuthHeaders } from './server-auth.js';
 import { readServerAddress } from './session-commands.js';
 import { parseJson } from '../utils/json.js';
+import { jobLabelProblem, MAX_JOB_LABEL } from '../types/jobs.js';
 
 export const RUN_USAGE = `  lattice run --session <conv-id> "<label>" [--total <n> | --total-lines <file>]
               [--from-lines <file> [--match <regex>] | --from-files '<glob>']
-              [--unit <word>] [--each <time>] [--why "<reason>"] -- <command ...>
+              [--unit <word>] [--each <time>] [--why "<reason>"]
+              [--waiting "<what for>"] -- <command ...>
       Run a long command so Lattice tracks its live progress, exact exit code,
       and last 40 lines of output in Running now and the project panel.
       Pass --total only when something advances the count: --from-lines /
@@ -41,6 +43,13 @@ export const RUN_USAGE = `  lattice run --session <conv-id> "<label>" [--total <
       It then shows as running while the command prints output, and as stuck
       only after 20 minutes with no output.
       When one counted item takes over 20 minutes, pass --each (e.g. --each 30m).
+      When the command mostly waits (for a time, a sweep, another run) before
+      doing anything, pass --waiting "<what for>": Jobs shows it as Waiting,
+      not Running, and never as stuck while it is quiet. The command can
+      switch with JSON lines: {"waiting":"the 05:41 sweep"} to wait,
+      {"waiting":""} once it starts working.
+      The label is at most ${MAX_JOB_LABEL} characters (one line in Jobs); a longer
+      one is refused before the command starts.
       --why (or --context) says in one plain line why the job is running,
       shown under its title in Jobs; without it, Jobs shows the task the
       session was dispatched on.
@@ -63,6 +72,7 @@ interface EventPayload {
   failedCount?: number;
   stage?: string;
   message?: string;
+  waiting?: string;
 }
 
 const LOG_TAIL_LIMIT = 40;
@@ -159,6 +169,8 @@ export function readAppendedEvents(file: string, offset: number): { offset: numb
         if (failed !== undefined && Number.isFinite(failed)) patch.failedCount = Math.max(0, Math.floor(failed));
         if (typeof record.stage === 'string') patch.stage = record.stage;
         if (typeof record.message === 'string') patch.message = record.message;
+        if (typeof record.waiting === 'string') patch.waiting = record.waiting;
+        else if (record.waiting === false || record.waiting === null) patch.waiting = '';
       } catch {
         // Ignore malformed lines so one bad write never breaks tracking.
       }
@@ -183,7 +195,7 @@ export async function runManagedJobCommand(args: string[]): Promise<void> {
     return;
   }
 
-  const withValue = new Set(['--session', '--total', '--total-lines', '--from-lines', '--match', '--from-files', '--unit', '--each', ...WHY_FLAGS]);
+  const withValue = new Set(['--session', '--total', '--total-lines', '--from-lines', '--match', '--from-files', '--unit', '--each', '--waiting', ...WHY_FLAGS]);
   const flags: Record<string, string> = {};
   const words: string[] = [];
   for (let i = 0; i < flagArgs.length; i++) {
@@ -202,6 +214,8 @@ export async function runManagedJobCommand(args: string[]): Promise<void> {
   if (!session) fail(`--session <your conv id> is required.\n\nUsage:\n${RUN_USAGE}`);
   const label = words.join(' ').trim();
   if (!label) fail(`give the job a plain-English label in quotes.\n\nUsage:\n${RUN_USAGE}`);
+  const labelProblem = jobLabelProblem(label);
+  if (labelProblem) fail(labelProblem);
   if (cmdArgs.length === 0) fail(`missing command after --.\n\nUsage:\n${RUN_USAGE}`);
 
   const whyFlag = whyFromFlags(flags);
@@ -262,6 +276,7 @@ export async function runManagedJobCommand(args: string[]): Promise<void> {
     ...(flags['--unit'] !== undefined ? { unit: flags['--unit'] } : {}),
     ...(whyFlag.why ? { why: whyFlag.why } : {}),
     ...(flags['--each'] !== undefined ? { each: duration('--each', flags['--each']) } : {}),
+    ...(flags['--waiting']?.trim() ? { waiting: flags['--waiting'].trim() } : {}),
   };
 
   let registered = false;

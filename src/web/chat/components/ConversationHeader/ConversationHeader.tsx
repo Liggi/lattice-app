@@ -1,7 +1,7 @@
 /* oxlint-disable react-doctor/no-cascading-set-state, react-doctor/no-giant-component, react-doctor/prefer-useReducer, react-doctor/no-render-in-render, react-doctor/no-effect-event-handler */
 import { type JSX, useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Archive, Moon, ArrowLeft, ChevronRight, PanelRight, PanelLeft, Menu as MenuIcon, MoreHorizontal, Search, Settings, Import, MessageSquare } from 'lucide-react';
+import { Archive, Moon, ArrowLeft, ChevronRight, PanelRight, PanelLeft, Menu as MenuIcon, MoreHorizontal, Search, Settings, Import, MessageSquare, Crosshair } from 'lucide-react';
 import { useCommandPalette } from '../CommandPalette/CommandPalette';
 import { useLiveJobs } from '../ConversationView/RunningJobsStrip';
 import { LatticeLogo } from '../shared/LatticeLogo';
@@ -20,6 +20,11 @@ import { noteViewing, offerUndo, runUndo, undoShowsOn, usePendingUndo } from './
 import { UndoButton } from './UndoButton';
 import { Contained } from '../ErrorBoundary';
 import { conversationTitle } from '../CommandPalette/command-palette-search';
+import { useAnnotate } from '../Annotations/AnnotationsProvider';
+import { isApplePlatform } from '../shared/StateGlyph';
+import { SessionStateIcon } from '../shared/session-state-icon/SessionStateIcon';
+import { workerGlyph } from '../shared/session-state-icon/worker-glyph';
+import { useDepthNavigation } from '../../utils/depth-morph';
 
 interface ConversationHeaderProps {
   sessionId?: string;
@@ -39,6 +44,8 @@ interface ConversationHeaderProps {
   title?: string | null;
   /** The project a worker was picked up from, resolved by the view; absent on ordinary sessions. */
   parentConversationId?: string | null;
+  /** A worker's cube beside its title, the one its row in the project shows: whether a turn is running, and its model. */
+  workerCube?: { working: boolean; model?: string | null };
   insightsPanelOpen?: boolean;
   onToggleInsightsPanel?: () => void;
   // Cross-session sidebar controls (for mobile)
@@ -50,6 +57,7 @@ export function ConversationHeader({
   sessionId,
   isArchived = false,
   parentConversationId = null,
+  workerCube,
   title = null,
   insightsPanelOpen,
   onToggleInsightsPanel,
@@ -57,10 +65,12 @@ export function ConversationHeader({
   onToggleCrossSessionSidebar,
 }: ConversationHeaderProps): JSX.Element {
   const navigate = useNavigate();
+  const depth = useDepthNavigation();
   const queryClient = useQueryClient();
   const { conversations, invalidateConversations } = useConversations();
   const [menuOpen, setMenuOpen] = useState(false);
   const palette = useCommandPalette();
+  const annotate = useAnnotate();
   const [usageOpen, setUsageOpen] = useState(false);
   const usageAlert = usePlanUsageAlert();
   const runningJobs = useLiveJobs(sessionId);
@@ -195,6 +205,19 @@ export function ConversationHeader({
         <Archive size={16} />
         <span>{isArchived ? 'Restore' : 'Archive'}</span>
       </button>
+      {annotate.enabled && (
+        <button
+          onClick={() => {
+            setMenuOpen(false);
+            annotate.start();
+          }}
+          className={`${menuItem} sm:hidden`}
+          data-testid="session-annotate"
+        >
+          <Crosshair size={16} />
+          <span>Annotate the screen</span>
+        </button>
+      )}
       <button
         onClick={() => {
           setFeedbackOpen(true);
@@ -224,7 +247,8 @@ export function ConversationHeader({
   return (
     <TooltipProvider>
       {/* Full-width band with a hairline under it; the thread and the side panel both start beneath it. */}
-      <div className="relative flex items-center gap-1 sm:gap-2 h-[52px] pl-1.5 pr-1.5 sm:pl-4 sm:pr-3 bg-bg border-b border-line flex-shrink-0">
+      {/* data-morph-*: what travels between a project and its worker (utils/depth-morph.ts). */}
+      <div data-morph-active className="relative flex items-center gap-1 sm:gap-2 h-[52px] pl-1.5 pr-1.5 sm:pl-4 sm:pr-3 bg-bg border-b border-line flex-shrink-0">
         {/* Left: the sessions sidebar, then Back on a worker. The brand only
             shows on desktop while the sidebar, which carries it, is closed. */}
         <div className="flex items-center gap-1 sm:gap-2.5 shrink-0">
@@ -260,30 +284,39 @@ export function ConversationHeader({
             <button
               type="button"
               data-testid="back-to-project"
-              onClick={() => navigate(`/c/${projectId}`)}
+              onClick={() => depth.drillOut(projectId, sessionId)}
               aria-label={projectTitle ? `Back to ${projectTitle}` : 'Back to project'}
               className="flex items-center justify-center sm:justify-start gap-1.5 w-10 h-10 sm:w-auto sm:h-auto sm:-ml-1.5 sm:px-1.5 sm:py-1 rounded-md text-fg-2 hover:text-fg sm:hover:bg-surface-2 cursor-pointer touch-manipulation transition-colors"
             >
               <ArrowLeft className="size-[18px] sm:size-[15px] flex-shrink-0" />
-              <span className="hidden sm:inline whitespace-nowrap text-[15px] leading-[1.25]">{projectTitle ?? 'Project'}</span>
+              <span data-morph-part="project" className="hidden sm:inline-block whitespace-nowrap text-[15px] leading-[1.25]">{projectTitle ?? 'Project'}</span>
             </button>
           )}
           {projectId && <ChevronRight aria-hidden className="hidden sm:block size-[14px] text-fg-3 flex-shrink-0 -ml-1" />}
         </div>
 
         {/* What this session is about, wrapping to a second line rather than cut off. A session with no title yet shows the brand on a phone, where the sidebar carrying it is hidden. */}
-        <h1
-          data-testid="conversation-title"
-          title={title ?? undefined}
-          className="min-w-0 flex-1 line-clamp-2 break-words text-[14.5px] sm:text-[15px] font-medium leading-[1.25] text-fg"
-        >
-          {title ?? (
-            <span className="flex sm:hidden items-center gap-2" aria-label="Lattice">
-              <LatticeLogo size={20} interactive={false} colorScheme="gradient" />
-              <span className="wordmark text-[14px] text-fg-2">lattice</span>
-            </span>
-          )}
-        </h1>
+        {projectId && workerCube && (
+          <span data-morph-part="cube" data-testid="conversation-worker-cube" className="flex h-5 w-5 flex-shrink-0 items-center justify-center text-fg-3">
+            <SessionStateIcon state={workerCube.working ? { kind: 'working', level: 1 } : { kind: 'idle' }} variant="session" glyph={workerGlyph({ model: workerCube.model ?? null })} size={18} />
+          </span>
+        )}
+        {/* The title hugs its text inside the space it is given, so it can travel to and from a worker's row. */}
+        <div className="min-w-0 flex-1">
+          <h1
+            data-testid="conversation-title"
+            data-morph-part={projectId ? 'title' : 'project'}
+            title={title ?? undefined}
+            className="w-fit max-w-full line-clamp-2 break-words text-[14.5px] sm:text-[15px] font-medium leading-[1.25] text-fg"
+          >
+            {title ?? (
+              <span className="flex sm:hidden items-center gap-2" aria-label="Lattice">
+                <LatticeLogo size={20} interactive={false} colorScheme="gradient" />
+                <span className="wordmark text-[14px] text-fg-2">lattice</span>
+              </span>
+            )}
+          </h1>
+        </div>
 
         <div className="flex items-center gap-0.5 flex-shrink-0">
           <span className="hidden sm:inline mr-1.5"><Contained name="PlanUsage"><PlanUsageControl /></Contained></span>
@@ -300,6 +333,20 @@ export function ConversationHeader({
           </button>
           {undoHere && <span className="hidden sm:inline-flex"><UndoButton pending={undoHere} onUndo={undoNow} variant="icon" /></span>}
 
+          {annotate.enabled && <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                onClick={annotate.start}
+                aria-label="Annotate the screen"
+                data-testid="header-annotate"
+                className={`hidden sm:block ${iconBtn}`}
+              >
+                <Crosshair className="size-4" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>Annotate the screen ({isApplePlatform() ? '⌥' : 'Alt'} A)</TooltipContent>
+          </Tooltip>}
           {/* Same panel icon as the sidebar's toggle, held open-styled while the panel shows. A session with no right panel (a worker) shows no panel control. */}
           {onToggleInsightsPanel && (
             <Tooltip>
@@ -334,15 +381,8 @@ export function ConversationHeader({
                   className={`relative flex items-center justify-center w-10 h-10 sm:w-auto sm:h-auto ${iconBtn} touch-manipulation ${menuOpen ? 'text-fg bg-surface' : ''}`}
                   aria-label={usageAlert ? `More, usage ${usageAlert === 'rose' ? 'used up or nearly' : 'runs out before the reset'}` : 'More'}
                 >
-                  <MoreHorizontal className="size-5 sm:size-4" />
-                  {/* Phone only: the usage rings live in this menu, so a dot on its button says they need a look. */}
-                  {usageAlert && (
-                    <span
-                      data-testid="usage-alert-dot"
-                      aria-hidden
-                      className={`sm:hidden absolute right-2 top-2 size-2 rounded-full ring-2 ring-bg ${usageAlert === 'rose' ? 'bg-rose-400' : 'bg-amber-400'}`}
-                    />
-                  )}
+                  {/* Phone only: the usage marks live in this menu, so its icon takes their tone when they need a look. */}
+                  <MoreHorizontal data-usage-alert={usageAlert ?? undefined} className={`size-5 sm:size-4 ${usageAlert === 'rose' ? 'text-rose-300 sm:text-inherit' : usageAlert === 'amber' ? 'text-amber-400 sm:text-inherit' : ''}`} />
                 </button>
               </PopoverTrigger>
               <PopoverContent
@@ -350,7 +390,7 @@ export function ConversationHeader({
                 sideOffset={8}
                 onOpenAutoFocus={(event) => event.preventDefault()}
                 onCloseAutoFocus={(event) => event.preventDefault()}
-                className="w-64 max-w-[calc(100vw-24px)] p-1.5 bg-surface border border-line rounded-lg shadow-none z-[100]"
+                className="w-72 sm:w-64 max-w-[calc(100vw-24px)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-1.5 bg-surface border border-line rounded-lg shadow-none z-[100]"
               >
                 {menuRows}
               </PopoverContent>

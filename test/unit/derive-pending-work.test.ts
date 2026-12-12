@@ -48,6 +48,15 @@ describe('derivePendingWork', () => {
     expect(derivePendingWork(events)).toBe('background_task');
   });
 
+  it('keeps reporting a command Claude moved to the background past its timeout', () => {
+    const events = [
+      taskStarted('t1', 'local_bash'),
+      event('task:updated', { taskId: 't1', patch: { is_backgrounded: true } }),
+      event('turn:end', {}),
+    ];
+    expect(derivePendingWork(events)).toBe('background_task');
+  });
+
   it('reports a running subagent, which deriveBackgroundTasks deliberately ignores', () => {
     const events = [taskStarted('t1', 'local_agent'), event('turn:end', {})];
     expect(derivePendingWork(events)).toBe('subagent');

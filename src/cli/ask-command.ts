@@ -44,6 +44,10 @@ export const ASK_USAGE = `  lattice ask "<question>" --session <conv-id> [--thre
       - --image inline for visual/UI choices (one captioned --image per option
         when comparing layouts or mockups);
       - one decision per card (split unrelated calls into separate asks).
+      Quote text containing a $ amount with single quotes ('~$16 more') or
+      write \\$16: in double quotes your shell replaces $16 with a parameter
+      (empty in zsh, "6" in bash), and Lattice refuses an amount left with
+      no number.
       The card replaces the closing question in your message; do not ask it in
       prose as well. If the user writes to the thread while the card is open,
       their message settles it; if you still need their call after that, ask

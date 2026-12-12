@@ -4,6 +4,7 @@ import { Puzzle } from 'lucide-react';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { pluginPagePath, usePlugins, type PluginLink } from './PluginsContext';
 import { parseBadgeCount, partitionPluginLinks } from './plugin-sidebar-placement';
+import { NavIcon, navRingClass } from '../components/shared/NavCount';
 
 export function PluginLinkRow({ link, onNavigate }: { link: PluginLink; onNavigate: () => void }): JSX.Element {
   const navigate = useNavigate();
@@ -12,6 +13,7 @@ export function PluginLinkRow({ link, onNavigate }: { link: PluginLink; onNaviga
   const badge = link.useBadge?.() ?? null;
   const Icon = link.icon ?? Puzzle;
   const active = pathname === to;
+  const count = parseBadgeCount(badge);
   return (
     <button
       onClick={() => {
@@ -19,17 +21,24 @@ export function PluginLinkRow({ link, onNavigate }: { link: PluginLink; onNaviga
         onNavigate();
       }}
       data-testid={`sidebar-plugin-${link.pluginId}`}
+      aria-label={count > 0 ? `${link.label}, ${count} waiting` : undefined}
       aria-current={active ? 'page' : undefined}
-      className={`flex w-full items-center justify-between gap-2 px-2 py-1.5 rounded-sm text-sm transition-colors cursor-pointer ${
+      className={`nav-row flex w-full items-center justify-between gap-2 px-2 py-1.5 rounded-sm text-sm transition-colors cursor-pointer ${navRingClass(active)} ${
         active ? 'bg-surface-2 text-fg' : 'text-fg-2 hover:text-fg hover:bg-surface'
       }`}
     >
       {/* The icon sits in the cards' 28px icon column so labels line up with the rows below. */}
       <span className="flex items-center gap-2.5 min-w-0">
-        <span className="flex w-7 shrink-0 justify-center"><Icon size={16} className={active ? 'text-fg-2' : 'text-fg-3'} /></span>
-        <span className="truncate">{link.label}</span>
+        {/* A count is something waiting on you, so it wears the same coral badge as Inbox. */}
+        <span className="flex w-7 shrink-0 justify-center">
+          <NavIcon n={count} tone="attention">
+            <Icon size={16} className={count > 0 ? 'text-[#d6d3d1]' : active ? 'text-fg-2' : 'nav-row-dim text-fg-3'} />
+          </NavIcon>
+        </span>
+        <span className={`truncate ${count > 0 ? 'text-fg font-medium' : ''}`}>{link.label}</span>
       </span>
-      {badge ? <span className="shrink-0 font-mono text-[11px] text-accent">{badge}</span> : null}
+      {/* A badge that is not a number (a word or symbol) keeps its own spot at the row's end. */}
+      {badge && count === 0 ? <span className="shrink-0 font-mono text-[11px] text-accent">{badge}</span> : null}
     </button>
   );
 }

@@ -1,7 +1,16 @@
-import { useEffect, type Dispatch, type RefObject, type SetStateAction } from 'react';
+import { useEffect, useRef, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import { countContentBlocks } from './block-budget';
 import { BLOCK_BUDGET_STEP } from './message-list-constants';
 import type { ChatMessage } from '../../types';
+
+/** Space above a target too tall to centre, so its first line is not under the view's top edge. */
+const TALL_TARGET_MARGIN_PX = 24;
+
+/** How long the target stays highlighted, and held in place while its images load. */
+const JUMP_SETTLE_MS = 2000;
+
+/** How long a jump waits for its target to render before calling it missing. */
+const MISSING_GRACE_MS = 1500;
 
 interface ReversedMessageItemLike {
   message: ChatMessage;
@@ -14,6 +23,8 @@ export function useJumpToMessage<T extends ReversedMessageItemLike>(params: {
   setBlockBudget: Dispatch<SetStateAction<number>>;
   scrollContainerRef: RefObject<HTMLDivElement | null>;
   onJumpHandled?: () => void;
+  /** Called when the target never appears among the rendered messages. */
+  onJumpMissing?: () => void;
   blockBudgetStep?: number;
 }): void {
   const {
@@ -23,8 +34,16 @@ export function useJumpToMessage<T extends ReversedMessageItemLike>(params: {
     setBlockBudget,
     scrollContainerRef,
     onJumpHandled,
+    onJumpMissing,
     blockBudgetStep = BLOCK_BUDGET_STEP,
   } = params;
+  // When the target was first looked for and not found: the messages built from
+  // freshly loaded history can land a render or two after the jump is asked for.
+  const missingSince = useRef<{ id: string; at: number } | null>(null);
+  // Stops holding the last jump's target in place: called when the reader
+  // takes the scroll, a newer jump lands, or the list goes away.
+  const releaseSettle = useRef<(() => void) | null>(null);
+  useEffect(() => () => releaseSettle.current?.(), []);
 
   useEffect(() => {
     if (!jumpToMessageId) return;
@@ -32,7 +51,14 @@ export function useJumpToMessage<T extends ReversedMessageItemLike>(params: {
     const targetIndex = reversedItems.findIndex(
       (item) => (item.message.messageId || item.message.id) === jumpToMessageId
     );
-    if (targetIndex < 0) return;
+    if (targetIndex < 0) {
+      if (missingSince.current?.id !== jumpToMessageId) missingSince.current = { id: jumpToMessageId, at: Date.now() };
+      const wait = MISSING_GRACE_MS - (Date.now() - missingSince.current.at);
+      if (wait <= 0) { missingSince.current = null; onJumpMissing?.(); return; }
+      const timer = setTimeout(() => { missingSince.current = null; onJumpMissing?.(); }, wait);
+      return () => clearTimeout(timer);
+    }
+    missingSince.current = null;
 
     if (targetIndex >= visibleCount) {
       let blocks = 0;
@@ -53,19 +79,48 @@ export function useJumpToMessage<T extends ReversedMessageItemLike>(params: {
       const target = container.querySelector(`[data-message-id="${escapedId}"]`) as HTMLElement | null;
       if (!target) return;
 
-      const containerRect = container.getBoundingClientRect();
-      const targetRect = target.getBoundingClientRect();
-      const targetCenter = targetRect.top + targetRect.height / 2;
-      const containerCenter = containerRect.top + containerRect.height / 2;
-      const scrollOffset = targetCenter - containerCenter;
-
-      container.scrollTo({
-        top: container.scrollTop + scrollOffset,
-        behavior: 'smooth',
-      });
+      // Centred, unless it is taller than the view: then its top sits just
+      // below the top edge, so the reader starts it at its beginning.
+      const align = (behavior: ScrollBehavior) => {
+        const containerRect = container.getBoundingClientRect();
+        const targetRect = target.getBoundingClientRect();
+        const scrollOffset = targetRect.height > containerRect.height - 2 * TALL_TARGET_MARGIN_PX
+          ? targetRect.top - containerRect.top - TALL_TARGET_MARGIN_PX
+          : targetRect.top + targetRect.height / 2 - (containerRect.top + containerRect.height / 2);
+        // A far target lands at once: smooth-scrolling 80,000px of history took
+        // about two seconds to arrive. A near one still glides, so the reader sees where it is.
+        container.scrollTo({
+          top: container.scrollTop + scrollOffset,
+          behavior: behavior === 'smooth' && Math.abs(scrollOffset) > container.clientHeight * 2 ? 'auto' : behavior,
+        });
+      };
+      releaseSettle.current?.();
+      align('smooth');
+      // Images in the target load after it is placed and grow it; keep it in
+      // place while they settle, for as long as the highlight shows, unless
+      // the reader scrolls or a newer jump takes over.
+      if (typeof ResizeObserver !== 'undefined') {
+        let first = true; // The observer reports the current size at once; only growth after that moves it.
+        const settle = new ResizeObserver(() => { if (first) first = false; else align('auto'); });
+        settle.observe(target);
+        const intents = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
+        // Marks the list while the jump holds its target, so the reading-line
+        // anchor in use-scroll-management stands aside instead of correcting it.
+        container.dataset.aligningJump = '';
+        const release = () => {
+          delete container.dataset.aligningJump;
+          settle.disconnect();
+          clearTimeout(timer);
+          for (const type of intents) container.removeEventListener(type, release);
+          if (releaseSettle.current === release) releaseSettle.current = null;
+        };
+        const timer = setTimeout(release, JUMP_SETTLE_MS);
+        for (const type of intents) container.addEventListener(type, release, { passive: true });
+        releaseSettle.current = release;
+      }
 
       target.classList.add('jump-highlight');
-      setTimeout(() => target.classList.remove('jump-highlight'), 2000);
+      setTimeout(() => target.classList.remove('jump-highlight'), JUMP_SETTLE_MS);
 
       onJumpHandled?.();
     });
@@ -78,6 +133,7 @@ export function useJumpToMessage<T extends ReversedMessageItemLike>(params: {
     setBlockBudget,
     scrollContainerRef,
     onJumpHandled,
+    onJumpMissing,
     blockBudgetStep,
   ]);
 }

@@ -37,6 +37,7 @@ import { readProjectState } from './project-state.js';
 import { enqueueInboxItem } from './session-inbox.js';
 import { handOverNow } from './immediate-delivery.js';
 import { noteUserSent } from './project-needs-you.js';
+import { noteInboxChanged } from './session-status-changes.js';
 
 const logger = createLogger('HeldReplies');
 
@@ -82,6 +83,8 @@ export function holdReply(coordinator: string, target: ReplyTarget, rawText: str
   const thread = check(coordinator, target, text);
   const data: ReplyHeldData = { id: randomUUID(), target, text, until: Date.now() + REPLY_HOLD_MS, ...(thread !== undefined ? { thread } : {}) };
   append(coordinator, REPLY_HELD_EVENT, data);
+  // A held answer or dismissal takes its question off the Inbox; Undo puts it back.
+  if (target.kind !== 'thread') noteInboxChanged(coordinator);
   schedule(coordinator, data.id, data.until);
   return { id: data.id, until: data.until };
 }
@@ -94,6 +97,7 @@ export function undoReply(coordinator: string, id: string): void {
   clearTimeout(timers.get(id));
   timers.delete(id);
   append(coordinator, REPLY_UNDONE_EVENT, { id });
+  if (reply.target.kind !== 'thread') noteInboxChanged(coordinator);
 }
 
 function schedule(coordinator: string, id: string, until: number): void {

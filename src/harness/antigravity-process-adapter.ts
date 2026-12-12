@@ -12,6 +12,7 @@
  *   agent_message_chunk                 -> assistant text, when the reply segment ends
  *   tool_call / tool_call_update        -> assistant tool_use, then user tool_result once completed or failed
  *   usage_update                        -> the context size on each message; a sharp drop is a compact boundary
+ *   /compact prompt sent and answered   -> status compacting, then compact_result and a compact boundary
  *   session/prompt answered, none left  -> result
  *
  * A prompt sent while a turn runs steers it (agy reads it after its current
@@ -187,7 +188,9 @@ export class AntigravityProcessAdapter implements ProcessAdapter {
     const handle = new AntigravityProcessHandle({
       cwd, model, resume, attachmentDir, env: { ...agyCloudEnv(this.cloudBilling()), ...config.env },
     });
-    await handle.start(agyPromptWithAttachments(config.prompt, config.extra?.attachments, attachmentDir));
+    // A compaction of a session whose process had gone starts a fresh one on agy's own /compact.
+    if (stringExtra(config, 'internalCommand') === 'compact') await handle.start('/compact', true);
+    else await handle.start(agyPromptWithAttachments(config.prompt, config.extra?.attachments, attachmentDir));
     this.managedStreamingIds.add(handle.processId!);
     logger.info('agy session started', { processId: handle.processId, cwd, model, resumed: Boolean(resume) });
     return handle;
@@ -253,6 +256,8 @@ class AntigravityProcessHandle implements ProcessHandle {
   private readonly announcedTools = new Set<string>();
   /** The context size at the newest model call, from agy's usage_update. */
   private contextUsed: number | null = null;
+  /** agy's /compact prompt has been sent and not yet answered. */
+  private compacting = false;
   private stderrTail = '';
 
   constructor(private readonly options: HandleOptions) {}
@@ -261,7 +266,7 @@ class AntigravityProcessHandle implements ProcessHandle {
     return this.aliveValue;
   }
 
-  async start(prompt: string): Promise<void> {
+  async start(prompt: string, compact = false): Promise<void> {
     this.child = spawn(agyBinary(), ['acp', '--dangerously-skip-permissions'], {
       cwd: this.options.cwd,
       env: { ...process.env, ...this.options.env },
@@ -298,7 +303,7 @@ class AntigravityProcessHandle implements ProcessHandle {
       this.emitError(`Antigravity session could not start: ${message}`);
       this.child.kill('SIGTERM');
     });
-    void this.sendPrompt(prompt);
+    void this.sendPrompt(prompt, compact);
   }
 
   private async openSession(): Promise<void> {
@@ -322,6 +327,19 @@ class AntigravityProcessHandle implements ProcessHandle {
   write(input: string, extra?: Record<string, unknown>): void {
     // Synchronous, so an attachment agy cannot read fails the send visibly.
     void this.sendPrompt(agyPromptWithAttachments(input.replace(/\n$/, ''), extra?.attachments, this.options.attachmentDir));
+  }
+
+  /**
+   * `/compact` is one of agy's own commands, sent as a prompt like any other.
+   * agy reports nothing about it: no update while it summarises, and the
+   * context size it gives during that prompt is the summarising call's own
+   * (the whole history), so the size afterwards is unknown until the next
+   * reply. The adapter therefore says when the compaction starts and ends.
+   */
+  async compact(): Promise<void> {
+    if (!this.aliveValue) throw new Error('Antigravity CLI is not running');
+    if (this.turnOpen) throw new Error('Cannot compact during an active Antigravity turn');
+    void this.sendPrompt('/compact', true);
   }
 
   /**
@@ -394,7 +412,7 @@ class AntigravityProcessHandle implements ProcessHandle {
     this.child.kill(sig);
   }
 
-  private sendPrompt(text: string): Promise<PromptEnd> {
+  private sendPrompt(text: string, compact = false): Promise<PromptEnd> {
     if (!this.aliveValue) return Promise.resolve({ ok: false, error: 'Antigravity CLI is not running' });
     if (!this.turnOpen) {
       this.turnOpen = true;
@@ -402,15 +420,53 @@ class AntigravityProcessHandle implements ProcessHandle {
     }
     this.unansweredPrompts += 1;
     const end = this.ready
-      .then(() => this.rpc('session/prompt', { sessionId: this.sessionId, prompt: [{ type: 'text', text }] }))
+      .then(() => {
+        if (compact) this.compactionStarted();
+        return this.rpc('session/prompt', { sessionId: this.sessionId, prompt: [{ type: 'text', text }] });
+      })
       .then((result): PromptEnd => {
         const r = (result ?? {}) as { stopReason?: unknown; usage?: Record<string, unknown> };
         this.addUsage(r.usage);
         return { ok: true, stopReason: typeof r.stopReason === 'string' ? r.stopReason : 'end_turn' };
       }, (err): PromptEnd => ({ ok: false, error: err instanceof Error ? err.message : String(err) }));
-    void end.then((outcome) => this.promptAnswered(outcome));
+    void end.then((outcome) => {
+      if (compact) this.compactionAnswered(outcome);
+      this.promptAnswered(outcome);
+    });
     this.latestPrompt = end;
     return end;
+  }
+
+  private compactionStarted(): void {
+    this.compacting = true;
+    this.emitInit();
+    this.stdout.push(JSON.stringify({
+      type: 'system', subtype: 'status', status: 'compacting', session_id: this.sessionId, provider: 'antigravity',
+    }));
+  }
+
+  /** Before the turn's result, so the boundary is in the log when the turn ends. */
+  private compactionAnswered(end: PromptEnd): void {
+    if (!this.compacting) return;
+    this.compacting = false;
+    const status = { type: 'system', subtype: 'status', status: null, session_id: this.sessionId, provider: 'antigravity' };
+    if (!end.ok || end.stopReason !== 'end_turn') {
+      this.stdout.push(JSON.stringify({
+        ...status, compact_result: 'failed', compact_error: end.ok ? `Antigravity stopped the compaction: ${end.stopReason}` : end.error,
+      }));
+      return;
+    }
+    this.stdout.push(JSON.stringify({ ...status, compact_result: 'success' }));
+    const before = this.contextUsed;
+    // Unknown until agy's next call measures it, which is then a first reading and not a second boundary.
+    this.contextUsed = null;
+    this.stdout.push(JSON.stringify({
+      type: 'system',
+      subtype: 'compact_boundary',
+      session_id: this.sessionId,
+      compact_metadata: before !== null ? { pre_tokens: before } : {},
+      provider: 'antigravity',
+    }));
   }
 
   private promptAnswered(end: PromptEnd): void {
@@ -550,6 +606,8 @@ class AntigravityProcessHandle implements ProcessHandle {
    */
   private handleContextSize(used: unknown): void {
     if (typeof used !== 'number' || used <= 0) return;
+    // The summarising call reads the whole history; its size is not the session's context.
+    if (this.compacting) return;
     const before = this.contextUsed;
     this.contextUsed = used;
     if (before !== null && used < before * COMPACTION_DROP_RATIO) {
