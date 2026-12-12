@@ -60,12 +60,15 @@ describe('a background task whose process is gone', () => {
     seed(db, 'conv-waiting', WAITING);
     // Finished before the restart: nothing to lose.
     seed(db, 'conv-finished', [...WAITING, { seq: 6, type: 'task:notification', data: { taskId: 'b1' } }]);
+    // Moved to the background past its timeout: a patch with no status, still running.
+    seed(db, 'conv-auto-backgrounded', [...WAITING, { seq: 6, type: 'task:updated', data: { taskId: 'b1', patch: { is_backgrounded: true } } }]);
     // Started in an earlier process that already ended: not this process's work.
     seed(db, 'conv-earlier', [...WAITING, { seq: 6, type: 'run:end', data: { reason: 'completed' } }]);
 
     const result = runStartupRecoverySweep(new SessionManager({ spawn: () => { throw new Error('no spawn'); } }, { logger: quiet, storage }), storage);
 
-    expect(result.lostTaskSessions).toBe(1);
+    expect(result.lostTaskSessions).toBe(2);
+    expect(lastRunEnd(storage.read('conv-auto-backgrounded', { afterSeq: 0 }))).toMatchObject({ reason: 'process_lost' });
     const events = storage.read('conv-waiting', { afterSeq: 0 });
     expect(lastRunEnd(events)).toMatchObject({
       reason: 'process_lost',

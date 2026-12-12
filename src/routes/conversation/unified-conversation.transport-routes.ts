@@ -16,7 +16,7 @@ import { getEventStorage } from '@/harness/event-message-reader.js';
 import { readSeedActivityMessages } from '@/services/sessions/recent-activity-messages.js';
 import { getWorkerActivityService } from '@/services/sessions/worker-activity.js';
 import { jobWatch } from '@/services/sessions/job-watch.js';
-import { onStatusChanged } from '@/services/sessions/session-status-changes.js';
+import { onInboxChanged, onStatusChanged } from '@/services/sessions/session-status-changes.js';
 
 const logger = createLogger('UnifiedConversationTransportRoutes');
 
@@ -170,6 +170,7 @@ export function registerUnifiedConversationTransportRoutes(
       getWorkerActivityService().off('changed', onWorkerActivity);
       jobWatch().store.changes.off('changed', onJobChanged);
       offStatusChanged();
+      offInboxChanged();
     };
 
     req.on('close', cleanup);
@@ -209,6 +210,11 @@ export function registerUnifiedConversationTransportRoutes(
     // starting or ending; this tells the client to refetch the status.
     const offStatusChanged = onStatusChanged((sessionId) => {
       res.write(`data: ${JSON.stringify({ type: 'session-status-changed', sessionId, timestamp: Date.now() })}\n\n`);
+    });
+    // A question shown, answered, settled, dismissed, withdrawn, held or
+    // taken back; this tells the client to read the Inbox again.
+    const offInboxChanged = onInboxChanged((sessionId) => {
+      res.write(`data: ${JSON.stringify({ type: 'inbox-changed', sessionId, timestamp: Date.now() })}\n\n`);
     });
 
     // A worker's activity line changes inside the worker's session, which the

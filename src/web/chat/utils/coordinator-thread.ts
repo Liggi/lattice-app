@@ -19,6 +19,7 @@
  * original id so annotations and jump targets still resolve.
  */
 
+import { emptyToolCallCounts, summariseToolCalls, tallyToolCall, toolCallHint, toolCallKind, type ToolCallCounts } from '@liggi/agent-ui-toolkit';
 import type { RenderItem } from '../hooks/useHarnessSession';
 import { isBlankText } from './blank-text';
 import type { DisplayContentBlock } from '../types';
@@ -51,51 +52,14 @@ function isConversation(block: DisplayContentBlock): boolean {
   return block.type === 'text' || (block.type === 'tool_use' && WAITS_ON_USER.has((block as { name?: string }).name ?? ''));
 }
 
-const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'WebFetch', 'WebSearch', 'ToolSearch', 'ListMcpResourcesTool', 'ReadMcpResourceTool']);
-const EDIT_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'ApplyPatch']);
-const SHELL_TOOLS = new Set(['Bash', 'shell', 'exec_command']);
-
-interface Counts { commands: number; reads: number; edits: number; other: number; thinking: number }
-
-function plural(n: number, one: string, many = `${one}s`): string {
-  return `${n} ${n === 1 ? one : many}`;
-}
-
-/**
- * What a finished fold contains. Past tense is a claim of completion, so this
- * is only ever used on a historical fold; thinking gets the neutral
- * "Reasoning" rather than "Thought it through", which read as a verdict on
- * work that was in fact still going.
- */
-function summarise(counts: Counts): string {
-  const parts: string[] = [];
-  if (counts.commands > 0) parts.push(`ran ${plural(counts.commands, 'command')}`);
-  if (counts.reads > 0) parts.push(`read ${plural(counts.reads, 'file')}`);
-  if (counts.edits > 0) parts.push(`edited ${plural(counts.edits, 'file')}`);
-  if (counts.other > 0) parts.push(`${plural(counts.other, 'other tool call')}`);
-  if (parts.length === 0 && counts.thinking > 0) parts.push('reasoning');
-  const text = parts.join(', ') || 'worked';
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
-
 /** The detail line for a tool call: the command, the path, the pattern. */
 function hintFor(block: DisplayContentBlock): string | null {
   if (block.type !== 'tool_use') return null;
-  const name = (block as { name?: string }).name ?? '';
-  const input = ((block as { input?: Record<string, unknown> }).input ?? {}) as Record<string, unknown>;
-  if (SHELL_TOOLS.has(name)) {
-    const command = commandOf(block) ?? '';
-    // A login-shell wrapper (`/bin/zsh -lc '…'`) is how Codex runs everything; show the command inside it.
-    const inner = command.match(/^\S*\/(?:zsh|bash|sh)\s+-l?c\s+(?:'([\s\S]*)'|"([\s\S]*)"|([\s\S]*))$/);
-    const shown = (inner ? (inner[1] ?? inner[2] ?? inner[3]) : command).trim();
-    return shown.split('\n')[0] || name;
-  }
-  const path = typeof input.file_path === 'string' ? input.file_path : typeof input.path === 'string' ? input.path : null;
-  const pattern = typeof input.pattern === 'string' ? input.pattern : typeof input.query === 'string' ? input.query : null;
-  return [name, path ?? pattern].filter(Boolean).join(' ');
+  const { name, input } = block as { name?: string; input?: Record<string, unknown> };
+  return toolCallHint(name ?? '', input);
 }
 
-function count(items: readonly RenderItem[], counts: Counts): void {
+function count(items: readonly RenderItem[], counts: ToolCallCounts): void {
   for (const item of items) {
     if (item.kind === 'group') {
       counts.reads += item.group.toolCalls.length;
@@ -104,13 +68,7 @@ function count(items: readonly RenderItem[], counts: Counts): void {
     } else if (Array.isArray(item.message.content)) {
       for (const block of item.message.content) {
         if (block.type === 'thinking') counts.thinking += 1;
-        else if (block.type === 'tool_use') {
-          const name = (block as { name?: string }).name ?? '';
-          if (SHELL_TOOLS.has(name)) counts.commands += 1;
-          else if (READ_TOOLS.has(name)) counts.reads += 1;
-          else if (EDIT_TOOLS.has(name)) counts.edits += 1;
-          else counts.other += 1;
-        }
+        else if (block.type === 'tool_use') tallyToolCall(counts, (block as { name?: string }).name ?? '');
       }
     }
   }
@@ -121,12 +79,9 @@ interface Activity { label: string; hint: string | null }
 function activityFor(block: DisplayContentBlock): Activity | null {
   if (block.type === 'thinking') return { label: 'Thinking', hint: null };
   if (block.type !== 'tool_use') return null;
-  const name = (block as { name?: string }).name ?? '';
   const hint = hintFor(block);
-  if (SHELL_TOOLS.has(name)) return { label: 'Running a command', hint };
-  if (READ_TOOLS.has(name)) return { label: 'Reading', hint };
-  if (EDIT_TOOLS.has(name)) return { label: 'Editing', hint };
-  return { label: 'Working', hint };
+  const label = { command: 'Running a command', read: 'Reading', edit: 'Editing', other: 'Working' }[toolCallKind((block as { name?: string }).name ?? '')];
+  return { label, hint };
 }
 
 /** The newest thing in a fold: what to say it is doing while it still is. */
@@ -145,14 +100,14 @@ function latestActivity(items: readonly RenderItem[]): Activity | null {
 }
 
 function fold(items: RenderItem[]): FoldedItem {
-  const counts: Counts = { commands: 0, reads: 0, edits: 0, other: 0, thinking: 0 };
+  const counts = emptyToolCallCounts();
   count(items, counts);
   const first = items[0];
   const firstId = first.kind === 'group' ? first.group.id : first.kind === 'folded' ? first.id : first.message.messageId || first.message.id;
   return {
     kind: 'folded',
     id: `fold-${firstId}`,
-    summary: summarise(counts),
+    summary: summariseToolCalls(counts),
     latestHint: null,
     items,
     temporalState: 'historical',

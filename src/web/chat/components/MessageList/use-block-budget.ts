@@ -4,6 +4,9 @@ import { BLOCK_BUDGET_BASE, BLOCK_BUDGET_STEP } from './message-list-constants';
 import type { ChatMessage } from '../../types';
 import type { HydrationPhase } from '@liggi/agent-ui-harness/client';
 
+/** Group rows get a new message object on every render, so rows are matched by id. */
+const rowKey = (message: ChatMessage | undefined) => message?.messageId || message?.id;
+
 interface ReversedItemLike {
   message: ChatMessage;
 }
@@ -23,6 +26,12 @@ export function useBlockBudget<T extends ReversedItemLike>(params: {
   hydrationPhase: HydrationPhase;
   initialBudget?: number;
   budgetStep?: number;
+  /** While the reader is away from the live end, rows already shown are not
+   *  dropped from the top as the live reply adds blocks. Dropping them shrank
+   *  the list under the reader with every block, and once they were near the
+   *  top the load-more sentinel put them all back: the scrollbar crept and
+   *  jumped for as long as the reply streamed. */
+  keepShownRows?: boolean;
 }): {
   blockBudget: number;
   setBlockBudget: Dispatch<SetStateAction<number>>;
@@ -42,6 +51,7 @@ export function useBlockBudget<T extends ReversedItemLike>(params: {
     hydrationPhase,
     initialBudget = BLOCK_BUDGET_BASE,
     budgetStep = BLOCK_BUDGET_STEP,
+    keepShownRows = false,
   } = params;
 
   const [blockBudget, setBlockBudget] = useState(initialBudget);
@@ -118,10 +128,18 @@ export function useBlockBudget<T extends ReversedItemLike>(params: {
     };
   }, [scrollContainerRef, hasUserScrolled]);
 
-  const visibleCount = useMemo(
-    () => sliceByBlockBudget(reversedItems, blockBudget),
-    [reversedItems, blockBudget]
-  );
+  // The oldest row on screen after the last render.
+  const oldestShownRef = useRef<string | undefined>(undefined);
+  const visibleCount = useMemo(() => {
+    const count = sliceByBlockBudget(reversedItems, blockBudget);
+    const oldestShown = oldestShownRef.current;
+    if (!keepShownRows || !oldestShown) return count;
+    const shownAt = reversedItems.findIndex((item) => rowKey(item.message) === oldestShown);
+    return Math.max(count, shownAt + 1);
+  }, [reversedItems, blockBudget, keepShownRows]);
+  useEffect(() => {
+    oldestShownRef.current = rowKey(reversedItems[visibleCount - 1]?.message);
+  }, [reversedItems, visibleCount]);
   const visibleReversedItems = useMemo(
     () => reversedItems.slice(0, visibleCount),
     [reversedItems, visibleCount]

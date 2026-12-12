@@ -24,6 +24,12 @@ jobs:
         run: pnpm typecheck
       - name: Lint
         run: pnpm lint
+      - name: Hook constructor guard
+        run: pnpm lint:hook-constructors
+      - name: Publishable dependency check
+        run: node scripts/check-publishable-deps.js
+      - name: Documentation drift check
+        run: pnpm check:docs
       - name: App unit tests
         run: pnpm test:unit
       - name: Harness and toolkit tests

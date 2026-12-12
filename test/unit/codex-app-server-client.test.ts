@@ -4,6 +4,7 @@ import { describe, expect, it, vi, afterEach } from 'vitest';
 vi.mock('../../src/services/infrastructure/agent-skills.js', () => ({ codexSkillsRoot: () => os.tmpdir() }));
 
 import { CodexAppServerClient } from '../../src/services/process/codex-app-server-client.js';
+import { ConfigService } from '../../src/services/infrastructure/config-service.js';
 
 type ClientInternals = {
   child: {
@@ -72,6 +73,30 @@ describe('CodexAppServerClient', () => {
       persistExtendedHistory: false,
       config: { model_reasoning_effort: 'xhigh' },
     });
+  });
+
+  it('points to Settings instead of silently using the plan if the API key is missing', async () => {
+    vi.spyOn(ConfigService.getInstance(), 'getConfig').mockReturnValue({} as ReturnType<ConfigService['getConfig']>);
+    const client = new CodexAppServerClient('test-client', '/tmp');
+    const ensureStarted = vi.spyOn(client, 'ensureStarted').mockResolvedValue(undefined);
+    const options = { cwd: '/tmp', model: 'gpt-6.3-astra', reasoningEffort: 'high' };
+    await expect(client.startThread(options)).rejects.toThrow('Settings → Models → OpenAI');
+    await expect(client.resumeThread('thread-1', options)).rejects.toThrow('Settings → Models → OpenAI');
+    expect(ensureStarted).not.toHaveBeenCalled();
+  });
+
+  it('selects the API provider on both start and resume for Astra 6.3', async () => {
+    vi.spyOn(ConfigService.getInstance(), 'getConfig').mockReturnValue({ openai: { apiKey: 'fixture' } } as ReturnType<ConfigService['getConfig']>);
+    const client = new CodexAppServerClient('test-client', '/tmp');
+    vi.spyOn(client, 'ensureStarted').mockResolvedValue(undefined);
+    const rpc = vi.fn().mockResolvedValue({});
+    (client as unknown as { rpc: typeof rpc }).rpc = rpc;
+    const options = { cwd: '/tmp', model: 'gpt-6.3-astra', reasoningEffort: 'max' };
+    await client.startThread(options);
+    await client.resumeThread('thread-1', options);
+    const selection = expect.objectContaining({ model: options.model, modelProvider: 'openai_api' });
+    expect(rpc).toHaveBeenCalledWith('thread/start', selection);
+    expect(rpc).toHaveBeenCalledWith('thread/resume', selection);
   });
 
   it('acknowledges the initialize response, then gives Codex the Lattice skills root', async () => {

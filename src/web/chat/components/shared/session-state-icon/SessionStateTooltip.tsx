@@ -18,7 +18,7 @@ const capitalised = (text: string) => text.charAt(0).toUpperCase() + text.slice(
 function workerName(project: UnifiedConversationSummary, c: UnifiedConversationSummary): string {
   return project.projectWorkerTasks?.[c.conversationId]
     || c.customName?.trim() || c.insights?.context?.mission || c.insights?.purpose
-    || c.initialPromptPreview?.split('\n')[0] || c.conversationId.slice(0, 12);
+    || c.topic?.trim() || 'New session';
 }
 
 /** A project's Working on line; for a session, its purpose when that says more than its name. */

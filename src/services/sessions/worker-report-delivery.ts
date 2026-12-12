@@ -222,6 +222,15 @@ async function deliverIfWorker(workerConversationId: string): Promise<void> {
         parent,
         error: failure,
       });
+      if (conversationService.getConversation(parent)?.coordinator) {
+        enqueueInboxItem({
+          sessionId: parent,
+          source: 'worker-failed',
+          worker: workerConversationId,
+          text: `Compaction failed on worker ${workerConversationId} (${failure}). Its context was not compacted; it may need a fresh worker if it approaches the context limit.`,
+        });
+        await drainInbox(parent);
+      }
       return;
     }
     logger.info('Worker turn ended without a reply; nothing to deliver', {

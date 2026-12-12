@@ -73,6 +73,7 @@ import {
   RIDE_ALONG_SOURCES,
 } from '../../types/inbox.js';
 import { latticeCli } from './pickup-prompts.js';
+import { ConversationService } from './conversation-service.js';
 import { withTurnAdmission, type TurnAdmission } from './turn-admission.js';
 import { userName, UserName } from '../user-profile.js';
 import { reportThreadPrompt } from './project-state.js';
@@ -638,6 +639,7 @@ function renderItem(row: InboxRow, cli: string, batched: boolean): string {
     // A permission request carries its own header, likewise.
     case 'reaction':
     case 'worker-stopped':
+    case 'worker-failed':
     case 'worker-permission':
     case 'decision':
     case 'explain':
@@ -914,8 +916,37 @@ function noteDeliveryFailure(sessionId: string, reason: string): ReturnType<Retr
     logger.warn('Retry circuit opened; automatic inbox drains stopped', { sessionId, failures, reason });
     const manager = getHarnessSessionManager();
     if (manager) appendCustomHarnessEvent(manager, sessionId, RETRY_CIRCUIT_OPEN_EVENT, { reason, failures } satisfies RetryCircuitOpenData);
+    notifyCoordinatorOfTrippedCircuit(sessionId, failures, reason);
   }
   return verdict;
+}
+
+/** Tell a worker's coordinator once when its retry circuit trips, so silent worker loops surface. */
+function notifyCoordinatorOfTrippedCircuit(workerConversationId: string, failures: number, reason: string): void {
+  try {
+    const service = ConversationService.getInstance();
+    const parent = service.getConversation(workerConversationId)?.pickedUpFrom;
+    if (!parent || parent === workerConversationId) return;
+    if (!service.getConversation(parent)?.coordinator) return;
+    enqueueInboxItem({
+      sessionId: parent,
+      source: 'worker-failed',
+      worker: workerConversationId,
+      text: `Worker ${workerConversationId} hit ${failures} consecutive failures (${reason}) and its retry circuit opened. Automatic deliveries to it are paused until it is retried, messaged by ${userName()}, or replaced with a fresh worker.`,
+    });
+    void drainInbox(parent).catch((err) => {
+      logger.warn('Failed to drain coordinator inbox after worker circuit trip', {
+        parent,
+        worker: workerConversationId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
+  } catch (err) {
+    logger.warn('Failed to notify coordinator of tripped worker retry circuit', {
+      worker: workerConversationId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
 }
 
 /** After a `run:error`: drain again after the backoff, or not at all once the circuit is open. */

@@ -360,6 +360,7 @@ export class ConfigService {
       'messageLifecycle',
       'plugins',
       'generation',
+      'features',
       'coordinator',
       'backgroundInference',
       'typesafe',
@@ -375,6 +376,7 @@ export class ConfigService {
       ...current,
       ...passthroughUpdates,
       generation: { ...current.generation, ...updates.generation },
+      ...(updates.features || current.features ? { features: { ...current.features, ...updates.features } } : {}),
       coordinator: { ...current.coordinator, ...updates.coordinator },
       backgroundInference: updates.backgroundInference
         ? { ...current.backgroundInference, ...updates.backgroundInference }
@@ -388,6 +390,8 @@ export class ConfigService {
       ...(updates.openai || current.openai ? { openai: { ...current.openai, ...updates.openai } } : {}),
       ...(updates.antigravity || current.antigravity ? { antigravity: { ...current.antigravity, ...updates.antigravity } } : {}),
       messageLifecycle: mergedMessageLifecycle,
+      // A list is replaced whole; omitted, the saved one stays.
+      ...(updates.plugins !== undefined ? { plugins: updates.plugins } : {}),
     };
 
     // Update in-memory config

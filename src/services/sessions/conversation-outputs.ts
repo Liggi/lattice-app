@@ -18,7 +18,9 @@ const SCAN_LIMIT = 20_000;
 /**
  * Outputs from events given newest first. Streamed text arrives as several
  * content events under one message id, so each message's text is rejoined
- * before it is read.
+ * before it is read. Message ids are the ones the chat renders
+ * (useHarnessSession's eventToMessage), so a note drawn from Outputs and a
+ * jump to the source reply land on the same message as in the chat.
  */
 export function outputsFromEvents(
   events: Iterable<RawEvent>,
@@ -26,26 +28,36 @@ export function outputsFromEvents(
   options: OutputCollectorOptions = {},
 ): ProjectOutputs {
   const collector = new OutputCollector(options);
-  let pending: { messageId: string; parts: string[] } | null = null;
+  let pending: { messageId: string; seq: number; parts: string[] } | null = null;
   const flush = () => {
-    if (pending) collector.add({ messageId: pending.messageId, text: pending.parts.reverse().join('') });
+    if (pending) collector.add({ messageId: pending.messageId, seq: pending.seq, text: pending.parts.reverse().join(''), source: 'reply' });
     pending = null;
   };
   let scanned = 0;
   for (const event of events) {
     if (++scanned > scanLimit || collector.full) break;
-    const data = (event.data ?? {}) as { messageId?: unknown; blocks?: unknown; text?: unknown };
+    const data = (event.data ?? {}) as { messageId?: unknown; blocks?: unknown; text?: unknown; worker?: unknown };
     if (event.type === 'worker:reported') {
       flush();
-      if (typeof data.text === 'string') collector.add({ messageId: `seq-${event.seq}`, text: data.text });
+      if (typeof data.text === 'string') {
+        collector.add({
+          messageId: `h-${event.seq}`,
+          seq: event.seq,
+          text: data.text,
+          source: 'report',
+          ...(typeof data.worker === 'string' ? { worker: data.worker } : {}),
+        });
+      }
       continue;
     }
     const blocks = Array.isArray(data.blocks) ? data.blocks as Array<{ type?: string; text?: unknown }> : [];
     const text = blocks.map((block) => (block.type === 'text' && typeof block.text === 'string' ? block.text : '')).join('');
     if (!text) continue;
-    const messageId = typeof data.messageId === 'string' ? data.messageId : `seq-${event.seq}`;
+    const messageId = typeof data.messageId === 'string' && data.messageId ? `h-${data.messageId}` : `h-${event.seq}`;
     if (pending && pending.messageId !== messageId) flush();
-    pending ??= { messageId, parts: [] };
+    pending ??= { messageId, seq: event.seq, parts: [] };
+    // Newest first: the last event seen is where the message starts.
+    pending.seq = event.seq;
     pending.parts.push(text);
   }
   flush();
@@ -70,8 +82,13 @@ export function imageStillShown(p: string, opts: TempImageCacheOptions = {}): bo
   return findCachedImage(p, opts) !== null;
 }
 
-export function readConversationOutputs(conversationId: string, opts: TempImageCacheOptions = {}): ProjectOutputs {
+export function readConversationOutputs(
+  conversationId: string,
+  opts: TempImageCacheOptions & { mode?: OutputCollectorOptions['mode'] } = {},
+): ProjectOutputs {
+  const { mode, ...cache } = opts;
   return outputsFromEvents(iterateEventsNewestFirst(conversationId, OUTPUT_EVENT_TYPES), SCAN_LIMIT, {
-    acceptImage: (p) => imageStillShown(p, opts),
+    acceptImage: (p) => imageStillShown(p, cache),
+    mode,
   });
 }

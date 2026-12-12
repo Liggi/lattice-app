@@ -119,3 +119,26 @@ function sourceCheckStep(cli: string): string[] {
     '  render again, and embed the PNG by its path once both checks pass.',
   ];
 }
+
+/**
+ * Compact preamble pointer to the shipped `lattice:figures` skill (which holds
+ * the full frame, figkit and `lattice-gallery` instructions). Keeps the
+ * trigger conditions and, for models that cannot read images, the safety rule
+ * against opening PNGs directly in the preamble.
+ */
+export function figuresPointerGuidance(
+  readsImages = true,
+  skillFilePath?: string,
+): string[] {
+  const where = skillFilePath
+    ? `\`lattice:figures\` (or read \`${skillFilePath}\`)`
+    : '`lattice:figures`';
+  return [
+    'Pictures & annotated screenshots',
+    '- Draw a picture when position carries meaning, and answer structural questions ("what are the entities?", "how do these relate?", "walk me through it") with a picture first (at most 5 flat boxes per figure). Never draw ASCII art.',
+    `- Before drawing a picture or writing a \`\`\`lattice-gallery\`\`\` screenshot/stepper fence, load ${where} for the rendering, sizing, and verification steps.`,
+    ...(!readsImages
+      ? ['- This session\'s model cannot read images: never open PNGs with Read or any other tool (once an image enters the transcript, later turns fail). Use the source-check and measured-box paths in the skill.']
+      : []),
+  ];
+}

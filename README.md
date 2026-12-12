@@ -34,13 +34,14 @@ There is no hosted service. Lattice is pre-release software.
 ## What's in the workspace
 
 - **Projects.** Each project's side panel shows its track (the steps agreed with you, and which one it is on), the workers and jobs running now, and the pull requests and releases it has shipped. Its Outputs shelf keeps the screenshots, diagrams and mockups the project's agents have shown you in one place, so you can find them again without scrolling back through chats.
-- **Inbox.** Decisions, go-aheads and alerts from every project, in one list. A coordinator asks with a card you can answer in one tap, and each card is checked before it reaches you, so a question you could not answer without opening the project is sent back to be rewritten.
+- **Inbox.** Decisions, go-aheads and alerts from every project, in one list. A coordinator asks with a card you can answer in one tap. Each card is checked on this machine for the basics before it reaches you. Turn on **Check agent questions** in Settings → Background and an Anthropic API call also reads each card cold, sending back a question you could not answer without opening the project.
 - **Jobs.** Long-running work an agent starts with `lattice run` shows in Jobs and in its project's panel, with live progress, recent output, why it is running and a Stop button.
-- **Search.** `⌘K` (Ctrl+K on Linux) jumps to any chat, project or page.
+- **Search.** `⌘K` (Ctrl+K on Linux) jumps to any chat, project or page. Turn on **Search past messages** in Settings → General and it also finds past messages, reports and project notes, from an index kept on this machine.
 - **Model & Effort.** The composer picks the model and how hard it thinks; Claude chats can change effort mid-conversation, and Antigravity chats take a thinking level.
-- **Plan usage.** Rings in the header show how much of your Claude plan and Gemini spend you have used, and whether you will run out before the reset.
+- **Usage.** The header shows your Claude and Gemini plan limits, and estimated Gemini and OpenAI API spend. Spend is compared with a budget only when you set one (see [Configuration](#configuration)). On a phone, open **More → Usage**.
 - **Rich replies.** Agents can show images, step through a series of annotated screenshots, and write maths, which renders as LaTeX.
 - **Margin notes.** Highlight a passage in a reply, or open an image and drag a box over part of it, and leave a note as you read. Your notes collect above the reply box and go back to the agent together in your next message, each tied to the words or the spot it is about.
+- **Screen notes (optional).** Turn on **Annotate the screen** in Settings → General to pin a note with a screenshot anywhere in Lattice (⌥A), queue it in Inbox and hand it to an agent to fix.
 - **Side chats.** In Claude chats, select a passage and ask a quick question about it in a side thread. The side chat stays out of the main conversation unless you choose to add it.
 
 <p align="center">
@@ -88,6 +89,8 @@ To work on Lattice itself, build it from a clone instead; see [Development](#dev
 1. **Sign in.** The start screen shows whether your providers are signed in. Click one that isn't to open **Settings → Models**, which lists Claude, OpenAI (Codex), Google (Antigravity) and Local. For Claude, **Connect** opens Claude Code's own sign-in in a terminal inside the page: tap the link it prints, sign in to Claude, then paste the code back at its prompt. The CLI does the exchange and keeps the login; Lattice only carries what you type, like a web terminal. Signing in from a terminal with `claude` or `codex login` works too, and **Sign in again** in a provider's menu renews an expired login the same way. You need one provider; Lattice works with any one of them on its own.
 
    Claude conversations run on that sign-in, that is, your Claude subscription. If you would rather be billed per token by Anthropic, set **Billing** on the Claude row to **API key** and save a key; it is stored on this machine and never shown again. The same key can power summaries and other background features, and saving it for those does not switch conversations to it unless you choose that. **Settings → Background** chooses where those background calls run.
+
+   For **Astra 6.3 (API)** or **Astra 6.2 (API)**, save an OpenAI API key under **Settings → Models → OpenAI**. These models bill the key, not your ChatGPT plan. If you set a budget (`openai.spendBudgetUsd`), it is a guide, not a cap or a monthly reset. Lattice estimates cumulative token costs from local Codex logs for its API sessions, including cache reads, standard cache writes and Fast mode. It excludes separate CLI runs, tool fees and other apps using the key. Missing logs can leave the estimate incomplete.
 2. **Set the folder.** Every session starts in one launch folder, your home folder until you change it under **Settings → General → Launch folder**. The default model for new sessions is set there too. Point it at the folder your projects live in; a coordinator finds the repositories under it. Agents read and change files there.
 3. **Start a project.** Click **+** next to **Projects** in the sidebar, pick the model its coordinator runs on, describe the outcome you want and send it.
 
@@ -148,6 +151,11 @@ Anyone on your tailnet who can open that address can run agents as you, so check
 | `server.defaultPermissionMode` | Claude permission mode: `default` (ask), `acceptEdits`, `bypassPermissions`, `plan`, `auto` |
 | `server.workerPermissionMode` | Permission mode for Claude workers a coordinator starts (default `auto`) |
 | `coordinator.provider` | `claude` or `codex`: which one the Coordinator choice starts on |
+| `features.screenAnnotations` | Annotate the screen: notes with screenshots on any page, and fixes from them (default off; Settings → General) |
+| `features.historySearch` | Index past messages on this machine so `⌘K` finds them (default off; Settings → General) |
+| `generation.questionCheck` | An Anthropic API call checks each agent question before it reaches Inbox (default off; Settings → Background) |
+| `openai.spendBudgetUsd` | Your budget in US dollars for Lattice's estimated OpenAI API spend; unset shows the spend alone |
+| `gemini.spendBudgetUsd` | Your budget in US dollars for estimated Gemini API spend over 30 days; unset shows the spend alone |
 | `feedback.enabled` | Whether you can send feedback about Lattice (default on; the switch in Settings → System) |
 | `feedback.collectorUrl` | Where feedback goes; a fork running its own feedback collector points this at it |
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { conversationItem, folderName, scoreItem, searchPalette, type PaletteItem } from '../../src/web/chat/components/CommandPalette/command-palette-search';
+import { conversationItem, folderName, pastWorkItem, scoreItem, searchPalette, type PaletteItem } from '../../src/web/chat/components/CommandPalette/command-palette-search';
 import type { UnifiedConversationSummary } from '../../src/web/chat/types';
 
 function conv(id: string, overrides: Partial<UnifiedConversationSummary> = {}): UnifiedConversationSummary {
@@ -15,10 +15,12 @@ function conv(id: string, overrides: Partial<UnifiedConversationSummary> = {}): 
 const action = (title: string): PaletteItem => ({ id: `action:${title}`, group: 'Actions', kind: 'action', title, target: { type: 'settings' } });
 
 describe('command palette search', () => {
-  it('names a conversation by its custom name, then mission, then first prompt', () => {
+  it('names a conversation by its custom name, then mission, else "New session" rather than the first prompt', () => {
     expect(conversationItem(conv('conv-a', { customName: 'Payments retry worker migration' })).title).toBe('Payments retry worker migration');
-    expect(conversationItem(conv('conv-b', { initialPromptPreview: 'fix the flaky test' })).title).toBe('fix the flaky test');
-    expect(conversationItem(conv('conv-c')).title).toBe('conv-c');
+    const unnamed = conversationItem(conv('conv-b', { initialPromptPreview: 'https://slack.com/archives/C1/p1' }));
+    expect(unnamed.title).toBe('New session');
+    expect(unnamed.keywords).toContain('https://slack.com/archives/C1/p1');
+    expect(conversationItem(conv('conv-c')).title).toBe('New session');
   });
 
   it('groups projects, sessions and archived work, with the folder as the subtitle', () => {
@@ -74,5 +76,13 @@ describe('command palette search', () => {
   it('keeps every archived match up to twenty', () => {
     const items = Array.from({ length: 30 }, (_, index) => conversationItem(conv(`conv-${index}`, { customName: `Archived thing ${index}` }), true));
     expect(searchPalette(items, 'archived')).toHaveLength(20);
+  });
+
+  it('places past work after every instant match and before archived work, as the index ranked it', () => {
+    const hit = (id: string) => pastWorkItem({ conversationId: id, messageId: `h-${id}`, seq: 4, kind: 'reply', at: 0, excerpt: '\u0001retry\u0002 budget', caption: null, archived: false, title: null, target: { messageId: `h-${id}`, seq: 4 } }, 'Payments');
+    const rows = searchPalette([conversationItem(conv('conv-a', { customName: 'Retry worker' })), conversationItem(conv('conv-b', { customName: 'Retry old' }), true)], 'retry', [hit('z'), hit('y')]);
+    expect(rows.map((r) => r.group)).toEqual(['Sessions', 'Past work', 'Past work', 'Archived']);
+    expect(rows.filter((r) => r.kind === 'hit').map((r) => r.id)).toEqual(['hit:z:h-z', 'hit:y:h-y']);
+    expect(rows[1].target).toEqual({ type: 'navigate', to: '/c/z?message=h-z&seq=4' });
   });
 });

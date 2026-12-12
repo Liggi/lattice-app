@@ -5,11 +5,13 @@ import {
   AddReactionButton as ToolkitAddReactionButton,
   ReactionChips as ToolkitReactionChips,
   ReactionSheet as ToolkitReactionSheet,
+  usePress,
   type ReactionGroup,
   type Reactor,
 } from '@liggi/agent-ui-toolkit';
 import { copyText } from '../../utils/copy-text';
 import { ANNOTATION_TOOLBAR_BUTTON } from '../MessageAnnotations/annotation-styles';
+import '../shared/carve/carve.css';
 
 /** What a reaction is on, as the agent will be told it. */
 export interface ReactionTarget {
@@ -215,34 +217,24 @@ function ReactionSheet({ target, onClose }: { target: ReactionTarget; onClose: (
  * React and Copy for the message a touch selection is in, shown beside
  * "Add note" in the bar the selection brings up. React is for the whole
  * message, like the desktop button; Copy copies the whole message (the iOS
- * menu already copies the selection). Acting on touchend, as the note pill
- * does: the tap would otherwise clear the selection and unmount the bar
- * before the click lands.
+ * menu already copies the selection). Each acts on the pointer's release, as
+ * the note pill does: the tap would otherwise clear the selection and unmount
+ * the bar before its click lands. A finger that slides off does nothing.
  */
 export function SelectionMessageActions({ messageId }: { messageId: string }): JSX.Element | null {
   const reactions = useReactions();
   const [copied, setCopied] = useState(false);
-  const touched = useRef(false);
   const entry = reactions?.actions.get(messageId);
-  if (!reactions || !entry) return null;
-  const onTap = (act: () => void) => ({
-    onMouseDown: (event: React.MouseEvent) => event.preventDefault(),
-    onTouchEnd: (event: React.TouchEvent) => {
-      event.preventDefault();
-      touched.current = true;
-      act();
-      window.setTimeout(() => { touched.current = false; }, 400);
-    },
-    onClick: () => {
-      if (!touched.current) act();
-    },
-    style: { touchAction: 'manipulation' as const, WebkitTapHighlightColor: 'transparent' },
-  });
   const copy = () => {
-    if (!copyText(entry.text)) return;
+    if (!entry || !copyText(entry.text)) return;
     setCopied(true);
     window.setTimeout(() => setCopied(false), 2000);
   };
+  const react = usePress(() => { if (entry?.reaction) reactions?.openSheet(entry.reaction); }, { on: 'release' });
+  const copyPress = usePress(copy, { on: 'release' });
+  if (!reactions || !entry) return null;
+  // Keeps the selection alive under a mouse press.
+  const keepSelection = { onMouseDown: (event: React.MouseEvent) => event.preventDefault() };
   return (
     <>
       {entry.reaction && (
@@ -251,8 +243,9 @@ export function SelectionMessageActions({ messageId }: { messageId: string }): J
           data-annotation-ui="true"
           data-testid="selection-react"
           aria-label="React to message"
-          className={ANNOTATION_TOOLBAR_BUTTON}
-          {...onTap(() => reactions.openSheet(entry.reaction as ReactionTarget))}
+          className={`tac-press ${ANNOTATION_TOOLBAR_BUTTON}`}
+          {...keepSelection}
+          {...react}
         >
           <SmilePlus size={20} className="flex-shrink-0" />
           React
@@ -263,8 +256,9 @@ export function SelectionMessageActions({ messageId }: { messageId: string }): J
         data-annotation-ui="true"
         data-testid="selection-copy-message"
         aria-label={copied ? 'Copied' : 'Copy whole message'}
-        className={ANNOTATION_TOOLBAR_BUTTON}
-        {...onTap(copy)}
+        className={`tac-press ${ANNOTATION_TOOLBAR_BUTTON}`}
+        {...keepSelection}
+        {...copyPress}
       >
         {copied ? <Check size={20} className="flex-shrink-0 text-emerald-400" /> : <Copy size={20} className="flex-shrink-0" />}
         {copied ? 'Copied' : 'Copy all'}
@@ -281,6 +275,35 @@ export function ReactionChips({ target, className = '', ringed = false }: { targ
   const props = useMessageReactionProps(target);
   if (!props) return null;
   return <ToolkitReactionChips {...props} singleUser ringed={ringed} className={className} />;
+}
+
+/**
+ * One of the user's messages as a bubble, with the agent's reactions to it set
+ * into the bubble's bottom-right corner: the corner is cut away around the
+ * chips (carve.css), and the bubble keeps room under its last line for them.
+ * Where the browser cannot cut the corner, the chips sit across the bottom
+ * edge instead, each ringed in the page colour. It is `data-peel`: the bubble a
+ * queued message is carried into when the session takes it (queue-peel.tsx).
+ */
+export function AgentReactedBubble({ messageId, className = '', children }: { messageId: string; className?: string; children: React.ReactNode }): JSX.Element {
+  const reactions = useReactions();
+  const count = (reactions?.agentReactionsFor(messageId) ?? NO_REACTIONS).length;
+  return (
+    <div
+      data-peel
+      className={`lattice-carve lattice-bubble ${className}`}
+      data-carve={count > 0 ? 'bottom-right' : undefined}
+      style={{ '--carve-chips': count } as React.CSSProperties}
+    >
+      <div className="lattice-carve__fill" aria-hidden="true" />
+      <div className="lattice-bubble__body px-3.5 py-2.5 text-sm leading-[1.55] text-fg">{children}</div>
+      {count > 0 && (
+        <div className="lattice-carve__badge">
+          <AgentReactionChips messageId={messageId} />
+        </div>
+      )}
+    </div>
+  );
 }
 
 /**

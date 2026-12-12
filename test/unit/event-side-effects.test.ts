@@ -13,7 +13,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { SessionEvent } from '@liggi/agent-ui-harness/protocol';
 import { createEventSideEffectsCallback } from '../../src/harness/event-side-effects.js';
-import { onStatusChanged } from '../../src/services/sessions/session-status-changes.js';
+import { onInboxChanged, onStatusChanged } from '../../src/services/sessions/session-status-changes.js';
 import {
   ActiveConversationRegistry,
   type ActiveConversation,
@@ -37,6 +37,11 @@ vi.mock('../../src/services/sessions/worker-report-delivery.js', () => ({
 const { wakeFromSleep } = vi.hoisted(() => ({ wakeFromSleep: vi.fn(() => false) }));
 vi.mock('../../src/services/sessions/session-info-service.js', () => ({
   SessionInfoService: { getInstance: () => ({ wakeFromSleep }) },
+}));
+
+const { shownAt } = vi.hoisted(() => ({ shownAt: new Map<string, number>() }));
+vi.mock('../../src/services/sessions/open-decision.js', () => ({
+  openDecision: (id: string) => (shownAt.has(id) ? { asked: { id: 'card' }, seq: 1, shownAt: shownAt.get(id) } : null),
 }));
 
 const { harnessStatus } = vi.hoisted(() => ({ harnessStatus: { value: 'idle' } }));
@@ -221,5 +226,26 @@ describe('createEventSideEffectsCallback — status-changed pushes', () => {
     onEvent(event('turn:end', 'conv-c', {}));
     off();
     expect(pushes).toEqual(['conv-a', 'conv-b', 'conv-b']);
+  });
+});
+
+describe('createEventSideEffectsCallback — inbox-changed pushes', () => {
+  it('pushes inbox-changed for the turn end that shows a question card, and for no other', () => {
+    const onEvent = createEventSideEffectsCallback(new ActiveConversationRegistry());
+    const pushes: string[] = [];
+    const off = onInboxChanged((id) => pushes.push(id));
+    const asking = event('turn:end', 'conv-asks', {});
+    shownAt.set('conv-asks', asking.timestamp);
+    onEvent(asking);
+    // A later turn end on the same session, with the card still open: nothing new waits on the user.
+    onEvent({ ...event('turn:end', 'conv-asks', {}), timestamp: asking.timestamp + 1 });
+    onEvent(event('turn:end', 'conv-quiet', {}));
+    onEvent(event('content', 'conv-asks', {}));
+    const failed = event('run:error', 'conv-fails', { message: 'boom' });
+    shownAt.set('conv-fails', failed.timestamp);
+    onEvent(failed);
+    off();
+    shownAt.clear();
+    expect(pushes).toEqual(['conv-asks', 'conv-fails']);
   });
 });

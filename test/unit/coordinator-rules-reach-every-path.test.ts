@@ -31,6 +31,8 @@ const { buildCoordinatorRestore } = await import('../../src/services/sessions/co
 /** The turn-ending rule and the archive rule, by the clause each turns on. */
 const ENDING_A_TURN = 'not when you have';
 const REDISPATCH_CLEARS_ARCHIVE = 'Finished workers are archived for you';
+/** Reviews stay with the model the user chose. */
+const REVIEWS_STAY_WITH_FRONT = 'they want the judgement of the model';
 
 function push(conversationId: string, type: string, data: unknown): void {
   nextSeq += 1;
@@ -62,6 +64,15 @@ describe('the rules a coordinator works by', () => {
     const preamble = buildCoordinatorPreamble({ conversationId: coordinator, workingDirectory: '/tmp', cli: latticeCli() });
     expect(preamble).toContain(ENDING_A_TURN);
     expect(preamble).toContain(REDISPATCH_CLEARS_ARCHIVE);
+    expect(preamble).toContain(REVIEWS_STAY_WITH_FRONT);
+  });
+
+  it('keep reviews with front on a custom profile too, after its own routing', () => {
+    const preamble = buildCoordinatorPreamble({
+      conversationId: coordinator, workingDirectory: '/tmp', cli: latticeCli(),
+      profile: { name: 'custom', profile: { workers: [{ label: 'Opus', provider: 'claude', model: 'claude-opus-5-5', when: 'diagnosis, factual lookups, design and planning.' }] } },
+    });
+    expect(preamble.indexOf(REVIEWS_STAY_WITH_FRONT)).toBeGreaterThan(preamble.indexOf('This project is on the "custom" profile'));
   });
 
   it('come back to a coordinator that compacted mid-project', () => {
@@ -71,6 +82,7 @@ describe('the rules a coordinator works by', () => {
     const restored = buildCoordinatorRestore(coordinator);
     expect(restored).toContain(ENDING_A_TURN);
     expect(restored).toContain(REDISPATCH_CLEARS_ARCHIVE);
+    expect(restored).toContain(REVIEWS_STAY_WITH_FRONT);
   });
 
   it('stay out of a worker preamble, which reports rather than dispatches', () => {
@@ -79,5 +91,6 @@ describe('the rules a coordinator works by', () => {
     });
     expect(worker).not.toContain(ENDING_A_TURN);
     expect(worker).not.toContain(REDISPATCH_CLEARS_ARCHIVE);
+    expect(worker).not.toContain(REVIEWS_STAY_WITH_FRONT);
   });
 });

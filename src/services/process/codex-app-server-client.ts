@@ -123,7 +123,11 @@ const API_KEY_PROVIDER_CONFIG = [
 
 function modelProviderParam(model: string): { modelProvider?: string } {
   const provider = codexModelProvider(model);
-  return provider ? { modelProvider: provider } : {};
+  if (!provider) return {};
+  if (!ConfigService.getInstance().getConfig().openai?.apiKey?.trim()) {
+    throw new LatticeError('PROVIDER_NOT_SIGNED_IN', 'Add an API key in Settings → Models → OpenAI to use this model.', 400);
+  }
+  return { modelProvider: provider };
 }
 
 export class CodexAppServerClient extends EventEmitter {
@@ -152,10 +156,11 @@ export class CodexAppServerClient extends EventEmitter {
   }
 
   async startThread(options: CodexThreadStartOptions): Promise<CodexThreadStartResponse> {
+    const provider = modelProviderParam(options.model);
     await this.ensureStarted();
     return this.rpc<CodexThreadStartResponse>('thread/start', {
       model: options.model,
-      ...modelProviderParam(options.model),
+      ...provider,
       cwd: options.cwd,
       approvalPolicy: CODEX_APPROVAL_POLICY,
       sandbox: CODEX_SANDBOX_MODE,
@@ -167,11 +172,12 @@ export class CodexAppServerClient extends EventEmitter {
   }
 
   async resumeThread(threadId: string, options: CodexThreadStartOptions): Promise<CodexThreadResumeResponse> {
+    const provider = modelProviderParam(options.model);
     await this.ensureStarted();
     return this.rpc<CodexThreadResumeResponse>('thread/resume', {
       threadId,
       model: options.model,
-      ...modelProviderParam(options.model),
+      ...provider,
       cwd: options.cwd,
       approvalPolicy: CODEX_APPROVAL_POLICY,
       sandbox: CODEX_SANDBOX_MODE,

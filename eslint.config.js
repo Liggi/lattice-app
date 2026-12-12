@@ -3,6 +3,47 @@ import tseslint from '@typescript-eslint/eslint-plugin';
 import tsparser from '@typescript-eslint/parser';
 import reactHooks from 'eslint-plugin-react-hooks';
 
+const BASE_NO_RESTRICTED_SYNTAX = [
+  // Ban h-screen in favor of h-dvh for mobile viewport compatibility
+  // h-screen (100vh) breaks on mobile browsers where the URL bar affects viewport height
+  {
+    selector: 'Literal[value=/\\bh-screen\\b/]',
+    message: 'Use h-dvh instead of h-screen for mobile viewport compatibility. See: https://tailscan.com/blog/tailwind-css-dynamic-viewport-unit-classes'
+  },
+  {
+    selector: 'TemplateElement[value.raw=/\\bh-screen\\b/]',
+    message: 'Use h-dvh instead of h-screen for mobile viewport compatibility. See: https://tailscan.com/blog/tailwind-css-dynamic-viewport-unit-classes'
+  },
+  // Ban 100vh in inline styles (same mobile viewport issue)
+  {
+    selector: 'Literal[value=/100vh/]',
+    message: 'Use 100dvh instead of 100vh for mobile viewport compatibility.'
+  },
+  {
+    selector: 'TemplateElement[value.raw=/100vh/]',
+    message: 'Use 100dvh instead of 100vh for mobile viewport compatibility.'
+  },
+  // Ban outdated Claude 3.x and 4.0 dated model IDs
+  {
+    selector: 'Literal[value=/^claude-3-(?:haiku|sonnet|opus)-\\d{8}$/]',
+    message: 'Outdated Claude 3.x model ID. See src/constants/claude-models.ts for current IDs.'
+  },
+  {
+    selector: 'Literal[value=/^claude-3-\\d+-(?:haiku|sonnet|opus)-\\d{8}$/]',
+    message: 'Outdated Claude 3.x model ID. See src/constants/claude-models.ts for current IDs.'
+  },
+  {
+    selector: 'Literal[value=/^claude-(?:haiku|sonnet|opus)-4-0-\\d{8}$/]',
+    message: 'Outdated Claude 4.0 model ID. See src/constants/claude-models.ts for current IDs.'
+  },
+  // Ban direct JSON.parse — returns `any`, defeating type safety.
+  // Use parseJson() from utils/json.ts which returns `unknown`.
+  {
+    selector: 'CallExpression[callee.object.name="JSON"][callee.property.name="parse"]',
+    message: 'Use parseJson() from utils/json.ts instead of JSON.parse(). parseJson returns `unknown`, forcing proper type narrowing.'
+  }
+];
+
 export default [
   {
     ignores: [
@@ -121,45 +162,24 @@ export default [
       // ============================================================
       'no-restricted-syntax': [
         'error',
-        // Ban h-screen in favor of h-dvh for mobile viewport compatibility
-        // h-screen (100vh) breaks on mobile browsers where the URL bar affects viewport height
+        ...BASE_NO_RESTRICTED_SYNTAX
+      ]
+    }
+  },
+  {
+    // Ban font-display (Orbitron) in TSX components — Orbitron is restricted to .wordmark in CSS
+    files: ['src/web/**/*.tsx'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        ...BASE_NO_RESTRICTED_SYNTAX,
         {
-          selector: 'Literal[value=/\\bh-screen\\b/]',
-          message: 'Use h-dvh instead of h-screen for mobile viewport compatibility. See: https://tailscan.com/blog/tailwind-css-dynamic-viewport-unit-classes'
+          selector: 'Literal[value=/\\bfont-display\\b/]',
+          message: 'Do not use font-display in TSX components; Orbitron is restricted to .wordmark in src/web/styles/index.css.'
         },
         {
-          selector: 'TemplateElement[value.raw=/\\bh-screen\\b/]',
-          message: 'Use h-dvh instead of h-screen for mobile viewport compatibility. See: https://tailscan.com/blog/tailwind-css-dynamic-viewport-unit-classes'
-        },
-        // Ban 100vh in inline styles (same mobile viewport issue)
-        {
-          selector: 'Literal[value=/100vh/]',
-          message: 'Use 100dvh instead of 100vh for mobile viewport compatibility.'
-        },
-        {
-          selector: 'TemplateElement[value.raw=/100vh/]',
-          message: 'Use 100dvh instead of 100vh for mobile viewport compatibility.'
-        },
-        // Ban outdated Claude model IDs - AI training data gets stale
-        // Claude 3.x series (claude-3-haiku-*, claude-3-5-sonnet-*, etc.)
-        {
-          selector: 'Literal[value=/^claude-3-(?:haiku|sonnet|opus)-\\d{8}$/]',
-          message: 'Outdated Claude 3.x model ID. Use Claude 4.5+ models. See CLAUDE.md for current IDs.'
-        },
-        {
-          selector: 'Literal[value=/^claude-3-\\d+-(?:haiku|sonnet|opus)-\\d{8}$/]',
-          message: 'Outdated Claude 3.x model ID. Use Claude 4.5+ models. See CLAUDE.md for current IDs.'
-        },
-        // Claude 4.0 series (hypothetical but catch them if AI hallucinates them)
-        {
-          selector: 'Literal[value=/^claude-(?:haiku|sonnet|opus)-4-0-\\d{8}$/]',
-          message: 'Outdated Claude 4.0 model ID. Use Claude 4.5+ models. See CLAUDE.md for current IDs.'
-        },
-        // Ban direct JSON.parse — returns `any`, defeating type safety.
-        // Use parseJson() from utils/json.ts which returns `unknown`.
-        {
-          selector: 'CallExpression[callee.object.name="JSON"][callee.property.name="parse"]',
-          message: 'Use parseJson() from utils/json.ts instead of JSON.parse(). parseJson returns `unknown`, forcing proper type narrowing.'
+          selector: 'TemplateElement[value.raw=/\\bfont-display\\b/]',
+          message: 'Do not use font-display in TSX components; Orbitron is restricted to .wordmark in src/web/styles/index.css.'
         }
       ]
     }

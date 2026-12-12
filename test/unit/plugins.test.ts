@@ -3,9 +3,10 @@ import path from 'path';
 import express from 'express';
 import type { Server } from 'http';
 import type { AddressInfo } from 'net';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CONFIG_DIR } from '../../src/utils/constants.js';
-import { listPlugins, loadPlugins, pluginSkills, stopPlugins } from '../../src/services/plugins/plugin-registry.js';
+import { listPlugins, loadPlugins, pluginCatalog, pluginSkills, stopPlugins } from '../../src/services/plugins/plugin-registry.js';
+import { ConfigService } from '../../src/services/infrastructure/config-service.js';
 import { createPluginsRoutes } from '../../src/routes/system/plugins.routes.js';
 
 const repo = path.resolve(import.meta.dirname, '../..');
@@ -20,6 +21,7 @@ function install(name: string, pkg: object): string {
 }
 
 describe('plugins', () => {
+  let configured = ['hello-plugin', 'wrong-api', 'not-installed', '../../etc', 'escapes'];
   let server: Server;
   let base: string;
 
@@ -32,7 +34,18 @@ describe('plugins', () => {
     install('wrong-api', { name: 'wrong-api', version: '0.1.0', lattice: { id: 'wrong', api: 2 } });
     install('escapes', { name: 'escapes', lattice: { id: 'escapes', api: 1, server: '../../../outside.js' } });
 
-    await loadPlugins(['hello-plugin', 'wrong-api', 'not-installed', '../../etc', 'escapes']);
+    install('off-plugin', { name: 'off-plugin', version: '0.2.0', description: 'Installed, not turned on', lattice: { id: 'off', api: 1 } });
+    install('not-a-plugin', { name: 'not-a-plugin', version: '1.0.0' });
+    fs.writeFileSync(path.join(CONFIG_DIR, 'plugins', 'package.json'), JSON.stringify({
+      private: true,
+      dependencies: Object.fromEntries(['hello-plugin', 'wrong-api', 'escapes', 'off-plugin', 'not-a-plugin'].map((name) => [name, '*'])),
+    }));
+
+    await loadPlugins(configured);
+    vi.spyOn(ConfigService, 'getInstance').mockReturnValue({
+      getConfig: () => ({ plugins: configured }),
+      updateConfig: async (updates: { plugins?: string[] }) => { if (updates.plugins) configured = updates.plugins; },
+    } as unknown as ConfigService);
 
     const app = express();
     app.use(express.json());
@@ -44,6 +57,7 @@ describe('plugins', () => {
   }, 60_000);
 
   afterAll(async () => {
+    vi.restoreAllMocks();
     await stopPlugins();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
@@ -108,5 +122,38 @@ describe('plugins', () => {
     const kit = block(fs.readFileSync(path.join(repo, 'packages/plugin-kit/theme.css'), 'utf-8'));
     expect(host.length).toBeGreaterThan(100);
     expect(kit).toBe(host);
+  });
+
+  it('lists installed plugins beside the ones config names, and leaves out packages that are not plugins', () => {
+    const byName = new Map(pluginCatalog(configured).map((plugin) => [plugin.name, plugin]));
+    expect(byName.get('hello-plugin')).toMatchObject({ id: 'hello', installed: true, enabled: true, loaded: true });
+    expect(byName.get('hello-plugin')?.error).toBeUndefined();
+    expect(byName.get('off-plugin')).toEqual({
+      name: 'off-plugin', id: 'off', version: '0.2.0', description: 'Installed, not turned on', installed: true, enabled: false, loaded: false,
+    });
+    expect(byName.get('not-installed')).toMatchObject({ installed: false, enabled: true, loaded: false, error: expect.stringContaining('Not installed') });
+    expect(byName.has('not-a-plugin')).toBe(false);
+    expect([...byName.keys()]).toEqual([...byName.keys()].sort((a, b) => a.localeCompare(b)));
+  });
+
+  it('turns a plugin on or off in config.json, keeping the order, and refuses one that is not installed', async () => {
+    const put = (body: object) => fetch(`${base}/enabled`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const on = await put({ name: 'off-plugin', enabled: true });
+    expect(on.status).toBe(200);
+    expect(configured).toEqual(['hello-plugin', 'wrong-api', 'not-installed', '../../etc', 'escapes', 'off-plugin']);
+    const { catalog } = await on.json() as { catalog: Array<{ name: string; enabled: boolean; loaded: boolean }> };
+    expect(catalog.find((p) => p.name === 'off-plugin')).toMatchObject({ enabled: true, loaded: false });
+
+    expect((await put({ name: 'not-installed', enabled: false })).status).toBe(200);
+    expect((await put({ name: 'off-plugin', enabled: false })).status).toBe(200);
+    expect(configured).toEqual(['hello-plugin', 'wrong-api', '../../etc', 'escapes']);
+
+    for (const name of ['not-a-plugin', 'never-installed', '../../outside']) {
+      const refused = await put({ name, enabled: true });
+      expect(refused.status).toBe(400);
+    }
+    expect((await put({ name: 'off-plugin' })).status).toBe(400);
+    expect(configured).toEqual(['hello-plugin', 'wrong-api', '../../etc', 'escapes']);
+    expect((await fetch(`${base}/enabled`, { method: 'PUT', headers: { 'content-type': 'application/json', 'sec-fetch-site': 'cross-site' }, body: '{"name":"off-plugin","enabled":true}' })).status).toBe(403);
   });
 });

@@ -18,10 +18,13 @@ import { MapCanvasPage } from './components/LearningMap/MapCanvasPage';
 import { InboxPage } from './components/Inbox/InboxPage';
 import { RunningPage } from './components/Running/RunningPage';
 import { RunningLab } from './components/Running/RunningLab';
+import { SpatialMotionLab } from './components/Lab/SpatialMotionLab';
+import { CarveLab } from './components/shared/carve/CarveLab';
 import { SettingsIndexRedirect, SettingsPage } from './components/Settings/SettingsPage';
 import { PluginsProvider } from './plugins/PluginsContext';
 import { PluginPageView } from './plugins/PluginPageView';
 import { CommandPaletteProvider } from './components/CommandPalette/CommandPalette';
+import { AnnotationsProvider } from './components/Annotations/AnnotationsProvider';
 
 import { ConversationsProvider } from './contexts/ConversationsContext';
 import { ActivityStreamProvider } from './contexts/ActivityStreamContext';
@@ -30,6 +33,7 @@ import { PreferencesProvider } from './contexts/PreferencesContext';
 import { ToastProvider } from './components/Toast/Toast';
 import { TooltipProvider } from './components/ui/tooltip';
 import { AttentionFaviconController } from './hooks/useAttentionFavicon';
+import { InboxChangeSync } from './hooks/useInboxFeed';
 import { useSessionTabNavigation } from './hooks/useSessionTabNavigation';
 import { useViewingPresence } from './hooks/useViewingPresence';
 import { useSidebarLists } from './hooks/useSidebarLists';
@@ -257,6 +261,8 @@ function ChatApp(): JSX.Element {
                   <PluginsProvider>
                   <CommandPaletteProvider>
                     <AttentionFaviconController />
+                    <InboxChangeSync />
+                    <AnnotationsProvider>
                     <Routes>
                       {/* Home is the most recent session. */}
                       <Route path="/" element={
@@ -332,9 +338,19 @@ function ChatApp(): JSX.Element {
                       <Route path="/lab/gallery" element={
                         <GalleryLab />
                       } />
+                      <Route path="/lab/carved" element={
+                        <Layout>
+                          <CarveLab />
+                        </Layout>
+                      } />
                       <Route path="/lab/running" element={
                         <Layout>
                           <RunningLab />
+                        </Layout>
+                      } />
+                      <Route path="/lab/spatial-motion/*" element={
+                        <Layout>
+                          <SpatialMotionLab />
                         </Layout>
                       } />
                       {/* Learning map */}
@@ -362,6 +378,7 @@ function ChatApp(): JSX.Element {
                         </div>
                       } />
                     </Routes>
+                    </AnnotationsProvider>
                   </CommandPaletteProvider>
                   </PluginsProvider>
                   </ToastProvider>

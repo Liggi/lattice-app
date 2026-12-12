@@ -201,7 +201,8 @@ export class SqliteEventStorageAdapter implements EventStorageAdapter {
           WHERE d.session_id = s.session_id AND d.seq > s.seq
             AND d.type IN ('task:updated', 'task:notification')
             AND json_extract(d.data, '$.taskId') = json_extract(s.data, '$.taskId')
-            AND (d.type = 'task:notification' OR COALESCE(json_extract(d.data, '$.patch.status'), '') != 'running')
+            -- A patch with no status (Claude's is_backgrounded) leaves the task running.
+            AND (d.type = 'task:notification' OR COALESCE(json_extract(d.data, '$.patch.status'), 'running') != 'running')
         )
         -- A background task's tool call has already returned; one that has not is a
         -- foreground call, cut off with its turn (see deriveUnfinishedTasks).

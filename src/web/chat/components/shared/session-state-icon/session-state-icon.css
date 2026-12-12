@@ -1,30 +1,220 @@
 /* Session state icons. Colours follow the lattice logo: cyan, violet, amber;
-   rose only for failure. Every animation stops under reduced motion, and each
-   static frame still tells the states apart. */
-.ssi { --c: #22d3ee; --v: #a855f7; --a: #fbbf24; --r: #fb7185; overflow: visible; }
+   rose only for failure.
+
+   An icon is one SVG tree for every state. `data-kind` sets the properties
+   below, the browser moves between them once on a damped spring, and the icon
+   then rests in a frame that still says the state. The only loops are
+   Working's: a solid's edge trace and a project lattice's wave of nodes, which
+   mean work is running. Under reduced motion nothing moves:
+   each state goes straight to the same rest frame. */
+
+@property --ssi-lid { syntax: '<number>'; inherits: true; initial-value: 0; }
+@property --ssi-split { syntax: '<number>'; inherits: true; initial-value: 0; }
+@property --ssi-squeeze { syntax: '<number>'; inherits: true; initial-value: 1; }
+@property --ssi-level { syntax: '<number>'; inherits: true; initial-value: 0; }
+@property --ssi-fill { syntax: '<number>'; inherits: true; initial-value: 0; }
+@property --ssi-top { syntax: '<number>'; inherits: true; initial-value: 0; }
+@property --ssi-edge { syntax: '<number>'; inherits: true; initial-value: 1; }
+@property --ssi-trace { syntax: '<number>'; inherits: true; initial-value: 0; }
+
+.ssi {
+  --c: #22d3ee; --v: #a855f7; --a: #fbbf24; --r: #fb7185;
+  /* Idle ink is the text colour of wherever the icon sits, so each caller sets its tone. */
+  --ssi-ink: currentColor;
+  /* Damped springs sampled into linear(): one that overshoots (lid, squeeze,
+     nodes), a soft one (context level), and a dropped object's bounce (the
+     failed face). */
+  --ssi-spring: linear(0, 0.058, 0.206, 0.404, 0.616, 0.815, 0.983, 1.109, 1.19, 1.228, 1.231, 1.208, 1.167, 1.119, 1.07, 1.026, 0.991, 0.965, 0.951, 0.946, 0.948, 0.955, 0.965, 0.977, 0.988, 0.998, 1.005, 1.01, 1.012, 1.013, 1.012, 1.01, 1.007, 1.004, 1.002, 1, 1);
+  --ssi-soft: linear(0, 0.059, 0.195, 0.363, 0.531, 0.681, 0.805, 0.899, 0.965, 1.008, 1.033, 1.044, 1.046, 1.042, 1.035, 1.027, 1.02, 1.013, 1.008, 1.004, 1.001, 0.999, 0.998, 0.998, 1);
+  --ssi-fall: linear(0, 0.007, 0.03, 0.066, 0.118, 0.185, 0.266, 0.362, 0.473, 0.598, 0.739, 0.894, 0.97, 0.897, 0.838, 0.794, 0.766, 0.752, 0.752, 0.768, 0.798, 0.843, 0.903, 0.977, 0.973, 0.948, 0.938, 0.942, 0.962, 0.996, 0.987, 0.986, 1);
+  overflow: visible;
+  flex-shrink: 0;
+}
 .ssi * { transform-box: fill-box; transform-origin: center; }
-.ssi .whole { transform-box: view-box; transform-origin: 12px 12px; }
+.ssi .whole, .ssi .ssi-body { transform-box: view-box; transform-origin: 12px 12px; }
 
+/* Shared with the job and ship marks, which draw the same cube. */
 @keyframes ssi-trace { from { stroke-dashoffset: 100; } to { stroke-dashoffset: 0; } }
-@keyframes ssi-trace-rev { from { stroke-dashoffset: 0; } to { stroke-dashoffset: 100; } }
 @keyframes ssi-breathe { 0%, 100% { opacity: var(--lo, .35); } 50% { opacity: var(--hi, .9); } }
-@keyframes ssi-squeeze { 0%, 100% { transform: scale(1); } 50% { transform: scale(.6); } }
-@keyframes ssi-throb { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.08); } }
-@keyframes ssi-lid { 0%, 55%, 100% { transform: translateY(0); } 25% { transform: translateY(var(--lift, -3px)); } }
-@keyframes ssi-glow-a { 0%, 100% { filter: drop-shadow(0 0 0 rgba(251,191,36,0)); } 50% { filter: drop-shadow(0 0 var(--glow, 3px) rgb(251 191 36 / var(--glow-a, .95))); } }
-@keyframes ssi-glow-c { 0%, 100% { filter: drop-shadow(0 0 1px rgba(34,211,238,.5)); } 50% { filter: drop-shadow(0 0 3.5px rgba(168,85,247,.9)); } }
-@keyframes ssi-flash { 0%, 100% { opacity: .3; transform: scale(.8); } 30% { opacity: 1; transform: scale(var(--flash, 1.4)); } }
-@keyframes ssi-in { 0%, 100% { transform: translate(0, 0); } 50% { transform: translate(var(--dx), var(--dy)); } }
-@keyframes ssi-spin { to { transform: rotate(360deg); } }
-@keyframes ssi-spin-rev { to { transform: rotate(-360deg); } }
-@keyframes ssi-sway { 0%, 100% { transform: rotate(-25deg); } 50% { transform: rotate(25deg); } }
-@keyframes ssi-shrink { 0% { transform: scale(1.15); opacity: 0; } 25% { opacity: 1; } 100% { transform: scale(.25); opacity: 0; } }
-@keyframes ssi-knock { 0%, 60%, 100% { transform: scale(1); } 15% { transform: scale(1.18); } 30% { transform: scale(.96); } 45% { transform: scale(1.1); } }
+.ssi .ssi-wait { opacity: .7; }
 
-/* Waiting: a slow fade in the icon's centre. */
-.ssi .ssi-wait { animation: ssi-breathe 4s ease-in-out infinite; --lo: .4; --hi: .7; opacity: .55; }
-.ssi .ssi-wait-core { animation: ssi-breathe 4s ease-in-out infinite; --lo: .45; --hi: 1; opacity: .75; }
+/* ---------------------------------------------------------------------------
+   Sessions and workers: a solid
+   --------------------------------------------------------------------------- */
+
+.ssi-solid {
+  transition:
+    --ssi-lid 900ms var(--ssi-spring),
+    --ssi-split 650ms var(--ssi-fall),
+    --ssi-squeeze 800ms var(--ssi-spring),
+    --ssi-level 900ms var(--ssi-soft),
+    --ssi-fill 320ms ease,
+    --ssi-top 320ms ease,
+    --ssi-edge 320ms ease,
+    --ssi-trace 420ms ease;
+}
+
+.ssi-solid[data-kind='sleeping'] { --ssi-edge: 0; --ssi-top: .18; }
+.ssi-solid[data-kind='working'] { --ssi-ink: var(--c); --ssi-edge: .4; --ssi-trace: 1; --ssi-top: .1; }
+.ssi-solid[data-kind='working'][data-level='2'] { --ssi-top: .22; }
+.ssi-solid[data-kind='working'][data-level='3'] { --ssi-top: .32; --ssi-fill: .22; }
+/* Needs you: how far the lid stands open, and how warm it is, follow how fresh the ask is. */
+.ssi-solid[data-kind='needs-you'] {
+  --ssi-ink: color-mix(in oklab, var(--a) calc(30% + 70% * var(--ssi-fresh, 1)), #7a6f63);
+  --ssi-lid: calc(.9 + 2.3 * var(--ssi-fresh, 1));
+  --ssi-fill: calc(.07 + .15 * var(--ssi-fresh, 1));
+  --ssi-top: calc(.18 + .37 * var(--ssi-fresh, 1));
+}
+.ssi-solid[data-kind='failed'] { --ssi-ink: var(--r); --ssi-split: 1; }
+.ssi-solid[data-kind='compacting'] { --ssi-ink: var(--v); --ssi-squeeze: .64; --ssi-top: .25; }
+
+.ssi-body { transform: scale(var(--ssi-squeeze)); transition: opacity 320ms ease; }
+.ssi-solid[data-kind='sleeping'] .ssi-body { opacity: .55; }
+.ssi-lid { transform: translateY(calc(var(--ssi-lid) * -1px)); }
+.ssi-drop { transform: translate(calc(var(--ssi-split) * 1.6px), calc(var(--ssi-split) * 1.8px)); }
+
+/* Every edge is in one group and the group is what dims, so an edge two faces
+   share is not drawn twice as bright. */
+.ssi-edges {
+  stroke: var(--ssi-ink);
+  stroke-width: 1.3;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  opacity: var(--ssi-edge);
+  transition: stroke 320ms ease;
+}
+.ssi-side, .ssi-top, .ssi-liquid { fill: var(--ssi-ink); transition: fill 320ms ease; }
+.ssi-side-l { fill-opacity: var(--ssi-fill); }
+.ssi-side-r { fill-opacity: calc(var(--ssi-fill) * .62 + var(--ssi-split) * .15); }
+.ssi-top { fill-opacity: var(--ssi-top); }
+/* Four or more workers: the three faces take the logo's three colours. */
+.ssi-solid[data-kind='working'][data-level='3'] .ssi-side-l { fill: var(--v); }
+.ssi-solid[data-kind='working'][data-level='3'] .ssi-side-r { fill: var(--a); }
+
+/* Context used: the side face's own shape, slid down inside its clip, so the
+   surface follows the face's slant. It drops when a compaction lands. */
+.ssi-liquid {
+  fill-opacity: .42;
+  transform: translateY(calc((1 - var(--ssi-level)) * var(--ssi-side-h, 8.5) * 1px));
+}
+.ssi-liquid-r { fill-opacity: .28; }
+
+/* Waiting: the inner edges in cyan. */
+.ssi-inner {
+  stroke: var(--c);
+  stroke-width: 1.3;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  opacity: 0;
+  transition: opacity 320ms ease;
+}
+.ssi-solid[data-kind='waiting'] .ssi-inner { opacity: .7; }
+
+/* Sleeping: only a dashed silhouette. */
+.ssi-ghost {
+  stroke: var(--ssi-ink);
+  stroke-width: 1.3;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  stroke-dasharray: 1.2 2.2;
+  opacity: 0;
+  transition: opacity 320ms ease;
+}
+.ssi-solid[data-kind='sleeping'] .ssi-ghost { opacity: 1; }
+
+/* A worker on Fable: a lit sub-cube at the near corner, violet in every state. */
+.ssi-core { stroke: var(--v); stroke-width: .9; stroke-linejoin: round; stroke-linecap: round; }
+.ssi-core-fill { fill: var(--v); fill-opacity: .45; }
+
+/* Working: light runs once round the silhouette every few seconds. */
+.ssi-trace {
+  stroke: var(--c);
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  stroke-dasharray: 22 78;
+  opacity: var(--ssi-trace);
+  animation: ssi-trace 3.2s linear infinite paused;
+}
+.ssi[data-kind='working'] .ssi-trace { animation-play-state: running; }
+.ssi[data-kind='working'][data-level='2'] .ssi-trace { animation-duration: 2.4s; }
+.ssi[data-kind='working'][data-level='3'] .ssi-trace { animation-duration: 1.8s; }
+
+/* ---------------------------------------------------------------------------
+   Projects: the 3×3×3 lattice
+   --------------------------------------------------------------------------- */
+
+.ssi-lattice[data-kind='working'] { --ssi-ink: var(--c); }
+.ssi-lattice[data-kind='needs-you'] { --ssi-ink: var(--a); }
+.ssi-lattice[data-kind='failed'] { --ssi-ink: var(--r); }
+.ssi-lattice[data-kind='compacting'] { --ssi-ink: var(--v); }
+
+.ssi-lat-body { transition: opacity 320ms ease; }
+.ssi-lattice[data-kind='sleeping'] .ssi-lat-body { opacity: .55; }
+/* Needs you dims as the ask ages. */
+.ssi-lattice[data-kind='needs-you'] .ssi-lat-body { opacity: calc(.25 + .75 * var(--ssi-fresh, 1)); }
+
+.ssi-lat-edges {
+  stroke: var(--ssi-ink);
+  stroke-width: .8;
+  stroke-linecap: round;
+  opacity: .7;
+  transition: stroke 320ms ease, opacity 320ms ease;
+}
+.ssi-lat-edge { transition: opacity 320ms ease, stroke-width 320ms ease; }
+.ssi-lat-node {
+  fill: var(--ssi-ink);
+  transition: fill 320ms ease, opacity 320ms ease, transform 700ms var(--ssi-spring);
+  /* Nodes farther from the core move a little later, so a change runs outwards once. */
+  transition-delay: 0s, 0s, var(--ssi-wait, 0s);
+}
+.ssi-lat-core { opacity: 0; transition: opacity 320ms ease; }
+
+/* Sleeping: only the outer frame and its corners. */
+.ssi-lattice[data-kind='sleeping'] .ssi-lat-edges { opacity: 1; }
+.ssi-lattice[data-kind='sleeping'] .ssi-lat-edge:not([data-outer]) { opacity: 0; }
+.ssi-lattice[data-kind='sleeping'] .ssi-lat-edge[data-outer] { stroke-width: 1.1; }
+.ssi-lattice[data-kind='sleeping'] .ssi-lat-node:not([data-corner]) { opacity: 0; }
+
+/* Waiting: the core node and its spokes in cyan. */
+.ssi-lattice[data-kind='waiting'] .ssi-lat-edge[data-core],
+.ssi-lattice[data-kind='waiting'] .ssi-lat-node[data-core] { opacity: 0; }
+.ssi-lattice[data-kind='waiting'] .ssi-lat-core { opacity: .75; }
+
+/* Compacting: every node drawn in towards the core, and held there. */
+.ssi-lattice[data-kind='compacting'] .ssi-lat-edges { opacity: .35; }
+.ssi-lattice[data-kind='compacting'] .ssi-lat-node { transform: translate(var(--ssi-dx), var(--ssi-dy)) scale(1.15); }
+
+.ssi-lattice[data-kind='needs-you'] .ssi-lat-edges { opacity: .8; }
+.ssi-lattice[data-kind='needs-you'] .ssi-lat-node { transform: scale(1.2); }
+
+/* Failed: one layer falls away. */
+.ssi-lattice[data-kind='failed'] .ssi-lat-edge[data-gone] { opacity: 0; }
+.ssi-lattice[data-kind='failed'] .ssi-lat-node[data-gone] {
+  opacity: 0;
+  transform: translate(1.6px, 1.8px);
+  transition-timing-function: ease, ease, var(--ssi-fall);
+  transition-delay: 0s;
+}
+
+/* Working: the nodes light in a wave from back to front. More workers, more of
+   the logo's colours and a faster wave; four or more and the whole lattice
+   glows. Still, it is the cyan lattice with its nodes enlarged. */
+@keyframes ssi-flash { 0%, 100% { opacity: .3; transform: scale(.92); } 30% { opacity: 1; transform: scale(1.61); } }
+@keyframes ssi-glow-c { 0%, 100% { filter: drop-shadow(0 0 1px rgb(34 211 238 / .5)); } 50% { filter: drop-shadow(0 0 3.5px rgb(168 85 247 / .9)); } }
+.ssi-lattice[data-kind='working'] { --ssi-period: 1.7s; }
+.ssi-lattice[data-kind='working'][data-level='2'] { --ssi-period: 1.2s; }
+.ssi-lattice[data-kind='working'][data-level='3'] { --ssi-period: .85s; }
+.ssi-lattice[data-kind='working'] .ssi-lat-node {
+  animation: ssi-flash var(--ssi-period) ease-out calc(var(--ssi-depth, 0) * var(--ssi-period) * .7) infinite;
+}
+.ssi-lattice[data-kind='working'][data-level='3'] .ssi-lat-body { animation: ssi-glow-c calc(var(--ssi-period) * 2) ease-in-out infinite; }
+.ssi-lattice[data-kind='working'] .ssi-lat-edges { opacity: .45; }
+.ssi-lattice[data-kind='working']:not([data-level='1']) .ssi-lat-edges { opacity: .6; }
+.ssi-lattice[data-kind='working'] .ssi-lat-node { transform: scale(1.15); }
+.ssi-lattice[data-kind='working']:not([data-level='1']) .ssi-lat-node[data-layer='0'] { fill: var(--v); }
+.ssi-lattice[data-kind='working'][data-level='3'] .ssi-lat-node[data-layer='-1'] { fill: var(--a); }
 
 @media (prefers-reduced-motion: reduce) {
-  .ssi, .ssi * { animation: none !important; }
+  .ssi, .ssi * { animation: none !important; transition: none !important; }
 }

@@ -11,8 +11,9 @@ import { ProgressError } from '@/services/sessions/job-progress.js';
 export function createJobsRoutes(): Router {
   const router = Router();
 
-  router.get('/', asyncHandler(async (_req, res) => {
-    res.json(await collectJobsFeed());
+  router.get('/', asyncHandler(async (req, res) => {
+    const job = typeof req.query.job === 'string' && req.query.job ? req.query.job : null;
+    res.json(await collectJobsFeed({ keepId: job }));
   }));
 
   router.post('/:id/dismiss', asyncHandler(async (req, res) => {

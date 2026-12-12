@@ -13,6 +13,7 @@ import * as jsxRuntime from 'react/jsx-runtime';
 import { useNavigate } from 'react-router-dom';
 import type { LatticeCardViewProps, LatticeIcon, LatticeJobDetailViewProps, LatticeWebHost } from '@liggi/lattice-plugin-kit';
 import type { PluginSidebarSection } from './plugin-sidebar-placement';
+import { sessionOriginState } from '../components/NewSessionView/session-origin-state';
 
 export interface PluginInfo {
   name: string;
@@ -122,6 +123,12 @@ export function PluginsProvider({ children }: { children: ReactNode }): JSX.Elem
             post: (path, body) => pluginRequest(id, 'POST', path, body ?? {}),
           },
           navigate: (to) => { void navigateRef.current(to); },
+          startSession: (origin) => {
+            for (const key of ['source', 'label', 'context'] as const) {
+              if (typeof origin?.[key] !== 'string' || !origin[key].trim()) throw new Error(`startSession: origin.${key} is required`);
+            }
+            void navigateRef.current('/new', { state: sessionOriginState(origin) });
+          },
           pagePath: (path) => pluginPagePath(id, path),
         };
         try {

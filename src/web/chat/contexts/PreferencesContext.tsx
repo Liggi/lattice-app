@@ -2,7 +2,7 @@
 import React, { type JSX, createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import { api } from '../services/api';
 import type { Preferences, Theme } from '../types';
-import type { CoordinatorConfig } from '@/types/config';
+import type { CoordinatorConfig, FeaturesConfig } from '@/types/config';
 import { claudeEndpoints as endpointsIn, type ClaudeEndpoint } from '@/constants/claude-endpoint';
 
 interface ServerConfig {
@@ -41,6 +41,10 @@ export interface PreferencesContextType {
   error: Error | null;
   /** Developer mode - shows prototypes, debug tools */
   devMode: boolean;
+  /** The opt-in features (`features` in config.json); each is off until set. */
+  features: FeaturesConfig;
+  /** Takes a config the server returned, after Settings turns a feature on or off. */
+  setFeaturesFrom: (config: { features?: FeaturesConfig }) => void;
 }
 
 const PreferencesContext = createContext<PreferencesContextType | undefined>(undefined);
@@ -58,6 +62,7 @@ export function PreferencesProvider({ children }: { children: React.ReactNode })
   const [coordinatorConfig, setCoordinatorConfig] = useState<CoordinatorConfig | null>(null);
   const [claudeEndpoints, setClaudeEndpoints] = useState<ClaudeEndpoint[]>([]);
   const [devMode, setDevMode] = useState(false);
+  const [features, setFeatures] = useState<FeaturesConfig>({});
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
   useEffect(() => {
@@ -70,6 +75,7 @@ export function PreferencesProvider({ children }: { children: React.ReactNode })
         setCoordinatorConfig(config.coordinator ?? null);
         setClaudeEndpoints(endpointsIn(config));
         setDevMode(config.interface?.devMode === true);
+        setFeatures(config.features ?? {});
       } catch (err) {
         setError(err instanceof Error ? err : new Error('Failed to load preferences'));
       } finally {
@@ -94,6 +100,10 @@ export function PreferencesProvider({ children }: { children: React.ReactNode })
     setClaudeEndpoints(endpointsIn(config));
   }, []);
 
+  const setFeaturesFrom = useCallback((config: { features?: FeaturesConfig }) => {
+    setFeatures(config.features ?? {});
+  }, []);
+
   const handleSetServerConfig = useCallback((config: ServerConfig | null) => {
     setServerConfig(config);
   }, []);
@@ -110,6 +120,8 @@ export function PreferencesProvider({ children }: { children: React.ReactNode })
     isLoading,
     error,
     devMode,
+    features,
+    setFeaturesFrom,
   }), [
     preferences,
     serverConfig,
@@ -121,6 +133,8 @@ export function PreferencesProvider({ children }: { children: React.ReactNode })
     isLoading,
     error,
     devMode,
+    features,
+    setFeaturesFrom,
   ]);
 
   return (
@@ -136,4 +150,13 @@ export function usePreferencesContext(): PreferencesContextType {
     throw new Error('usePreferencesContext must be used within a PreferencesProvider');
   }
   return context;
+}
+
+/**
+ * Whether an opt-in feature is on. False until the config has loaded, and
+ * outside a PreferencesProvider (isolated component tests), so a feature never
+ * shows before the config says it may.
+ */
+export function useFeatureOn(feature: keyof FeaturesConfig): boolean {
+  return useContext(PreferencesContext)?.features[feature] === true;
 }

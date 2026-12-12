@@ -615,6 +615,50 @@ export function setArchived(conversationId: string, archived: boolean): boolean 
 }
 
 /**
+ * Archive or unarchive the sessions listed under this one, so they follow it.
+ *
+ * A session picked up from another that is not itself a project is not listed
+ * in the sidebar while its parent is; it lives under the parent. Archiving only
+ * the parent used to drop that session straight into the sidebar, and the user
+ * had to archive it a second time (reported 2026-12-10). Archiving now takes
+ * those sessions along, and their own sub-sessions, recording which session
+ * took them (`archived_with`); unarchiving that session brings back exactly
+ * those, not ones archived separately. Projects started from the session stay
+ * where they are: they are listed in their own right.
+ *
+ * Returns the ids it changed.
+ */
+export function setSubSessionsArchived(conversationId: string, archived: boolean): string[] {
+  const db = getDb();
+  const changed: string[] = [];
+  const children = db.prepare(
+    archived
+      ? 'SELECT conversation_id AS id FROM conversations WHERE picked_up_from = ? AND COALESCE(coordinator, 0) = 0'
+      : 'SELECT conversation_id AS id FROM conversations WHERE picked_up_from = ?',
+  );
+  const archive = db.prepare(
+    `UPDATE sessions SET archived = 1, archived_with = ?, updated_at = datetime('now')
+      WHERE (session_id = ? OR conversation_id = ?) AND archived = 0`,
+  );
+  const restore = db.prepare(
+    `UPDATE sessions SET archived = 0, updated_at = datetime('now')
+      WHERE (session_id = ? OR conversation_id = ?) AND archived = 1 AND archived_with = ?`,
+  );
+  const walk = (parent: string, seen: Set<string>): void => {
+    for (const { id } of children.all(parent) as { id: string }[]) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const result = archived ? archive.run(parent, id, id) : restore.run(id, id, parent);
+      if (result.changes === 0) continue;
+      changed.push(id);
+      walk(id, seen);
+    }
+  };
+  db.transaction(() => walk(conversationId, new Set([conversationId])))();
+  return changed;
+}
+
+/**
  * Clear the archive flag on a worker whose coordinator has just sent it more
  * work, so its card is in front of the user again while it runs. Only a session
  * recorded as created in the open is reopened: a fixture stays hidden, and so

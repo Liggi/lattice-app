@@ -9,15 +9,22 @@ import { SessionInfoService } from './session-info-service.js';
 import { openDecision } from './open-decision.js';
 import { readProjectState } from './project-state.js';
 import { foldedWorkerStates } from './worker-events.js';
-import { jobWatch } from './job-watch.js';
 import { shippingWatch } from './shipping-watch.js';
 import { inboxDismissals } from './inbox-dismissals.js';
 import { getEvents } from '../../session-history/repository.js';
 import { getEventStorage } from '../../harness/event-message-reader.js';
 import { deriveSessionStatusFromEvents, type RunFailure } from '../../harness/derive-session-status.js';
 import { endsAskingTurn } from '../../types/decisions.js';
+import { sessionTitle, UNNAMED_SESSION } from '../../types/session-title.js';
+import { sessionTopic } from './session-topic.js';
 import { InsightsEngine } from '../insights/insights-engine.js';
+import { pluginInboxProviders } from '../plugins/plugin-registry.js';
+import { pluginInboxItem } from './inbox-plugin-items.js';
+import { createLogger } from '../infrastructure/logger.js';
+import type { InboxItem } from '../../types/inbox-feed.js';
 import type { InboxConversation, InboxSources } from './inbox-feed.js';
+
+const logger = createLogger('InboxFeedSources');
 
 const MAX_CONVERSATIONS = 500;
 const MAX_EXCERPT_CHARS = 320;
@@ -62,7 +69,8 @@ export function assistantTextFromEvent(data: unknown): string {
   return parts.join('\n');
 }
 
-function summarizeAssistantTurn(raw: string): string | null {
+/** The opening of the asking turn's message, cut at a sentence end rather than mid-word. Exported for tests. */
+export function summarizeAssistantTurn(raw: string): string | null {
   const cleaned = raw
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
@@ -79,7 +87,10 @@ function summarizeAssistantTurn(raw: string): string | null {
     out = `${out}\n\n${cleaned[1]}`;
   }
   if (out.length <= MAX_EXCERPT_CHARS) return out;
-  return `${out.slice(0, MAX_EXCERPT_CHARS - 1).trimEnd()}…`;
+  const head = out.slice(0, MAX_EXCERPT_CHARS);
+  const sentenceEnd = Math.max(head.lastIndexOf('. '), head.lastIndexOf('.\n'), head.lastIndexOf('? '), head.lastIndexOf('! '));
+  if (sentenceEnd >= MAX_EXCERPT_CHARS / 3) return head.slice(0, sentenceEnd + 1);
+  return `${head.slice(0, head.lastIndexOf(' ')).trimEnd()}…`;
 }
 
 /**
@@ -121,7 +132,7 @@ function decisionContextOf(conversationId: string, decisionSeq: number): string 
   return excerpt;
 }
 
-/** Named as the sidebar names them (`conversationTitle`): the user's name, the project's, the mission, the purpose, the prompt. */
+/** Named as the sidebar names them (`sessionTitle`): the user's name, the project's, the mission, the purpose, the prompt unless it is a bare link. */
 async function openConversations(): Promise<InboxConversation[]> {
   const { conversations } = ConversationService.getInstance().listConversations({ archived: false, limit: MAX_CONVERSATIONS });
   const ids = conversations.map((conversation) => conversation.conversationId);
@@ -130,28 +141,54 @@ async function openConversations(): Promise<InboxConversation[]> {
   return conversations.map((conversation) => {
     const row = info.get(conversation.conversationId);
     const read = insights.get(conversation.conversationId);
-    const prompt = conversation.initialPrompt?.split('\n').map((line) => line.trim()).find(Boolean);
+    const title = sessionTitle({
+      customName: row?.custom_name,
+      projectName: row?.project_name,
+      mission: read?.context?.mission,
+      purpose: read?.purpose,
+      initialPrompt: conversation.initialPrompt,
+      topic: sessionTopic(conversation.conversationId, conversation.initialPrompt),
+    });
     return {
       conversationId: conversation.conversationId,
-      title: row?.custom_name?.trim() || row?.project_name?.trim() || read?.context?.mission?.trim() || read?.purpose?.trim() || prompt || conversation.conversationId,
+      title: title ?? UNNAMED_SESSION,
       pickedUpFrom: conversation.pickedUpFrom ?? null,
       coordinator: conversation.coordinator,
     };
   });
 }
 
+async function readPluginInboxItems(now: number): Promise<InboxItem[]> {
+  const out: InboxItem[] = [];
+  for (const { pluginId, provider } of pluginInboxProviders()) {
+    try {
+      const provided = await provider.list(now);
+      for (const item of provided ?? []) {
+        out.push(pluginInboxItem(pluginId, item));
+      }
+    } catch (error) {
+      logger.warn('Plugin Inbox provider failed; skipping', { pluginId, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return out;
+}
+
 export async function readInboxSources(now = Date.now()): Promise<InboxSources> {
   const dismissals = inboxDismissals();
+  const [conversations, pluginItems] = await Promise.all([
+    openConversations(),
+    readPluginInboxItems(now),
+  ]);
   return {
     now,
-    conversations: await openConversations(),
+    conversations,
     openDecision,
     project: readProjectState,
     workers: foldedWorkerStates,
     failure: failureOf,
-    runningJobs: () => jobWatch().store.running(now),
     shipping: (conversationId) => shippingWatch().peek(conversationId),
     decisionContext: decisionContextOf,
     isDismissed: (id, signature) => dismissals.isDismissed(id, signature),
+    pluginItems,
   };
 }

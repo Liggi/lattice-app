@@ -1,0 +1,222 @@
+/*
+ * Styles for the toolkit's touch surfaces, shipped as
+ * `@liggi/agent-ui-toolkit/tactile.css` (plain CSS, no Tailwind needed).
+ * Every class and custom property here is prefixed `tac`.
+ *
+ * Positions that follow a pointer are CSS variables written straight from the
+ * pointer handlers (`tactile/pointer.ts`); the rules below turn them into
+ * transforms. A surface being dragged carries `data-dragging`, which switches
+ * its transition off so it tracks the finger exactly; on release the
+ * transition returns and the spring carries it home.
+ */
+
+:root {
+  --tac-spring: cubic-bezier(0.2, 0.9, 0.3, 1.25);
+  --tac-spring-soft: cubic-bezier(0.2, 0.85, 0.25, 1.04);
+  --tac-out: cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+
+/* Real damped springs, sampled: a quick one that overshoots 8%, and a soft one that overshoots 2%. */
+@supports (transition-timing-function: linear(0, 1)) {
+  :root {
+    --tac-spring: linear(0, 0.035 4.2%, 0.123 8.3%, 0.243 12.5%, 0.378 16.7%, 0.514 20.8%, 0.642 25%, 0.756 29.2%, 0.853 33.3%, 0.931 37.5%, 0.99 41.7%, 1.033 45.8%, 1.061 50%, 1.077 54.2%, 1.083 58.3%, 1.082 62.5%, 1.076 66.7%, 1.066 70.8%, 1.055 75%, 1.044 79.2%, 1.033 83.3%, 1.023 87.5%, 1.015 91.7%, 1.008 95.8%, 1);
+    --tac-spring-soft: linear(0, 0.034 4.5%, 0.117 9.1%, 0.226 13.6%, 0.345 18.2%, 0.464 22.7%, 0.574 27.3%, 0.672 31.8%, 0.757 36.4%, 0.826 40.9%, 0.882 45.5%, 0.926 50%, 0.959 54.5%, 0.983 59.1%, 0.999 63.6%, 1.01 68.2%, 1.016 72.7%, 1.019 77.3%, 1.02 81.8%, 1.019 86.4%, 1.017 90.9%, 1.015 95.5%, 1);
+  }
+}
+
+/* ── Press: sinks to 0.97 under the pointer, springs back on release ───────── */
+
+.tac-press {
+  transition: scale 420ms var(--tac-spring), color 100ms linear, background-color 100ms linear, border-color 100ms linear;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.tac-press[data-pressed] {
+  scale: 0.97;
+  transition: scale 90ms ease-out, color 100ms linear, background-color 100ms linear, border-color 100ms linear;
+}
+/* A full-width row sinks less: 3% of its width would read as a lurch. */
+.tac-press-row[data-pressed] {
+  scale: 0.985;
+}
+
+/* ── Decision options: press, slide, release ──────────────────────────────── */
+
+.tac-options {
+  position: relative;
+  /* Scroll stays the browser's until a finger has rested on an option. */
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.tac-options > button {
+  -webkit-tap-highlight-color: transparent;
+}
+/* One highlight for the whole list: it travels between options instead of each lighting up. */
+.tac-options-hi {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 1;
+  height: var(--tac-hi-h, 40px);
+  border: 1px solid rgb(6 182 212 / 0.5);
+  border-radius: 6px;
+  background: rgb(6 182 212 / 0.1);
+  transform: translate3d(0, var(--tac-hi-y, 0px), 0);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 200ms var(--tac-spring), height 200ms var(--tac-out), opacity 100ms linear;
+}
+.dark .tac-options-hi {
+  border-color: rgb(34 211 238 / 0.5);
+  background: rgb(34 211 238 / 0.1);
+}
+.tac-options-hi[data-on] {
+  opacity: 1;
+}
+
+/* ── Hold: a ring closes around the button while it is held ───────────────── */
+
+.tac-hold {
+  position: relative;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.tac-hold[data-holding] {
+  color: var(--tac-hold-color, var(--color-composer-danger, #fb7185));
+}
+.tac-hold-ring {
+  position: absolute;
+  inset: -3px;
+  width: calc(100% + 6px);
+  height: calc(100% + 6px);
+  transform: rotate(-90deg);
+  pointer-events: none;
+}
+/* Released early, the ring runs back out quickly; held, it closes at a steady rate you can read. */
+.tac-hold-ring circle {
+  fill: none;
+  stroke: var(--tac-hold-color, var(--color-composer-danger, #fb7185));
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  opacity: 0;
+  transition: stroke-dashoffset 340ms var(--tac-out), opacity 160ms linear 200ms;
+}
+.tac-hold[data-holding] .tac-hold-ring circle {
+  stroke-dashoffset: 0;
+  opacity: 1;
+  transition: stroke-dashoffset 920ms linear, opacity 60ms linear;
+}
+
+/* ── Reaction strip: one surface to slide along ───────────────────────────── */
+
+.tac-strip {
+  /* Positioned, so each emoji's offsetLeft is measured from the strip. */
+  position: relative;
+  display: flex;
+  align-items: center;
+  /* The strip owns the horizontal slide only. */
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.tac-strip > button {
+  position: relative;
+  z-index: 1;
+  -webkit-tap-highlight-color: transparent;
+}
+/* The emoji under the pointer steps forward a little; its neighbours stay where they are. */
+.tac-strip > button > span {
+  display: block;
+  transition: scale 160ms var(--tac-out), translate 160ms var(--tac-out);
+  pointer-events: none;
+}
+.tac-strip > button[data-on] > span {
+  scale: 1.14;
+  translate: 0 -1px;
+}
+/* One backing that snaps from emoji to emoji. */
+.tac-strip-hi {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: var(--tac-hi-w, 44px);
+  height: 100%;
+  border-radius: 6px;
+  background: var(--color-reaction-surface-hover, rgb(127 127 127 / 0.16));
+  transform: translate3d(var(--tac-hi-x, 0px), 0, 0);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 140ms var(--tac-out), opacity 80ms linear;
+}
+.tac-strip-hi[data-on] {
+  opacity: 1;
+}
+
+/* ── Sheet: one variable for the panel, one for how far open it is ────────── */
+
+.tac-sheet-root {
+  --tac-sheet-y: 0px;
+  --tac-sheet-p: 1;
+  --tac-sheet-ms: 420ms;
+}
+.tac-sheet-backdrop {
+  opacity: var(--tac-sheet-p);
+  transition: opacity var(--tac-sheet-ms) ease-out;
+}
+/* Transformed only while moving: at rest (`data-rest`) the panel is an ordinary box for whatever it holds. */
+.tac-sheet-root:not([data-rest]) .tac-sheet {
+  transform: translate3d(0, var(--tac-sheet-y), 0);
+  transition: transform var(--tac-sheet-ms) var(--tac-spring-soft);
+}
+.tac-sheet-root[data-settle='closed'] .tac-sheet {
+  transition-timing-function: var(--tac-out);
+}
+.tac-sheet-root[data-dragging] .tac-sheet,
+.tac-sheet-root[data-dragging] .tac-sheet-backdrop {
+  transition: none;
+}
+/* What a finger drags: it owns every direction, and nothing in it selects. */
+.tac-sheet-handle {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+/* For a sheet flush with the bottom edge: more sheet below the fold, so pulling it up past its rest never shows a gap. */
+.tac-sheet-fill::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  right: 0;
+  left: 0;
+  height: 80px;
+  background: inherit;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tac-press,
+  .tac-press[data-pressed],
+  .tac-options-hi,
+  .tac-strip-hi,
+  .tac-strip > button > span,
+  .tac-sheet,
+  .tac-sheet-backdrop {
+    transition-duration: 1ms !important;
+  }
+  .tac-press[data-pressed] {
+    scale: 1;
+  }
+  .tac-strip > button[data-on] > span {
+    scale: 1;
+    translate: none;
+  }
+  /* The hold ring is information, not decoration: it keeps its real length. */
+}

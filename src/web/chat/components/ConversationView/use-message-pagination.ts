@@ -1,16 +1,21 @@
 import {
   useCallback,
+  useEffect,
   useRef,
   useState,
   type Dispatch,
   type SetStateAction,
 } from 'react';
 import type { ChatMessage, Turn } from '../../types';
+import type { JumpResult, MessageTarget } from './message-jump';
 
 export function useMessagePagination(params: {
   conversationId?: string;
   combinedMessages: ChatMessage[];
-  fetchHistory: (opts?: { limit?: number }) => Promise<{ hasMore: boolean }>;
+  fetchHistory: (opts?: { limit?: number; untilSeq?: number }) => Promise<{ hasMore: boolean }>;
+  releaseHistory?: () => boolean;
+  /** Seq of the oldest loaded event. */
+  firstEventSeq?: number | null;
   initialMessageLimit: number;
 }): {
   hasMoreMessages: boolean;
@@ -20,8 +25,15 @@ export function useMessagePagination(params: {
   setJumpToMessageId: Dispatch<SetStateAction<string | null>>;
   loadMoreMessages: () => Promise<void>;
   handleJumpToTurn: (turn: Turn) => Promise<void>;
+  /** Loads history back to the target if needed, then scrolls to it and highlights it. */
+  jumpToMessage: (target: MessageTarget) => Promise<JumpResult>;
+  /** For the message list: the current jump was shown, or its target never rendered. */
+  onJumpHandled: () => void;
+  onJumpMissing: () => void;
+  /** For the message list: the reader is back at the live end. */
+  onFollowLive: () => void;
 } {
-  const { conversationId, fetchHistory, initialMessageLimit } = params;
+  const { conversationId, fetchHistory, releaseHistory, firstEventSeq, initialMessageLimit } = params;
   // Start with hasMore=true — the SSE initial replay only sends the current turn,
   // so there are almost always older events in storage.
   const [hasMoreMessages, setHasMoreMessages] = useState(true);
@@ -30,6 +42,68 @@ export function useMessagePagination(params: {
   // Synchronous mutex — `isLoadingMore` is React state and isn't committed
   // until the next render, so two observer callbacks can both pass the guard.
   const isLoadingMoreRef = useRef(false);
+  // The caller waiting on the current jump. A newer jump settles an older one as missing.
+  const pendingJumpRef = useRef<{ id: string; resolve: (result: JumpResult) => void } | null>(null);
+
+  const settleJump = useCallback((result: JumpResult) => {
+    const pending = pendingJumpRef.current;
+    pendingJumpRef.current = null;
+    setJumpToMessageId(null);
+    pending?.resolve(result);
+  }, []);
+  const onJumpHandled = useCallback(() => settleJump('shown'), [settleJump]);
+  const onJumpMissing = useCallback(() => settleJump('missing'), [settleJump]);
+
+  const jumpToMessage = useCallback(async (target: MessageTarget): Promise<JumpResult> => {
+    if (!conversationId) return 'missing';
+    pendingJumpRef.current?.resolve('missing');
+    pendingJumpRef.current = null;
+    if (target.seq !== undefined) {
+      isLoadingMoreRef.current = true;
+      setIsLoadingMore(true);
+      try {
+        const result = await fetchHistory({ untilSeq: target.seq });
+        setHasMoreMessages(result.hasMore);
+      } catch (err) {
+        console.error('Failed to load history for a message jump:', err);
+      } finally {
+        isLoadingMoreRef.current = false;
+        setIsLoadingMore(false);
+      }
+    }
+    return new Promise<JumpResult>((resolve) => {
+      pendingJumpRef.current = { id: target.messageId, resolve };
+      setJumpToMessageId(target.messageId);
+    });
+  }, [conversationId, fetchHistory]);
+
+  // Back at the live end, the history the reader paged back to is let go, so a
+  // busy chat left open does not grow without bound. Not while a load or a
+  // jump is under way: that history is about to be read.
+  const onFollowLive = useCallback(() => {
+    if (isLoadingMoreRef.current || pendingJumpRef.current) return;
+    if (releaseHistory?.()) setHasMoreMessages(true);
+  }, [releaseHistory]);
+
+  // Older events can leave the window without the reader asking: a reconnect
+  // after the tab was hidden while a long reply streamed rebuilds it from the
+  // newest events alone, and the cap trims the front as a live reply grows.
+  // "No older history" was true of the window before, not of this one; left
+  // standing, it showed the last lines of a reply on an empty screen with no
+  // way to load the rest.
+  const oldestSeenSeqRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (firstEventSeq == null) return;
+    const previous = oldestSeenSeqRef.current;
+    oldestSeenSeqRef.current = firstEventSeq;
+    if (previous !== null && firstEventSeq > previous && firstEventSeq > 1) setHasMoreMessages(true);
+  }, [firstEventSeq]);
+
+  // A conversation switch abandons a jump into the previous one.
+  useEffect(() => () => {
+    pendingJumpRef.current?.resolve('missing');
+    pendingJumpRef.current = null;
+  }, [conversationId]);
 
   const loadMoreMessages = useCallback(async () => {
     if (!conversationId || !hasMoreMessages || isLoadingMoreRef.current) return;
@@ -78,5 +152,9 @@ export function useMessagePagination(params: {
     setJumpToMessageId,
     loadMoreMessages,
     handleJumpToTurn,
+    jumpToMessage,
+    onJumpHandled,
+    onJumpMissing,
+    onFollowLive,
   };
 }

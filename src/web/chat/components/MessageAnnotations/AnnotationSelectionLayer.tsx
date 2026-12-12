@@ -1,5 +1,6 @@
 import React, { type JSX, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { usePress } from '@liggi/agent-ui-toolkit';
 import { MessageCircleQuestion, MessageSquare, MessageSquarePlus, Trash2 } from 'lucide-react';
 import {
   isInsideAnnotationUi,
@@ -210,8 +211,6 @@ export function AnnotationSelectionLayer({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const composingRef = useRef(false);
   composingRef.current = composing !== null;
-  /** Set by the docked pill's touch handler so the ghost click is ignored. */
-  const touchedRef = useRef(false);
   /** Bridges the watcher effect's debounce timer out to the open handler. */
   const hideTargetNowRef = useRef<(() => void) | null>(null);
   /** The composer card's box, which the touch bar covers. */
@@ -364,6 +363,7 @@ export function AnnotationSelectionLayer({
     setTarget(null);
     setNote('');
   }, [target]);
+  const addPress = usePress(openComposer, { on: 'release' });
 
   const openAsk = useCallback(() => {
     if (!target || !onAsk) return;
@@ -487,19 +487,11 @@ export function AnnotationSelectionLayer({
           onMouseDown={(event) => event.preventDefault()}
           // Tapping clears the document selection, which schedules the watcher
           // to drop the target and unmount this button — a race the click would
-          // lose. Acting on touchend runs before that, and preventDefault
-          // suppresses the ghost click so it only fires once.
-          onTouchEnd={(event) => {
-            event.preventDefault();
-            touchedRef.current = true;
-            openComposer();
-            window.setTimeout(() => { touchedRef.current = false; }, 400);
-          }}
-          onClick={() => {
-            if (touchedRef.current) return;
-            openComposer();
-          }}
-          className={ANNOTATION_TOOLBAR_BUTTON}
+          // lose. The press acts on the pointer's release, which runs before
+          // that, and suppresses the click that would follow; a finger that
+          // slides off the pill does nothing.
+          {...addPress}
+          className={`tac-press ${ANNOTATION_TOOLBAR_BUTTON}`}
           style={{
             touchAction: 'manipulation',
             WebkitTapHighlightColor: 'transparent',

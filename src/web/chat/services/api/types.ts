@@ -1,7 +1,7 @@
 import type { DisplayContentBlock } from '../../types';
 import type { Provider } from '@/types/unified-messages';
 
-import type { BackgroundInferenceConfig, CoordinatorConfig, GenerationConfig } from '@/types/config';
+import type { BackgroundInferenceConfig, CoordinatorConfig, FeaturesConfig, GenerationConfig } from '@/types/config';
 
 export interface AppConfigInterface {
   colorScheme?: 'light' | 'dark' | 'system';
@@ -43,6 +43,7 @@ export interface AppConfig {
   claudeEndpoints?: ClaudeEndpointSetting[];
   backgroundInference?: BackgroundInferenceConfig;
   generation?: GenerationConfig;
+  features?: FeaturesConfig;
   coordinator?: CoordinatorConfig;
   gemini?: SecretKeyConfig;
   openai?: SecretKeyConfig;

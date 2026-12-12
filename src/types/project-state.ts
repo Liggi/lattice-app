@@ -352,6 +352,14 @@ export interface ProjectState {
   /** What the current turn is doing; null once the turn has ended. */
   now: string | null;
   /**
+   * The open thread the current turn's `now` note says the coordinator is
+   * working on itself (`--now … --thread <id>`); null when the note named none.
+   * Evidence for the panel's Track only. Cleared with `now` at turn end, by a
+   * later `now` note, and when that thread waits on something, is parked or
+   * closes.
+   */
+  nowThread: number | null;
+  /**
    * When the user last sent the project a message, while the coordinator has
    * not yet ended a turn after it; null otherwise. The sidebar's Needs you
    * indicator pauses for asks that waited on the user since before then
@@ -381,7 +389,7 @@ export interface ProjectEventLike {
 export function emptyProjectState(): ProjectState {
   return {
     outcome: null, story: null, decisions: [], retired: [], priority: null, rank: [], open: [], closed: [],
-    attention: [], historical: [], accountingFrom: null, now: null, answeredBefore: null, nudges: 0, revision: 0,
+    attention: [], historical: [], accountingFrom: null, now: null, nowThread: null, answeredBefore: null, nudges: 0, revision: 0,
   };
 }
 
@@ -521,6 +529,7 @@ export function foldProjectState(events: readonly ProjectEventLike[]): ProjectSt
     // own `turn:end` falls mid-turn, so the user's message is not yet taken in.
     if (event.type === 'turn:end') {
       state.now = null;
+      state.nowThread = null;
       if (!(event.data as { compact?: boolean } | null)?.compact) state.answeredBefore = null;
       continue;
     }
@@ -774,11 +783,19 @@ export function foldProjectState(events: readonly ProjectEventLike[]): ProjectSt
         }
         break;
       }
-      case 'now':
+      case 'now': {
         state.now = data.text;
+        const bound = typeof data.ref === 'number' ? threads.get(data.ref) : undefined;
+        state.nowThread = bound && bound.closedAt === undefined && !bound.parked && bound.waitingOn === null ? bound.seq : null;
         break;
+      }
       default:
         break;
+    }
+    // The turn's thread stops being worked the moment it closes, is parked or waits on something.
+    if (state.nowThread !== null) {
+      const bound = threads.get(state.nowThread);
+      if (!bound || bound.closedAt !== undefined || bound.parked || bound.waitingOn !== null) state.nowThread = null;
     }
   }
 

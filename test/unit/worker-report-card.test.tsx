@@ -14,7 +14,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ChatMessage } from '../../src/web/chat/types/index.js';
 
 const { WorkerEventBlock } = await import('../../src/web/chat/components/WorkerEvents/WorkerEventBlock.js');
@@ -87,7 +87,7 @@ describe('a report card with a summary', () => {
     expect(summary.textContent).toContain('Nothing was changed; this is an assessment only.');
   });
 
-  it('shows the report whole, not clipped, and keeps the summary above it', () => {
+  it('shows the report whole, not clipped, and keeps the summary above it', async () => {
     render(<WorkerEventBlock message={reported(SUMMARY)} />);
     fireEvent.click(screen.getByText('Full report'));
     const body = screen.getByTestId('worker-report-body');
@@ -95,8 +95,9 @@ describe('a report card with a summary', () => {
     expect(body.textContent).toContain('The Catch me up button and the commitments chip are gone.');
     expect(screen.getByTestId('worker-report-summary')).toBeTruthy();
 
+    // The report closes by height, then leaves the page.
     fireEvent.click(screen.getByText('Show less'));
-    expect(screen.queryByTestId('worker-report-body')).toBeNull();
+    await waitFor(() => expect(screen.queryByTestId('worker-report-body')).toBeNull());
   });
 
   it('still attributes the words to the worker', () => {

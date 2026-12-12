@@ -106,6 +106,7 @@ const components: Record<string, React.ComponentType<MarkdownComponentProps>> = 
         <LazyCodeHighlight
           code={String(children).replace(/\n$/, '')}
           language={match[1]}
+          outlined={false}
           className="rounded-lg overflow-hidden max-w-full box-border bg-transparent"
         />
       );

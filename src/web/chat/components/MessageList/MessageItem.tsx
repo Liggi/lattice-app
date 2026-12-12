@@ -9,8 +9,8 @@ import { mathRehypePlugins, remarkMathSafe } from '../../utils/markdown-math';
 import { remarkSlackBullets } from '../../utils/slack-bullets';
 import { AgentMessage } from './AgentMessage';
 import { JsonViewer } from '../JsonViewer/JsonViewer';
-import { ToolUseRenderer, type BackgroundTaskState } from '@liggi/agent-ui-toolkit';
-import { LazyCodeHighlight, MAX_COLLAPSED_LINES } from '../CodeHighlight';
+import { MarkdownTable, ToolUseRenderer, type BackgroundTaskState } from '@liggi/agent-ui-toolkit';
+import { LazyCodeHighlight } from '../CodeHighlight';
 import { CodeCopyButton } from './CodeCopyButton';
 import { cn } from '@/web/chat/lib/utils';
 import { ViewableImage } from './ImageViewer';
@@ -18,12 +18,11 @@ import { MissingImage } from './MissingImage';
 import { DiagramBlock, DiagramStreamingContext } from './DiagramBlock';
 import type { ChatMessage, ToolResult, QuestionRequest, DisplayContentBlock } from '../../types';
 import { ThinkingRow } from './ThinkingRow';
-import { AddReactionButton, AgentReactionChips, ReactionChips, firstLine, useRegisterMessageActions, type ReactionTarget } from '../MessageReactions/MessageReactions';
+import { AddReactionButton, AgentReactedBubble, ReactionChips, firstLine, useRegisterMessageActions, type ReactionTarget } from '../MessageReactions/MessageReactions';
 import { copyText } from '../../utils/copy-text';
 import { parseAnnotatedMessage } from '../../utils/annotations-format';
 import { parseScreenshotQuote } from '../../utils/image-note-crop';
 import { GalleryBlock } from './GalleryBlock';
-import { MarkdownTable } from './MarkdownTable';
 import { hasVisibleText } from '../../utils/blank-text';
 import { AnnotatedUserMessage } from './AnnotatedUserMessage';
 import { UserText } from './UserText';
@@ -355,7 +354,7 @@ function MessageActions({ messageId, text, reaction }: { messageId: string; text
   );
 }
 
-function ContentWithInsights({ text, markdownComponents }: {
+const ContentWithInsights = React.memo(function ContentWithInsights({ text, markdownComponents }: {
   text: string;
   markdownComponents: Record<string, React.ComponentType<MarkdownComponentProps>>;
 }): JSX.Element {
@@ -388,7 +387,7 @@ function ContentWithInsights({ text, markdownComponents }: {
       </div>
     </div>
   );
-}
+});
 
 // Detect Lattice internal routes from URLs (handles full URLs with any host, or relative paths)
 interface LatticeRouteInfo {
@@ -539,9 +538,9 @@ export const markdownComponents: Record<string, React.ComponentType<MarkdownComp
   // the wrapping <pre> becomes a plain container; otherwise the global `pre`
   // border and padding would frame the highlighter's box a second time.
   // Every fenced block but a diagram gets a copy button for the text between
-  // its fences; a long highlighted block keeps its expand button in the
-  // corner, so the copy button sits to its left. The code scrolls in a box
-  // that ends short of the buttons, so no line ever runs underneath them.
+  // its fences. A highlighted block carries its own, beside its language in
+  // the corner cut out of the box (CodeHighlight). A plain block's code
+  // scrolls in a box that ends short of the button, so no line runs under it.
   pre({ node: _node, children, ...props }: MarkdownComponentProps) {
     const kids = React.Children.toArray(children);
     const first = kids.length === 1 && React.isValidElement<{ className?: string; children?: React.ReactNode }>(kids[0]) ? kids[0] : null;
@@ -549,9 +548,8 @@ export const markdownComponents: Record<string, React.ComponentType<MarkdownComp
     if (language === 'diagram') return <div className="not-prose my-3">{children}</div>;
     if (first?.props.className?.includes('language-lattice-gallery')) return <>{children}</>;
     const text = first ? String(first.props.children ?? '').replace(/\n$/, '') : '';
-    const long = Boolean(language) && text.trimEnd().split('\n').length > MAX_COLLAPSED_LINES;
-    const copy = first && <CodeCopyButton text={text} className={long ? 'right-9' : 'right-2'} />;
-    if (language) return <div className={cn('group/code relative not-prose my-3', long ? '[&_.shiki]:!mr-16' : '[&_.shiki]:!mr-10')}>{children}{copy}</div>;
+    if (language) return <div className="not-prose my-3">{children}</div>;
+    const copy = first && <CodeCopyButton text={text} className="right-2" />;
     return (
       <div className="group/code relative">
         <pre {...props} className={cn(props.className as string | undefined, first && '!overflow-x-hidden !pr-10')}>
@@ -762,19 +760,13 @@ export function MessageItem({
       );
     }
 
-    const userMessageCard = (
-      <div className="group/user relative rounded-lg bg-surface w-full">
-        <div className="px-3.5 py-2.5 text-sm leading-[1.55] text-fg">
-          <UserMessageBody text={rawContent} pastes={message.pastes} media={mediaNodes} />
-        </div>
-      </div>
-    );
-
     return (
       <div className="flex justify-end w-full my-1" data-testid="user-message">
         <div className="max-w-[85%] min-w-[100px]">
-          {userMessageCard}
-          <AgentReactionChips messageId={message.messageId} className="-mt-2.5 mr-2" />
+          {/* The agent's reactions sit in the bubble's bottom-right corner, which is cut away around them. */}
+          <AgentReactedBubble messageId={message.messageId} className="group/user w-full">
+            <UserMessageBody text={rawContent} pastes={message.pastes} media={mediaNodes} />
+          </AgentReactedBubble>
         </div>
       </div>
     );

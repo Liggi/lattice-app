@@ -3,11 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildInboxFeed, type InboxSources } from '../../src/services/sessions/inbox-feed';
-import { assistantTextFromEvent } from '../../src/services/sessions/inbox-feed-sources';
+import { assistantTextFromEvent, summarizeAssistantTurn } from '../../src/services/sessions/inbox-feed-sources';
 import { InboxDismissalStore } from '../../src/services/sessions/inbox-dismissals';
 import type { ProjectOpenThread, ProjectState } from '../../src/types/project-state';
 import type { WorkerState } from '../../src/types/worker-events';
-import type { JobProgress } from '../../src/services/sessions/job-progress';
 
 const NOW = Date.parse('2026-11-25T12:00:00Z');
 const HOUR = 60 * 60_000;
@@ -36,7 +35,6 @@ function sources(overrides: Partial<InboxSources> = {}): InboxSources {
     project: (id) => (id === 'conv-p' ? project([]) : null),
     workers: () => [],
     failure: () => null,
-    runningJobs: () => [],
     shipping: () => null,
     ...overrides,
   };
@@ -62,7 +60,7 @@ describe('buildInboxFeed', () => {
     });
   });
 
-  it('lists no plain-text thread ask, however it waits, while cards and alerts stay', () => {
+  it('lists no plain-text thread ask, however it waits, while cards and failing pull requests stay', () => {
     // 2026-11-28: a thread handed over with `session note --ask` showed as one button labelled "C", its mockups gone.
     const feed = buildInboxFeed(sources({
       project: (id) => (id === 'conv-p' ? project([
@@ -71,11 +69,6 @@ describe('buildInboxFeed', () => {
         thread(3, 'Try it on your phone'),
       ]) : null),
       workers: () => [{ worker: 'conv-w', thread: 2, phase: 'working' } as WorkerState],
-      failure: (id) => (id === 'conv-s' ? { message: 'boom', at: NOW - 60_000 } : null),
-      runningJobs: () => [{
-        session: 'conv-w', label: 'Turns checked', done: 4, total: 20, startedAt: NOW - 2 * HOUR, startDone: 0, reportedAt: NOW, movedAt: NOW - HOUR,
-        samples: [{ at: NOW - 80 * 60_000, done: 0 }, { at: NOW - 70 * 60_000, done: 2 }, { at: NOW - HOUR, done: 4 }],
-      } as JobProgress],
       shipping: (id) => (id === 'conv-p' ? { unread: [], items: [
         { key: 'o/r#5', title: 'Retry webhooks', stage: 'checks-failing', stageLabel: 'Checks failing', at: NOW - HOUR, href: 'https://github.com/o/r/pull/5' },
       ] } : null),
@@ -91,43 +84,24 @@ describe('buildInboxFeed', () => {
         { conversationId: 'conv-s', title: 'Loose session', pickedUpFrom: null, coordinator: false },
       ],
     }));
-    expect(feed.items.map((item) => item.kind).sort()).toEqual(['decision', 'failed-run', 'failing-pr', 'stalled-job']);
+    expect(feed.items.map((item) => item.kind).sort()).toEqual(['decision', 'failing-pr']);
     expect(feed.items.find((item) => item.kind === 'decision')).toMatchObject({
       id: 'decision:conv-q:d2', requestKind: 'info', action: { kind: 'decision', decisionId: 'd2', options: [] },
     });
   });
 
-  it('lists failed and circuit-broken runs with a retry action', () => {
+  it('lists a session whose own run failed or stopped retrying, with a retry action, under its project', () => {
+    // No agent is awake to send a card about its own crashed turn, so the Inbox lists it.
     const feed = buildInboxFeed(sources({
       failure: (id) => (id === 'conv-w' ? { message: 'spawn ENOENT', at: NOW - 60_000, circuitBroken: true }
         : id === 'conv-s' ? { message: 'Usage limit reached', at: NOW - 2 * 60_000 } : null),
     }));
-    expect(feed.items.map((item) => [item.id, item.projectTitle, item.reason, item.action])).toEqual([
-      ['failed-run:conv-w', 'Payments', 'Stopped retrying after repeated failures', { kind: 'retry', errorMessage: 'spawn ENOENT', circuitBroken: true }],
-      ['failed-run:conv-s', 'Loose session', 'Its last run failed', { kind: 'retry', errorMessage: 'Usage limit reached' }],
+    expect(feed.items.map((item) => [item.id, item.priority, item.project?.name, item.reason, item.action])).toEqual([
+      ['failed-run:conv-w', true, 'Payments', 'Stopped retrying after repeated failures', { kind: 'retry', errorMessage: 'spawn ENOENT', circuitBroken: true }],
+      ['failed-run:conv-s', true, 'Loose session', 'Its last run failed', { kind: 'retry', errorMessage: 'Usage limit reached' }],
     ]);
-  });
-
-  it('lists a stalled job under its project and leaves a moving one out', () => {
-    const job = (label: string, movedAt: number): JobProgress => ({
-      session: 'conv-w', label, done: 4, total: 20, startedAt: NOW - 2 * HOUR, startDone: 0, reportedAt: NOW, movedAt,
-      samples: [{ at: NOW - 80 * 60_000, done: 0 }, { at: NOW - 70 * 60_000, done: 2 }, { at: movedAt, done: 4 }],
-    } as JobProgress);
-    const feed = buildInboxFeed(sources({ runningJobs: () => [job('Turns checked', NOW - HOUR), job('Rows copied', NOW - 60_000)] }));
-    expect(feed.items).toEqual([expect.objectContaining({
-      id: 'stalled-job:conv-w:Turns checked', kind: 'stalled-job', glyph: 'stalled', projectTitle: 'Payments', href: '/c/conv-p', reason: 'Stopped moving', detail: '4 of 20',
-    })]);
-  });
-
-  it('lists a silent lattice run job with no count as No output, and leaves one still printing out', () => {
-    const run = (label: string, lastOutputAt: number): JobProgress => ({
-      session: 'conv-w', label, source: { kind: 'events' }, managed: true, done: 0, total: 0, startedAt: NOW - 2 * HOUR, startDone: 0,
-      reportedAt: NOW, movedAt: NOW - 2 * HOUR, lastOutputAt, samples: [{ at: NOW - 2 * HOUR, done: 0 }],
-    });
-    const feed = buildInboxFeed(sources({ runningJobs: () => [run('Sweep finished', NOW - HOUR), run('Remote wait', NOW - 60_000)] }));
-    expect(feed.items).toEqual([expect.objectContaining({
-      id: 'stalled-job:conv-w:Sweep finished', reason: 'No output', detail: 'Has produced no output for 60 min', since: NOW - HOUR,
-    })]);
+    // The link opens the session that failed; its project is named alongside.
+    expect(feed.items[0].href).toBe('/c/conv-w');
   });
 
   it('lists failing pull requests from the cached shipping read only', () => {
@@ -183,20 +157,22 @@ describe('buildInboxFeed', () => {
         { conversationId: 'conv-s', title: 'Loose session', pickedUpFrom: null, coordinator: false },
       ],
       openDecision: (id) => (id === 'conv-a' ? card('Fresh', 1) : id === 'conv-b' ? card('Stale', 5 * 24) : id === 'conv-c' ? card('Staler', 6 * 24) : null),
-      failure: (id) => (id === 'conv-s' ? { message: 'boom', at: NOW - 60_000 } : null),
     }));
-    expect(feed.items.map((item) => item.title)).toEqual(['Loose session', 'Fresh?', 'Stale?', 'Staler?']);
-    expect(feed).toMatchObject({ priorityCount: 2, totalCount: 4, generatedAt: NOW });
+    expect(feed.items.map((item) => item.title)).toEqual(['Fresh?', 'Stale?', 'Staler?']);
+    expect(feed).toMatchObject({ priorityCount: 1, totalCount: 3, generatedAt: NOW });
   });
 
   it('leaves out what one session could not read and lists the rest', () => {
     const feed = buildInboxFeed(sources({
-      failure: (id) => { if (id === 'conv-w') throw new Error('database is locked'); return id === 'conv-s' ? { message: 'boom', at: NOW } : null; },
+      openDecision: (id) => {
+        if (id === 'conv-w') throw new Error('database is locked');
+        return id === 'conv-s' ? { asked: { id: 'd1', question: 'Go?', options: [] }, seq: 1, shownAt: NOW } : null;
+      },
     }));
-    expect(feed.items.map((item) => item.id)).toEqual(['failed-run:conv-s']);
+    expect(feed.items.map((item) => item.id)).toEqual(['decision:conv-s:d1']);
   });
 
-  it('forwards cold-read metadata on decisions and falls back to thread summary or asking-turn context when bare', () => {
+  it('forwards cold-read metadata on decisions and falls back to the asking turn\'s words when bare', () => {
     const rich = buildInboxFeed(sources({
       project: () => project([thread(7, 'Cutover')]),
       openDecision: (id) => (id === 'conv-p' ? {
@@ -239,6 +215,44 @@ describe('buildInboxFeed', () => {
       decisionContext: (id, seq) => (id === 'conv-s' && seq === 44 ? 'Migrated 3 tables; 1 table needs lock.' : null),
     }));
     expect(bare.items[0].detail).toBe('Migrated 3 tables; 1 table needs lock.');
+  });
+
+  it('names each item\'s project and where it stands, as Jobs does, and a loose session as a session', () => {
+    const state = {
+      ...project([thread(7, 'Cutover [7]', { summary: 'Dry run passed on staging [12]', label: 'Waiting on your go' }), thread(9, 'Docs')]),
+      outcome: 'Payments move to the new provider by Friday',
+      rank: [9, 7],
+      story: { text: 'Aim: move. Now: cutover is next. Next: docs.' },
+    } as unknown as ProjectState;
+    const feed = buildInboxFeed(sources({
+      project: (id) => (id === 'conv-p' ? state : null),
+      openDecision: (id) => (id === 'conv-p' ? {
+        asked: { id: 'd1', question: 'Cut over tonight?', thread: 7, requestKind: 'go-ahead', options: [{ label: 'Go', consequence: 'Cuts over' }, { label: 'Wait', consequence: 'Waits' }] },
+        seq: 10,
+        shownAt: NOW - 60_000,
+      } : id === 'conv-s' ? {
+        asked: { id: 'd2', question: 'Keep the logs?', options: [] },
+        seq: 3,
+        shownAt: NOW - 2 * 60_000,
+      } : null),
+      shipping: (id) => (id === 'conv-p' ? { unread: [], items: [
+        { key: 'o/r#5', title: 'Retry webhooks', stage: 'checks-failing', stageLabel: 'Checks failing', at: NOW - HOUR },
+      ] } : null),
+    }));
+    const byId = new Map(feed.items.map((item) => [item.id, item]));
+    expect(byId.get('decision:conv-p:d1')).toMatchObject({
+      project: { id: 'conv-p', name: 'Payments', kind: 'project' },
+      projectContext: {
+        id: 'conv-p', title: 'Payments', outcome: 'Payments move to the new provider by Friday', now: 'cutover is next.',
+        thread: { seq: 7, name: 'Cutover', label: 'Waiting on your go', summary: 'Dry run passed on staging' },
+      },
+    });
+    expect(byId.get('decision:conv-p:d1')?.projectContext?.track.map((step) => step.seq)).toEqual([9, 7]);
+    // The thread's summary rides in the project context, not as the card's own detail.
+    expect(byId.get('decision:conv-p:d1')?.detail).toBeNull();
+    // A failing pull request belongs to its project, with no thread named.
+    expect(byId.get('failing-pr:conv-p:o/r#5')).toMatchObject({ project: { id: 'conv-p', kind: 'project' }, projectContext: { id: 'conv-p', thread: null } });
+    expect(byId.get('decision:conv-s:d2')).toMatchObject({ project: { id: 'conv-s', name: 'Loose session', kind: 'session' }, projectContext: null });
   });
 
   it('does not treat a reported idle worker as actively holding up an old card', () => {
@@ -296,6 +310,12 @@ describe('buildInboxFeed', () => {
       isDismissed: (id, sig) => dismissed.get(id) === sig,
     }));
     expect(newCheck.items.map((item) => item.id)).toEqual(['failing-pr:conv-p:o/r#5']);
+
+    const quiet = new Map<string, string>([['failed-run:conv-s', `run:${NOW - HOUR}:boom`]]);
+    const sameFailure = buildInboxFeed(sources({ failure: (id) => (id === 'conv-s' ? { message: 'boom', at: NOW - HOUR } : null), isDismissed: (id, sig) => quiet.get(id) === sig }));
+    expect(sameFailure.items).toEqual([]);
+    const freshFailure = buildInboxFeed(sources({ failure: (id) => (id === 'conv-s' ? { message: 'boom', at: NOW } : null), isDismissed: (id, sig) => quiet.get(id) === sig }));
+    expect(freshFailure.items.map((item) => item.id)).toEqual(['failed-run:conv-s']);
   });
 
   it('demotes decision cards older than 24h out of Priority unless holding up an active worker', () => {
@@ -336,6 +356,16 @@ describe('assistantTextFromEvent', () => {
     })).toBe('First paragraph.\nSecond paragraph.');
     expect(assistantTextFromEvent({ role: 'user', text: 'ignored' })).toBe('');
     expect(assistantTextFromEvent({ content: [{ type: 'text', text: 'From content array' }] })).toBe('From content array');
+  });
+});
+
+describe('summarizeAssistantTurn', () => {
+  it('ends a long excerpt at a sentence, not partway through a word', () => {
+    const long = `Raahil's holder finished at 13:53 and freed the shared dev slot, so we launched the copy holder for Arm 2. ${'It stopped at its pre-GPU safety check because a stale dev model record still points at the old version. '.repeat(3)}`;
+    const out = summarizeAssistantTurn(long)!;
+    expect(out.length).toBeLessThanOrEqual(320);
+    expect(out.endsWith('.')).toBe(true);
+    expect(long.startsWith(out)).toBe(true);
   });
 });
 

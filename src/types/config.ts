@@ -83,6 +83,14 @@ export interface GeminiConfig {
    * Default: 'gemini-2.5-flash'
    */
   model?: string;
+
+  /**
+   * Your own budget for Gemini API spend over the last 30 days, in US
+   * dollars. Unset: the usage meter shows the estimated spend alone, with no
+   * comparison. Set: it shows the spend against this amount. A guide only;
+   * nothing is stopped when it is reached.
+   */
+  spendBudgetUsd?: number;
 }
 
 export interface OpenAIConfig {
@@ -97,6 +105,14 @@ export interface OpenAIConfig {
    * Default: 'gpt-5.4'
    */
   model?: string;
+
+  /**
+   * Your own budget for the estimated OpenAI API spend of Lattice's API-key
+   * Codex sessions, in US dollars, counted from the first such session (no
+   * monthly reset). Unset: the usage meter shows the estimate alone, with no
+   * comparison. A guide only; nothing is stopped when it is reached.
+   */
+  spendBudgetUsd?: number;
 }
 
 export interface TypeSafeConfig {
@@ -278,6 +294,27 @@ export interface FeedbackConfig {
   collectorUrl?: string;
 }
 
+/**
+ * Features that cost nothing but change how Lattice behaves for everyone on
+ * this install. Each is off until the user turns it on in Settings or here.
+ */
+export interface FeaturesConfig {
+  /**
+   * Annotate the screen: pin a note with a screenshot on any page, queue it
+   * in Inbox, and start an agent to fix it. Off: no Annotate buttons or
+   * Alt+A shortcut, no Annotations queue, and the server refuses new notes.
+   * Margin notes on a reply are separate and always available.
+   */
+  screenAnnotations?: boolean;
+  /**
+   * Index past messages, reports and project notes in the background so ⌘K
+   * finds them. Off: ⌘K still finds chats, projects and pages by name, and
+   * nothing is indexed. `LATTICE_SEARCH_INDEX=off` in the environment keeps
+   * it off whatever this says.
+   */
+  historySearch?: boolean;
+}
+
 export interface LatticeConfig {
   /**
    * Server configuration
@@ -372,6 +409,11 @@ export interface LatticeConfig {
   feedback?: FeedbackConfig;
 
   /**
+   * Opt-in features. See FeaturesConfig.
+   */
+  features?: FeaturesConfig;
+
+  /**
    * Plugin packages to load (npm package names)
    * e.g., ['my-lattice-plugin']
    */
@@ -449,10 +491,17 @@ export interface GenerationConfig {
    * work moves.
    */
   projectName?: boolean;
+  /**
+   * The cold-read check on an agent's `lattice ask` card: one Anthropic API
+   * call per card, which can send the card back once if the user could not
+   * decide from the Inbox alone. Off (the default, even with a key saved):
+   * the free local checks still run and the card goes straight up.
+   */
+  questionCheck?: boolean;
 }
 
 /** The model calls Lattice makes on its own, each routable on its own. */
-export type BackgroundJob = Exclude<keyof GenerationConfig, 'gemini'>;
+export type BackgroundJob = Exclude<keyof GenerationConfig, 'gemini' | 'questionCheck'>;
 export const BACKGROUND_JOBS: BackgroundJob[] = ['insights', 'projectName', 'workerActivity', 'workerReportSummary', 'sessionSummary', 'sessionReview', 'permissionPatterns', 'turnCapture'];
 
 /**

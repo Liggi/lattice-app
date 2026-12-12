@@ -1,0 +1,222 @@
+/*
+ * Movement that says where something went: a queued message into the thread,
+ * a worker into the top bar, a row out of a list, the job strip in and out.
+ * The two shared primitives (a body opening by height, scroll-edge fades) are
+ * the toolkit's, in `@liggi/agent-ui-toolkit/motion.css`.
+ */
+
+:root {
+  /* A spring that overshoots about 9% and settles, for things that land. */
+  --motion-spring: linear(
+    0, 0.0712 3.6%, 0.2369 7.1%, 0.4385 10.7%, 0.6354 14.3%, 0.8037 17.9%, 0.9322 21.4%,
+    1.0196 25%, 1.0704 28.6%, 1.0921 32.1%, 1.0933 35.7%, 1.0817 39.3%, 1.0639 42.9%,
+    1.0446 46.4%, 1.027 50%, 1.0126 53.6%, 1.0022 57.1%, 0.9956 60.7%, 0.9921 64.3%,
+    0.991 67.9%, 0.9915 71.4%, 0.993 75%, 0.9948 78.6%, 0.9966 82.1%, 0.9981 85.7%,
+    0.9993 89.3%, 1.0001 92.9%, 1.0006 96.4%, 1
+  );
+  /* The same spring, nearly critically damped (1% overshoot), for things that travel. */
+  --motion-spring-soft: linear(
+    0, 0.0704 5%, 0.223 10%, 0.3976 15%, 0.5611 20%, 0.6985 25%, 0.8054 30%, 0.8836 35%,
+    0.9374 40%, 0.9723 45%, 0.9933 50%, 1.0047 55%, 1.0098 60%, 1.0111 65%, 1.0104 70%,
+    1.0087 75%, 1.0067 80%, 1.0049 85%, 1.0034 90%, 1.0022 95%, 1
+  );
+}
+
+/* ---- Project and worker as two depths of one place (utils/depth-morph.ts) ---- */
+
+/*
+ * While a depth transition runs the page itself is not captured: the sidebar
+ * and the top bar stay live underneath instead of being swapped for a
+ * cross-fading picture of themselves. Only the parts named below travel.
+ * A part is named only for the length of the transition, so it is never
+ * captured by anything else.
+ */
+:root:active-view-transition-type(lattice-drill-in, lattice-drill-out, lattice-open) {
+  view-transition-name: none;
+}
+:root:active-view-transition-type(lattice-drill-in, lattice-drill-out, lattice-open)::view-transition {
+  pointer-events: none;
+}
+
+/* Opened from a page that is not the session's project (the Inbox): the whole view slides, top bar included. */
+:root:active-view-transition-type(lattice-open) [data-morph-part~='view'] {
+  view-transition-name: lattice-depth-page;
+}
+
+:root:active-view-transition-type(lattice-drill-in, lattice-drill-out) [data-morph-part='page'] {
+  view-transition-name: lattice-depth-page;
+}
+:root:active-view-transition-type(lattice-drill-in, lattice-drill-out) [data-morph-active] [data-morph-part='cube'] {
+  view-transition-name: lattice-depth-cube;
+  view-transition-class: lattice-depth-share;
+}
+:root:active-view-transition-type(lattice-drill-in, lattice-drill-out) [data-morph-active] [data-morph-part='title'] {
+  view-transition-name: lattice-depth-title;
+  view-transition-class: lattice-depth-share;
+}
+:root:active-view-transition-type(lattice-drill-in, lattice-drill-out) [data-morph-active] [data-morph-part='project'] {
+  view-transition-name: lattice-depth-project;
+  view-transition-class: lattice-depth-share;
+}
+
+/* The cube, the worker's title and the project's name, carried between the list and the top bar. */
+::view-transition-group(.lattice-depth-share) {
+  z-index: 1;
+  animation-duration: 420ms;
+  animation-timing-function: var(--motion-spring-soft);
+}
+::view-transition-old(.lattice-depth-share),
+::view-transition-new(.lattice-depth-share) {
+  animation-duration: 220ms;
+}
+/* Text keeps its own size rather than stretching to the other end's box. */
+::view-transition-old(lattice-depth-title),
+::view-transition-new(lattice-depth-title),
+::view-transition-old(lattice-depth-project),
+::view-transition-new(lattice-depth-project) {
+  width: auto;
+  height: 100%;
+  object-fit: none;
+  object-position: left top;
+}
+
+/* The page under the bar: going in, it leaves to the left and the next arrives from the right. */
+::view-transition-group(lattice-depth-page) {
+  overflow: clip;
+}
+::view-transition-old(lattice-depth-page),
+::view-transition-new(lattice-depth-page) {
+  mix-blend-mode: normal;
+}
+:root:active-view-transition-type(lattice-drill-in, lattice-open)::view-transition-old(lattice-depth-page) {
+  animation: lattice-depth-out-left 170ms ease-in both;
+}
+:root:active-view-transition-type(lattice-drill-in, lattice-open)::view-transition-new(lattice-depth-page) {
+  animation: lattice-depth-in-right 380ms var(--motion-spring-soft) 90ms both;
+}
+:root:active-view-transition-type(lattice-drill-out)::view-transition-old(lattice-depth-page) {
+  animation: lattice-depth-out-right 170ms ease-in both;
+}
+:root:active-view-transition-type(lattice-drill-out)::view-transition-new(lattice-depth-page) {
+  animation: lattice-depth-in-left 380ms var(--motion-spring-soft) 90ms both;
+}
+@keyframes lattice-depth-out-left {
+  to { opacity: 0; transform: translateX(-14px); }
+}
+@keyframes lattice-depth-out-right {
+  to { opacity: 0; transform: translateX(14px); }
+}
+@keyframes lattice-depth-in-right {
+  from { opacity: 0; transform: translateX(22px); }
+}
+@keyframes lattice-depth-in-left {
+  from { opacity: 0; transform: translateX(-22px); }
+}
+
+/* ---- A row that leaves a list (hooks/useLeavingRows.tsx) ---- */
+
+/*
+ * Every row of such a list sits in a `.motion-row`. One that has left stays
+ * for a moment as `data-leaving`: it fades and lifts while its height closes,
+ * so the rows under it slide up into its place. `--motion-row-gap` is the
+ * list's own gap or divider, closed along with the row.
+ * `--motion-row-elapsed` resumes the exit part-way when the list remounts.
+ */
+.motion-row {
+  display: grid;
+  grid-template-rows: 1fr;
+  min-width: 0;
+}
+.motion-row > * {
+  min-width: 0;
+  min-height: 0;
+}
+.motion-row[data-leaving] {
+  pointer-events: none;
+  animation: motion-row-close 340ms cubic-bezier(0.3, 0, 0.1, 1) calc(-1 * var(--motion-row-elapsed, 0ms)) both;
+}
+.motion-row[data-leaving] > * {
+  overflow: hidden;
+  animation: motion-row-lift 220ms ease-in calc(-1 * var(--motion-row-elapsed, 0ms)) both;
+}
+@keyframes motion-row-close {
+  to {
+    grid-template-rows: 0fr;
+    margin-top: calc(-1 * var(--motion-row-gap, 0px));
+    border-color: transparent;
+  }
+}
+@keyframes motion-row-lift {
+  to { opacity: 0; transform: scale(0.98); }
+}
+
+/* ---- The job strip above the composer (RunningJobsStrip.tsx) ---- */
+
+/* It comes in by itself the first time it is drawn, and folds its height away when the last job ends. */
+.motion-strip {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transform: none;
+  transition:
+    grid-template-rows 300ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 220ms ease-out,
+    transform 420ms var(--motion-spring);
+}
+@starting-style {
+  .motion-strip {
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+.motion-strip[data-leaving] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 340ms cubic-bezier(0.4, 0, 0.2, 1),
+    opacity 200ms ease-in;
+}
+.motion-strip > * {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* The tick a finished job settles on. */
+.motion-check {
+  animation: motion-check-settle 460ms var(--motion-spring) both;
+}
+.motion-check path {
+  stroke-dasharray: 18;
+  stroke-dashoffset: 18;
+  animation: motion-check-draw 280ms cubic-bezier(0.3, 0.7, 0.2, 1) 80ms forwards;
+}
+@keyframes motion-check-draw {
+  to { stroke-dashoffset: 0; }
+}
+@keyframes motion-check-settle {
+  from { transform: scale(0.7); }
+}
+
+/* ---- A queued message peeling into the thread (ConversationView/queue-peel.ts) ---- */
+
+/* The message that was carried in does not also slide in. */
+[data-peeled].animate-message-in {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .motion-row[data-leaving] {
+    display: none;
+  }
+  .motion-strip,
+  .motion-strip[data-leaving] {
+    transition: none;
+  }
+  .motion-check,
+  .motion-check path {
+    animation: none;
+    stroke-dashoffset: 0;
+  }
+}

@@ -7,6 +7,7 @@ import path from 'node:path';
 import { runJobsCommand } from './jobs-command.js';
 import { serverAuthHeaders } from './server-auth.js';
 import { readServerAddress } from './session-commands.js';
+import { jobLabelProblem, MAX_JOB_LABEL } from '../types/jobs.js';
 
 export const JOB_USAGE = `  lattice job start --session <conv-id> "<label>" (--files '<glob>' | --lines <file> [--match <regex>] | --command '<prints a number>' [--every 2m])
                     (--total <n> | --total-lines <input file>) [--pid <pid>] [--each <time>] [--why "<reason>"]
@@ -32,7 +33,8 @@ export const JOB_USAGE = `  lattice job start --session <conv-id> "<label>" (--f
       job that stops moving reads as stuck. The job finishes when the count
       reaches the total; you cannot mark it finished.
       The label is what is being counted, in a few plain words the user
-      would use ("Turns checked"), not how the job works. Paths resolve from
+      would use ("Turns checked"), not how the job works, at most
+      ${MAX_JOB_LABEL} characters. Paths resolve from
       where you run this. It reads the count once straight away and prints
       it, and refuses if the source can't be read: check the number it
       prints is what you expect. Running shows the job as Starting until its
@@ -139,6 +141,8 @@ export async function runJobCommand(args: string[]): Promise<void> {
 
   const label = words.join(' ');
   if (!label.trim()) fail(`no label.\n\nUsage:\n${JOB_USAGE}`);
+  const labelProblem = jobLabelProblem(label.trim());
+  if (labelProblem) fail(labelProblem);
   const reason = whyFromFlags(flags);
   if (reason.error) fail(reason.error);
   const cwd = process.cwd();

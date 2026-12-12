@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronRight, SmilePlus } from 'lucide-react';
 import { cn } from '../../utils/cn.js';
@@ -7,6 +7,9 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/
 import { EmojiPicker } from './EmojiPicker.js';
 import { QUICK_REACTIONS } from './emoji.js';
 import { useCoarsePointer } from './hooks.js';
+import { tick } from '../../tactile/haptics.js';
+import { useDrag } from '../../tactile/pointer.js';
+import { useEscape, useSheet } from '../../tactile/sheet.js';
 
 /** Someone who reacted. */
 export interface Reactor {
@@ -74,21 +77,9 @@ export function ReactionMenu({ reactions = NO_GROUPS, onAdd, onRemove, onDone, l
     onDone?.();
   };
   if (full) return <EmojiPicker onPick={pick} autoFocus={!coarse} />;
-  const size = large ? 'h-11 w-11 text-[24px]' : 'h-9 w-9 text-[20px]';
   return (
     <div className="flex items-center gap-0.5 p-1" data-testid="quick-reactions">
-      {quickReactions.map((emoji) => (
-        <button
-          key={emoji}
-          type="button"
-          onClick={() => pick(emoji)}
-          aria-pressed={mine(reactions, emoji)}
-          // leading-none after the size: tailwind-merge drops a leading-* that precedes a font size.
-          className={cn('flex items-center justify-center rounded-sm hover:bg-reaction-surface-hover', size, 'leading-none', mine(reactions, emoji) && 'bg-reaction-accent-soft')}
-        >
-          {emoji}
-        </button>
-      ))}
+      <QuickStrip emojis={quickReactions} reactions={reactions} large={large} onPick={pick} />
       <span className="mx-1 h-5 w-px bg-reaction-border-strong" />
       <button
         type="button"
@@ -98,6 +89,95 @@ export function ReactionMenu({ reactions = NO_GROUPS, onAdd, onRemove, onDone, l
         All emoji
         <ChevronRight size={12} />
       </button>
+    </div>
+  );
+}
+
+/** The pointer may drift this far above or below the strip and still be picking. */
+const STRIP_DRIFT = 44;
+
+/**
+ * The quick picks as one surface: press the strip and slide along it, and the
+ * emoji under the pointer steps forward on one backing that follows; release
+ * to pick it, or slide away to back out. A tap, a click and the keyboard pick
+ * as they always did.
+ */
+function QuickStrip({ emojis, reactions, large, onPick }: {
+  emojis: readonly string[];
+  reactions: readonly ReactionGroup[];
+  large: boolean;
+  onPick: (emoji: string) => void;
+}): React.JSX.Element {
+  const strip = useRef<HTMLDivElement | null>(null);
+  const highlight = useRef<HTMLSpanElement | null>(null);
+  const active = useRef(-1);
+
+  const items = (): HTMLElement[] => Array.from(strip.current?.querySelectorAll<HTMLElement>('[data-emoji]') ?? []);
+
+  /** Marks the emoji nearest a point; `null`, or a point off the strip, clears it. */
+  const point = (at: { x: number; y: number } | null) => {
+    const node = strip.current;
+    const bar = highlight.current;
+    if (!node || !bar) return;
+    const bounds = node.getBoundingClientRect();
+    const inside = at !== null && at.y > bounds.top - STRIP_DRIFT && at.y < bounds.bottom + STRIP_DRIFT
+      && at.x > bounds.left - 12 && at.x < bounds.right + 12;
+    const nodes = items();
+    let nearest = -1;
+    if (at && inside) {
+      let nearestGap = Infinity;
+      nodes.forEach((item, i) => {
+        const gap = Math.abs(at.x - (bounds.left + item.offsetLeft + item.offsetWidth / 2));
+        if (gap < nearestGap) { nearestGap = gap; nearest = i; }
+      });
+    }
+    if (nearest === active.current) return;
+    const from = active.current;
+    active.current = nearest;
+    nodes.forEach((item, i) => { if (i === nearest) item.dataset.on = ''; else delete item.dataset.on; });
+    const target = nodes[nearest];
+    if (!target) { delete bar.dataset.on; return; }
+    // Arriving from nowhere, the backing appears in place; between emoji it travels.
+    if (from < 0) bar.style.transition = 'opacity 80ms linear';
+    bar.style.setProperty('--tac-hi-x', `${target.offsetLeft}px`);
+    bar.style.setProperty('--tac-hi-w', `${target.offsetWidth}px`);
+    if (from < 0) { void bar.offsetWidth; bar.style.transition = ''; }
+    bar.dataset.on = '';
+    tick();
+  };
+
+  useDrag(strip, {
+    axis: 'x',
+    lock: 8,
+    // A finger marks the emoji under it on the press itself; a mouse already has its hover.
+    onStart: ({ x, y, pointerType }) => { if (pointerType !== 'mouse') point({ x, y }); },
+    onMove: ({ x, y }) => point({ x, y }),
+    onEnd: ({ x, y, cancelled }) => {
+      if (!cancelled) point({ x, y });
+      const picked = cancelled ? undefined : emojis[active.current];
+      point(null);
+      if (picked) { tick(); onPick(picked); }
+    },
+  });
+
+  const size = large ? 'h-11 w-11 text-[24px]' : 'h-9 w-9 text-[20px]';
+  return (
+    <div ref={strip} className="tac-strip gap-0.5" role="group" aria-label="Quick reactions">
+      <span ref={highlight} className="tac-strip-hi" aria-hidden="true" />
+      {emojis.map((emoji) => (
+        <button
+          key={emoji}
+          type="button"
+          data-emoji=""
+          // Pointer picks are settled on release above; a click with no pointer behind it is the keyboard.
+          onClick={(event) => { if (event.detail === 0) onPick(emoji); }}
+          aria-pressed={mine(reactions, emoji)}
+          // leading-none after the size: tailwind-merge drops a leading-* that precedes a font size.
+          className={cn('flex items-center justify-center rounded-sm [@media(hover:hover)]:hover:bg-reaction-surface-hover', size, 'leading-none', mine(reactions, emoji) && 'bg-reaction-accent-soft')}
+        >
+          <span>{emoji}</span>
+        </button>
+      ))}
     </div>
   );
 }
@@ -161,27 +241,40 @@ export interface ReactionSheetProps extends ReactionHandlers {
  * where there is no hover to reveal an add button. Mount it while open.
  * Sits above `--app-safe-area-bottom` when the app sets it.
  */
-export function ReactionSheet({ reactions, onAdd, onRemove, onClose, title = 'React to message', quickReactions, overlayAttributes }: ReactionSheetProps): React.JSX.Element | null {
+export function ReactionSheet(props: ReactionSheetProps): React.JSX.Element | null {
   if (typeof document === 'undefined') return null;
-  return createPortal(
-    <>
-      <div className="fixed inset-0 z-40" onClick={onClose} aria-hidden="true" {...overlayAttributes} />
+  return createPortal(<ReactionSheetPanel {...props} />, document.body);
+}
+
+/**
+ * The sheet itself, mounted while open so it rises on arrival. Its title bar
+ * drags it: down past 40% of its height, or a flick, sends it away.
+ */
+function ReactionSheetPanel({ reactions, onAdd, onRemove, onClose, title = 'React to message', quickReactions, overlayAttributes }: ReactionSheetProps): React.JSX.Element {
+  const root = useRef<HTMLDivElement | null>(null);
+  const sheet = useRef<HTMLDivElement | null>(null);
+  const handle = useRef<HTMLDivElement | null>(null);
+  const { close } = useSheet({ root, sheet, handle, onClose });
+  useEscape(close);
+  return (
+    <div ref={root} className="tac-sheet-root fixed inset-0 z-50">
+      <div className="tac-sheet-backdrop absolute inset-0 bg-black/30" onClick={close} aria-hidden="true" {...overlayAttributes} />
       <div
         {...overlayAttributes}
+        ref={sheet}
         data-testid="reaction-sheet"
-        className="fixed z-50 flex flex-col items-center overflow-hidden rounded-lg border border-reaction-border bg-reaction-surface text-reaction-text"
+        className="tac-sheet absolute z-10 flex flex-col items-center overflow-hidden rounded-lg border border-reaction-border bg-reaction-surface text-reaction-text"
         style={{ left: 12, right: 12, bottom: 'calc(12px + var(--app-safe-area-bottom, env(safe-area-inset-bottom, 0px)))', touchAction: 'manipulation' }}
       >
-        <div className="flex w-full items-center gap-2 border-b border-reaction-border px-3 py-2">
+        <div ref={handle} className="tac-sheet-handle flex w-full items-center gap-2 border-b border-reaction-border px-3 py-2">
           <SmilePlus size={12} className="flex-shrink-0 text-reaction-text-faint" />
           <span className="text-xs font-medium text-reaction-text-secondary">{title}</span>
         </div>
         <div className="py-1">
-          <ReactionMenu reactions={reactions} onAdd={onAdd} onRemove={onRemove} quickReactions={quickReactions} onDone={onClose} large />
+          <ReactionMenu reactions={reactions} onAdd={onAdd} onRemove={onRemove} quickReactions={quickReactions} onDone={close} large />
         </div>
       </div>
-    </>,
-    document.body,
+    </div>
   );
 }
 

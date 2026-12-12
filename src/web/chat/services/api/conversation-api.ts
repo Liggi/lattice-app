@@ -1,3 +1,4 @@
+import type { SessionOrigin } from '@/types/session-origin';
 import type { PastedSpan } from '@liggi/agent-ui-harness/protocol';
 import type { Provider } from '@/types/unified-messages';
 import type {
@@ -228,6 +229,8 @@ export class ConversationApi extends ApiCore {
     reasoningEffort?: string;
     /** Start as a coordinator: the server prepends the `front` preamble and the session delegates to workers. */
     coordinator?: boolean;
+    /** What the user started it from; its context goes in the preamble, not in `message` (types/session-origin.ts). */
+    origin?: SessionOrigin;
   }): Promise<{
     conversationId: string;
     segmentId: string;

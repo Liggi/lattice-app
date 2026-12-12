@@ -1,7 +1,8 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { asyncHandler } from '@/middleware/error-handler.js';
 import { requireTrustedOrigin } from '@/middleware/trusted-origin.js';
-import { getPlugin, listPlugins, pluginAsset } from '@/services/plugins/plugin-registry.js';
+import { ConfigService } from '@/services/infrastructure/config-service.js';
+import { getPlugin, listPlugins, pluginAsset, pluginCatalog, withPluginEnabled } from '@/services/plugins/plugin-registry.js';
 
 /**
  * Plugins (`services/plugins/plugin-registry.ts`): the list Settings and the
@@ -13,9 +14,29 @@ export function createPluginsRoutes(): Router {
   const router = Router();
   router.use(requireTrustedOrigin);
 
+  // `plugins` is what is running, for the web app; `catalog` is what Settings can turn on or off.
   router.get('/', (_req, res) => {
-    res.json({ plugins: listPlugins() });
+    res.json({ plugins: listPlugins(), catalog: pluginCatalog(ConfigService.getInstance().getConfig().plugins) });
   });
+
+  // Turns a plugin on or off in config.json; it loads or unloads when Lattice restarts.
+  router.put('/enabled', asyncHandler(async (req, res) => {
+    const body = (req.body ?? {}) as { name?: unknown; enabled?: unknown };
+    if (typeof body.name !== 'string' || !body.name || typeof body.enabled !== 'boolean') {
+      res.status(400).json({ error: 'Send { name, enabled }.' });
+      return;
+    }
+    const config = ConfigService.getInstance();
+    let next: string[];
+    try {
+      next = withPluginEnabled(config.getConfig().plugins, body.name, body.enabled);
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : String(error) });
+      return;
+    }
+    await config.updateConfig({ plugins: next });
+    res.json({ catalog: pluginCatalog(config.getConfig().plugins) });
+  }));
 
   for (const [file, kind] of [['web.js', 'web'], ['web.css', 'css']] as const) {
     router.get(`/:id/assets/${file}`, (req, res) => {

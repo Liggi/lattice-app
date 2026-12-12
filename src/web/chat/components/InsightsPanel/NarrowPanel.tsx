@@ -36,6 +36,7 @@ import { JobProgressBar } from '@/web/chat/components/shared/JobProgressBar';
 import { Tooltip, TooltipContentPlain, TooltipTrigger } from '@/web/chat/components/ui/tooltip';
 import type { WorkerCardState } from '@/types/worker-events';
 import type { JobProgress } from '@/services/sessions/job-progress';
+import { encodeLocalJobId } from '@/types/jobs';
 import type { ProjectShipping, ShipItem, ShipStage } from '@/services/sessions/project-shipping';
 import { workerStateLine } from './WorkersSection';
 import { OutputsSection } from './PanelShapes';
@@ -55,6 +56,8 @@ interface NarrowPanelProps {
   /** A worker's row, with the jobs it reports drawn inside it when it has any. */
   renderWorker: (worker: WorkerCardState, jobs?: WorkerJobs) => React.ReactNode;
   onOpenWorker?: (conversationId: string) => void;
+  /** A job opens its own detail in Jobs, by the job's id (`job-links.ts`); its worker stays a tap away on the worker's row and in that detail. */
+  onOpenJob?: (jobId: string) => void;
   /** A last section, drawn by the caller: the coordinator's profile roles. */
   footer?: React.ReactNode;
   /** The project's threads as a step chain, drawn by the caller; null when it has none. */
@@ -69,7 +72,7 @@ export interface WorkerJobs {
   stalled: boolean;
 }
 
-export function NarrowPanel({ coordinatorId, attention, backlog = null, workers, carrying = NO_WORKERS, coordinatorRunning, renderWorker, onOpenWorker, footer = null, track = null, outputs = null }: NarrowPanelProps): JSX.Element {
+export function NarrowPanel({ coordinatorId, attention, backlog = null, workers, carrying = NO_WORKERS, coordinatorRunning, renderWorker, onOpenJob, footer = null, track = null, outputs = null }: NarrowPanelProps): JSX.Element {
   const jobs = useJobs(coordinatorId, workers);
   const shipping = usePolled<ProjectShipping>(coordinatorId && `/api/conv/${encodeURIComponent(coordinatorId)}/shipping`, 30_000);
   const now = useNow(30_000);
@@ -95,10 +98,10 @@ export function NarrowPanel({ coordinatorId, attention, backlog = null, workers,
         {running.length === 0 && ended.length === 0 && <Empty>Nothing running</Empty>}
         {running.map((row) => (row.kind === 'worker'
           ? renderWorker(row.worker, row.jobs.length > 0
-            ? { content: row.jobs.map((job) => <WorkerJob key={job.label} job={job} now={now} />), stalled: row.rank === 0 }
+            ? { content: row.jobs.map((job) => <WorkerJob key={job.label} job={job} now={now} onOpen={onOpenJob} />), stalled: row.rank === 0 }
             : undefined)
-          : <JobRow key={`${row.job.session}:${row.job.label}`} job={row.job} now={now} onOpen={onOpenWorker} />))}
-        {ended.map((job) => <EndedJobRow key={`${job.session}:${job.label}`} job={job} onOpen={onOpenWorker} />)}
+          : <JobRow key={`${row.job.session}:${row.job.label}`} job={row.job} now={now} onOpen={onOpenJob} />))}
+        {ended.map((job) => <EndedJobRow key={`${job.session}:${job.label}`} job={job} onOpen={onOpenJob} />)}
       </Section>
       <Section title="Pull requests and releases" testId="panel-shipping">
         {items === null && <Empty>Checking</Empty>}
@@ -175,13 +178,21 @@ function runningRows(workers: WorkerCardState[], carrying: ReadonlySet<string>, 
 /**
  * A job inside its worker's row: the label and count, the tick strip, and
  * its rate and when it will finish, or that it is stuck. Before its first
- * item it is one line, "Starting".
+ * item it is one line, "Starting". It sits under the worker's row, not
+ * inside it, so tapping the job opens the job in Jobs and tapping the
+ * worker's task above it still opens the worker.
  */
-function WorkerJob({ job, now }: { job: JobProgress; now: number }) {
+function WorkerJob({ job, now, onOpen }: { job: JobProgress; now: number; onOpen?: (jobId: string) => void }) {
   const stuck = needsLook(job, now);
   const hasCount = counted(job);
+  const Tag = onOpen ? 'button' : 'span';
   return (
-    <span data-testid="panel-job" data-job-state={jobState(job, now)} className="mt-2.5 flex flex-col">
+    <Tag
+      {...(onOpen ? { type: 'button' as const, onClick: () => onOpen(encodeLocalJobId(job.session, job.label)) } : {})}
+      data-testid="panel-job"
+      data-job-state={jobState(job, now)}
+      className={`mt-1 -mx-1.5 flex flex-col rounded-sm px-1.5 py-1 text-left ${onOpen ? 'hover:bg-surface-2' : ''}`}
+    >
       {hasCount ? (
         <>
           <span className="min-w-0 break-words text-pretty text-[12.5px] leading-[1.45] text-fg-2">{job.label}</span>
@@ -197,7 +208,7 @@ function WorkerJob({ job, now }: { job: JobProgress; now: number }) {
           <span className="mt-1.5 text-[12px] empty:hidden"><JobStatus job={job} now={now} /></span>
         </>
       )}
-    </span>
+    </Tag>
   );
 }
 
@@ -296,7 +307,7 @@ function jobPace(job: JobProgress, now: number): string | null {
  * that has stalled (`job-stall.ts`) goes still, grey ticks and an idle
  * cube, and says it is stuck.
  */
-export function JobRow({ job, now, onOpen }: { job: JobProgress; now: number; onOpen?: (conversationId: string) => void }): JSX.Element {
+export function JobRow({ job, now, onOpen }: { job: JobProgress; now: number; onOpen?: (jobId: string) => void }): JSX.Element {
   const stuck = needsLook(job, now);
   const hasCount = counted(job);
   const body = (
@@ -325,7 +336,7 @@ export function JobRow({ job, now, onOpen }: { job: JobProgress; now: number; on
   );
   const state = jobState(job, now);
   return onOpen ? (
-    <button type="button" data-testid="panel-job" data-job-state={state} onClick={() => onOpen(job.session)} className={`${ROW} text-left hover:bg-surface-2`}>{body}</button>
+    <button type="button" data-testid="panel-job" data-job-state={state} onClick={() => onOpen(encodeLocalJobId(job.session, job.label))} className={`${ROW} text-left hover:bg-surface-2`}>{body}</button>
   ) : (
     <div data-testid="panel-job" data-job-state={state} className={ROW}>{body}</div>
   );
@@ -349,13 +360,13 @@ function Ticks({ done, total, stalled }: { done: number; total: number; stalled:
  * "Stopped at 116 of 180." with why in one sentence after it, in the same
  * icon column at the same size (Jason, 11 Oct: the smaller icon and the
  * lowercase reason under the label looked broken and cluttered).
- * Tapping it opens the worker that ran it. The server stops listing it once
+ * Tapping it opens the job in Jobs, whose detail links to the worker that ran it. The server stops listing it once
  * the coordinator has dealt with the report its worker wrote after it
  * (`isDealtWith`), so while it is here, the result is still waiting on the
  * coordinator. A finished job's cube is solid; a stopped one keeps the idle
  * outline.
  */
-function EndedJobRow({ job, onOpen }: { job: JobProgress; onOpen?: (conversationId: string) => void }) {
+function EndedJobRow({ job, onOpen }: { job: JobProgress; onOpen?: (jobId: string) => void }) {
   const body = (
     <>
       <span className="flex h-7 w-7 shrink-0 items-center justify-center text-fg-3">
@@ -373,7 +384,7 @@ function EndedJobRow({ job, onOpen }: { job: JobProgress; onOpen?: (conversation
   );
   const className = 'flex items-start gap-2.5 rounded-sm px-2 py-1.5';
   return onOpen ? (
-    <button type="button" data-testid="panel-job" data-job-state="ended" onClick={() => onOpen(job.session)} className={`${className} text-left hover:bg-surface-2`}>{body}</button>
+    <button type="button" data-testid="panel-job" data-job-state="ended" onClick={() => onOpen(encodeLocalJobId(job.session, job.label))} className={`${className} text-left hover:bg-surface-2`}>{body}</button>
   ) : (
     <div data-testid="panel-job" data-job-state="ended" className={className}>{body}</div>
   );
@@ -620,7 +631,7 @@ function orderShipping(items: ShipItem[]): ShipItem[] {
   return [...items].sort((a, b) => rank(a) - rank(b) || (b.at ?? 0) - (a.at ?? 0));
 }
 
-/** "[releases] Show Saki's gates" reads as "Show Saki's gates": the area tag is the repo's filing, not the change. */
+/** "[releases] Show the release gates" reads as "Show the release gates": the area tag is the repo's filing, not the change. */
 function shortTitle(title: string): string {
   return title.replace(/^(\[[^\]]+\]\s*)+/, '');
 }

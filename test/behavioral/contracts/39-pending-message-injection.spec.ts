@@ -111,9 +111,10 @@ test.describe('Pending Message Injection', () => {
 
     // One of the user messages should contain the injection text.
     // (DOM order may differ from visual order due to flex-col-reverse.)
-    const allTexts = await userMessages.allInnerTexts();
-    const hasInjection = allTexts.some(t => t.includes('skip the protocol directory'));
-    expect(hasInjection, `Expected injection text in user messages`).toBe(true);
+    // The placed bubble stays hidden while its copy peels in from the queue
+    // (queue-peel.tsx), so wait for it to land before reading its text.
+    await expect.poll(async () => (await userMessages.allInnerTexts()).some(t => t.includes('skip the protocol directory')),
+      { message: 'Expected injection text in user messages', timeout: 5000 }).toBe(true);
   });
 
   test('pending message does not appear at wrong position in stream', async ({ page }) => {
@@ -197,6 +198,8 @@ test.describe('Pending Message Injection', () => {
     // KEY ASSERTION: the injected user message must appear VISUALLY ABOVE
     // (before in timeline) the assistant's text response.
     // Use bounding box Y coordinates since flex-col-reverse inverts DOM order.
+    // Wait for the peel-in from the queue to land (queue-peel.tsx) before reading text.
+    await expect.poll(async () => (await userMessages.allInnerTexts()).some(t => t.includes('try a different approach')), { timeout: 5000 }).toBe(true);
     const injectionTexts = await userMessages.allInnerTexts();
     const injectionIdx = injectionTexts.findIndex(t => t.includes('try a different approach'));
     expect(injectionIdx, 'Injected message should be inline').toBeGreaterThanOrEqual(0);

@@ -60,6 +60,7 @@ function project(overrides: Partial<ProjectState> = {}): ProjectState {
     historical: [],
     accountingFrom: null,
     now: null,
+    nowThread: null,
     answeredBefore: null,
     nudges: 0,
     revision: 0,
@@ -157,6 +158,44 @@ describe('deriveTrack', () => {
       'progress:Held on a live worker',
       'waiting:Fleet tasks waiting on you',
       'waiting:Held on an archived worker',
+    ]);
+  });
+
+  it('lists an open thread noted without a short name by its label, and leaves one with neither out', () => {
+    const steps = deriveTrack(
+      project({
+        open: [
+          openThread(10, 'Index rewrite'),
+          openThread(20, '', { name: null, label: 'Check mobile results list', text: 'Check whether the mobile results list stutters' }),
+          openThread(30, '', { name: null, label: null, text: 'Write up the fix for the team' }),
+        ],
+      }),
+      [],
+    );
+
+    expect(steps.map((s) => `${s.state}:${s.label}`)).toEqual([
+      'todo:Index rewrite',
+      'todo:Check mobile results list',
+    ]);
+  });
+
+  it('shows the thread the current turn works directly in progress, and nothing for an unbound turn', () => {
+    const open = [
+      openThread(10, 'Index rewrite'),
+      openThread(20, 'Write-up for the team', { waitingOn: { kind: 'dependency', text: 'p95' } }),
+      openThread(30, '', { name: null, label: 'Check mobile results list' }),
+    ];
+    expect(deriveTrack(project({ open, priority: { text: 'p95', thread: 10, at: 1, seq: 1 } }), []).map((s) => `${s.state}:${s.label}`)).toEqual([
+      'waiting:Write-up for the team',
+      'todo:Index rewrite',
+      'todo:Check mobile results list',
+    ]);
+    // A link left from a turn that is no longer running lights nothing on an idle project.
+    expect(deriveTrack(project({ open, nowThread: 10 }), []).find((s) => s.seq === 10)?.state).toBe('todo');
+    expect(deriveTrack(project({ open, nowThread: 10 }), [], true).map((s) => `${s.state}:${s.label}`)).toEqual([
+      'progress:Index rewrite',
+      'waiting:Write-up for the team',
+      'todo:Check mobile results list',
     ]);
   });
 });

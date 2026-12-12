@@ -121,6 +121,13 @@ afterEach(() => {
   vi.stubGlobal('React', React);
 });
 
+/** A finger's tap as the browser delivers it: the pointer goes down and up, then the touch ends. The pill acts on the release. */
+function tapWithFinger(element: HTMLElement): void {
+  fireEvent.pointerDown(element, { pointerType: 'touch', clientX: 10, clientY: 10 });
+  fireEvent.pointerUp(element, { pointerType: 'touch', clientX: 10, clientY: 10 });
+  fireEvent.touchEnd(element);
+}
+
 describe('AnnotationSelectionLayer — desktop (selection-anchored)', () => {
   it('offers "Add note" once a selection lands inside an assistant message', async () => {
     const textNode = mountTranscript();
@@ -378,7 +385,7 @@ describe('AnnotationSelectionLayer — touch (docked)', () => {
     expect(screen.getByTestId('annotation-note-sheet').style.bottom).toBe('192px');
   });
 
-  it('opens on touchend, before the tap clears the selection and unmounts the pill', async () => {
+  it('opens on the finger\'s release, before the tap clears the selection and unmounts the pill', async () => {
     const textNode = mountTranscript();
     stubSelection(textNode, 'a span');
 
@@ -387,7 +394,7 @@ describe('AnnotationSelectionLayer — touch (docked)', () => {
 
     // Tap, then let the selection collapse exactly as iOS does — the click
     // event would arrive after the watcher had already dropped the target.
-    fireEvent.touchEnd(screen.getByTestId('annotation-add-button'));
+    tapWithFinger(screen.getByTestId('annotation-add-button'));
     stubSelection(null, '', true);
     await settle();
 
@@ -402,7 +409,7 @@ describe('AnnotationSelectionLayer — touch (docked)', () => {
     await settle();
 
     const pill = screen.getByTestId('annotation-add-button');
-    fireEvent.touchEnd(pill);
+    tapWithFinger(pill);
     fireEvent.click(pill);
 
     expect(screen.getAllByTestId('annotation-note-sheet')).toHaveLength(1);
@@ -513,7 +520,7 @@ describe('AnnotationSelectionLayer — anti-flicker debounce', () => {
     await tick();
 
     await act(async () => {
-      fireEvent.touchEnd(screen.getByTestId('annotation-add-button'));
+      tapWithFinger(screen.getByTestId('annotation-add-button'));
     });
 
     expect(screen.queryByTestId('annotation-add-button')).toBeNull();

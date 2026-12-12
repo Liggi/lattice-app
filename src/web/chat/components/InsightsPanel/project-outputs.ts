@@ -1,8 +1,8 @@
 import type { ChatMessage } from '../../types';
 import type { WorkerReportedData } from '@/types/worker-events';
-import { outputsFromSources, type OutputImage, type OutputSource, type ProjectOutputs } from '@/services/sessions/project-outputs-index';
+import { OutputCollector, outputsFromSources, type OutputImage, type OutputSource, type ProjectOutputs } from '@/services/sessions/project-outputs-index';
 
-export type { OutputImage, OutputLink, ProjectOutputs } from '@/services/sessions/project-outputs-index';
+export type { OutputGallery, OutputGalleryImage, OutputImage, OutputLink, ProjectOutputs } from '@/services/sessions/project-outputs-index';
 export { mergeOutputs } from '@/services/sessions/project-outputs-index';
 
 function messageText(message: ChatMessage): string {
@@ -19,7 +19,9 @@ function messageText(message: ChatMessage): string {
 function* newestFirst(messages: ChatMessage[]): Generator<OutputSource> {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!;
-    yield { messageId: message.messageId, text: messageText(message) };
+    const report = message.type === 'system' && message.workerEvent?.type === 'worker:reported';
+    const worker = report ? (message.workerEvent!.data as WorkerReportedData).worker : undefined;
+    yield { messageId: message.messageId, text: messageText(message), source: report ? 'report' : 'reply', ...(worker ? { worker } : {}) };
   }
 }
 
@@ -30,6 +32,13 @@ function* newestFirst(messages: ChatMessage[]): Generator<OutputSource> {
  */
 export function extractOutputs(messages: ChatMessage[]): ProjectOutputs {
   return outputsFromSources(newestFirst(messages));
+}
+
+/** Every image the loaded messages showed, for All outputs. */
+export function extractAllOutputs(messages: ChatMessage[]): ProjectOutputs {
+  const collector = new OutputCollector({ mode: 'all' });
+  for (const source of newestFirst(messages)) collector.add(source);
+  return collector.result();
 }
 
 const CAPTION_BREAK = /\s+[—–]\s+|:\s+|\.\s+/;

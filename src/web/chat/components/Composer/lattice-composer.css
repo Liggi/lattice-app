@@ -46,3 +46,17 @@
     background: rgb(var(--color-cool-rgb) / 0.5);
   }
 }
+
+/*
+ * The model menu's corners as squircles where the browser has them. A
+ * squircle's corner turns later than a circle's, so the same look takes a
+ * radius about 1.4 times the toolkit's 10px (rows) and 14px (effort pad).
+ */
+@supports (corner-shape: squircle) {
+  .composer-model-menu {
+    corner-shape: squircle;
+    border-radius: 14px;
+  }
+
+  .composer-model-menu.rounded-\[14px\] { border-radius: 20px; }
+}

@@ -1,0 +1,228 @@
+/*
+ * The composer and the open question held above it, drawn as one outline.
+ *
+ * The question sits in a tab that rises out of the composer's top edge, inset
+ * from its sides, with a concave shoulder where the two meet. One closed path
+ * describes the whole outline; a 1px hairline follows it, and so does the
+ * "working" sweep.
+ *
+ * Three ways to draw it, best first:
+ *   border-shape         the border itself takes the path (Chromium)
+ *   clip-path: shape()   two layers cut to the path, 1px apart (Safari, Firefox)
+ *   neither              a bordered tab on a bordered composer, each shoulder
+ *                        painted by a radial gradient
+ *
+ * The tab's height is a registered length so it can animate: the outline grows
+ * the tab as the question arrives and folds it away as it leaves.
+ */
+
+@property --lattice-dock-tab-h {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 0px;
+}
+
+.lattice-dock {
+  --i: 22px;   /* how far the tab sits in from the composer's sides; at least --r + --s, so the shoulders never kink */
+  --r: 10px;   /* convex corners: the toolkit composer's own radius */
+  --s: 10px;   /* concave shoulders */
+  --t: var(--lattice-dock-tab-h);
+  --fill: var(--color-composer-surface);
+  --line: var(--color-line);
+  position: relative;
+  width: 100%;
+  transition: --lattice-dock-tab-h 300ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.lattice-dock[data-question='true'] { --lattice-dock-tab-h: var(--lattice-dock-tab-full, 44px); }
+
+/* The toolkit composer steps up a shade while focused; the whole outline follows. */
+.lattice-dock:has(.lattice-composer [data-composer-status]:focus-within) { --fill: var(--color-composer-surface-elevated); }
+
+/*
+ * The path is written on each layer, not on the dock: a custom property is
+ * resolved where it is declared, so the inner layer's smaller radii only take
+ * effect if the path is declared there too.
+ */
+.lattice-dock__ring,
+.lattice-dock__fill {
+  --rr: min(var(--r), var(--t) / 2);
+  --ss: min(var(--s), var(--t) / 2, var(--i) - var(--r));
+  /* Up the tab's left side, across its top, down into a concave shoulder,
+     round the composer, and back up the other shoulder. */
+  --silhouette: shape(
+    from calc(var(--i) + var(--rr)) 0,
+    hline to calc(100% - var(--i) - var(--rr)),
+    arc to calc(100% - var(--i)) var(--rr) of var(--rr) cw,
+    vline to calc(var(--t) - var(--ss)),
+    arc to calc(100% - var(--i) + var(--ss)) var(--t) of var(--ss) ccw,
+    hline to calc(100% - var(--r)),
+    arc to 100% calc(var(--t) + var(--r)) of var(--r) cw,
+    vline to calc(100% - var(--r)),
+    arc to calc(100% - var(--r)) 100% of var(--r) cw,
+    hline to var(--r),
+    arc to 0 calc(100% - var(--r)) of var(--r) cw,
+    vline to calc(var(--t) + var(--r)),
+    arc to var(--r) var(--t) of var(--r) cw,
+    hline to calc(var(--i) - var(--ss)),
+    arc to var(--i) calc(var(--t) - var(--ss)) of var(--ss) ccw,
+    vline to var(--rr),
+    arc to calc(var(--i) + var(--rr)) 0 of var(--rr) cw,
+    close
+  );
+  position: absolute;
+  pointer-events: none;
+}
+
+.lattice-dock__tabwrap {
+  position: relative;
+  z-index: 1;
+  height: var(--t);
+  margin: 0 var(--i);
+}
+
+.lattice-dock__tab {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+}
+
+/* Laid out at its full height whatever the tab's current height, so it can be measured. */
+.lattice-dock__strip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+}
+
+/* A 1px transparent border keeps the composer inside the hairline on every path. */
+.lattice-dock__body {
+  position: relative;
+  border: 1px solid transparent;
+  border-radius: var(--r);
+}
+
+@keyframes lattice-dock-sweep-mask {
+  0% { -webkit-mask-position: -67% 0; mask-position: -67% 0; }
+  100% { -webkit-mask-position: 167% 0; mask-position: 167% 0; }
+}
+
+@keyframes lattice-dock-sweep-bg {
+  0% { background-position: -67% 0, 0 0; }
+  100% { background-position: 167% 0, 0 0; }
+}
+
+/* ── border-shape ─────────────────────────────────────────────────────── */
+
+@supports (border-shape: shape(from 0 0, line to 10px 10px, close)) {
+  .lattice-dock .lattice-composer [data-composer-status] { background: transparent; }
+  .lattice-dock .lattice-composer [data-composer-status='active']::after { content: none; }
+  .lattice-dock__fill { display: none; }
+
+  .lattice-dock__ring {
+    inset: 0;
+    border: 1px solid var(--line);
+    background: var(--fill);
+    border-shape: var(--silhouette);
+    transition: background-color 200ms;
+  }
+
+  /* The sweep is a second border of the same shape in the accent, shown only
+     through a band that travels left to right across the upper edge. */
+  .lattice-dock:has(.lattice-composer [data-composer-status='active']) .lattice-dock__ring::after {
+    content: '';
+    position: absolute;
+    inset: -1px;
+    border: 1px solid var(--color-accent);
+    border-shape: var(--silhouette);
+    -webkit-mask: linear-gradient(90deg, transparent, #000, transparent) -67% 0 / 40% calc(var(--t) + var(--r)) no-repeat;
+    mask: linear-gradient(90deg, transparent, #000, transparent) -67% 0 / 40% calc(var(--t) + var(--r)) no-repeat;
+    animation: lattice-dock-sweep-mask 2.4s ease-in-out infinite;
+  }
+}
+
+/* ── clip-path: shape() ───────────────────────────────────────────────── */
+
+@supports (clip-path: shape(from 0 0, line to 10px 10px, close)) and (not (border-shape: shape(from 0 0, line to 10px 10px, close))) {
+  .lattice-dock .lattice-composer [data-composer-status] { background: transparent; }
+  .lattice-dock .lattice-composer [data-composer-status='active']::after { content: none; }
+
+  .lattice-dock__ring {
+    inset: 0;
+    background: var(--line);
+    clip-path: var(--silhouette);
+  }
+
+  /* 1px in, convex radii 1px smaller and concave radii 1px larger: an even 1px ring. */
+  .lattice-dock__fill {
+    --r: 9px;
+    --s: 11px;
+    inset: 1px;
+    background: var(--fill);
+    clip-path: var(--silhouette);
+    transition: background-color 200ms;
+  }
+
+  .lattice-dock:has(.lattice-composer [data-composer-status='active']) .lattice-dock__ring {
+    background:
+      linear-gradient(90deg, transparent, var(--color-accent), transparent) -67% 0 / 40% calc(var(--t) + var(--r)) no-repeat,
+      var(--line);
+    animation: lattice-dock-sweep-bg 2.4s ease-in-out infinite;
+  }
+}
+
+/* ── neither: bordered tab, radial-gradient shoulders ─────────────────── */
+
+@supports (not (clip-path: shape(from 0 0, line to 10px 10px, close))) and (not (border-shape: shape(from 0 0, line to 10px 10px, close))) {
+  .lattice-dock__ring,
+  .lattice-dock__fill { display: none; }
+
+  .lattice-dock__body { border-color: var(--line); }
+
+  .lattice-dock__tabwrap {
+    --rr: min(var(--r), var(--t) / 2);
+    --ss: min(var(--s), var(--t) / 2, var(--i) - var(--r));
+    opacity: 0;
+    transition: opacity 120ms ease;
+  }
+
+  .lattice-dock[data-question='true'] .lattice-dock__tabwrap { opacity: 1; }
+
+  .lattice-dock__tab {
+    height: calc(100% + 1px);
+    border: 1px solid var(--line);
+    border-bottom: 0;
+    border-radius: var(--rr) var(--rr) 0 0;
+    background: var(--fill);
+  }
+
+  /* Clear inside the arc, a hairline on it, composer fill outside it. */
+  .lattice-dock__tabwrap::before,
+  .lattice-dock__tabwrap::after {
+    content: '';
+    position: absolute;
+    bottom: -1px;
+    z-index: 1;
+    width: var(--ss);
+    height: var(--ss);
+    --at: 100% 0;
+    background: radial-gradient(
+      circle at var(--at),
+      transparent calc(var(--ss) - 1.25px),
+      var(--line) calc(var(--ss) - 0.75px),
+      var(--line) calc(var(--ss) - 0.25px),
+      var(--fill) calc(var(--ss) + 0.25px)
+    );
+  }
+
+  .lattice-dock__tabwrap::before { left: calc(1px - var(--ss)); --at: 0 0; }
+  .lattice-dock__tabwrap::after { right: calc(1px - var(--ss)); }
+  /* The sweep stays the composer's own (lattice-composer.css): its top edge only. */
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lattice-dock { transition: none; }
+
+  .lattice-dock__ring,
+  .lattice-dock__ring::after { animation: none !important; }
+}

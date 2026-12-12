@@ -1,0 +1,97 @@
+/*
+ * A flat nav rail whose selected row joins the pane beside it (NavJoin.tsx).
+ *
+ * `nav-join-rail` is the rail: it draws the dividing hairline as its own inset
+ * edge, under everything, so the join's fill breaks it. `nav-join-host` is the
+ * positioned box the rows sit in, which the join is placed inside; on a rail
+ * that does not scroll the two are the same element.
+ *
+ * Every row of the rail carries `nav-row`. Hovered, a row shows the open
+ * row's shape unlit: a ghost tab drawn by its `::before`, running to the
+ * hairline and stopping there. `nav-row-inset` keeps the ghost inside the row
+ * where something stands between it and the rail's edge. Inside a row,
+ * `nav-row-text` and `nav-row-dim` mark the text and icons that lift one step
+ * with the hover (to primary, and from tertiary to secondary).
+ *
+ * Desktop only. On a phone the rail is a full-width sheet with no pane beside
+ * it, so rows keep their own highlight and nothing here applies.
+ */
+
+.nav-join {
+  --nav-join-pane: var(--color-bg);
+  --nav-join-ring: rgb(255 255 255 / 0.11);
+  position: absolute;
+  right: 0;
+  display: none;
+  box-sizing: border-box;
+  border: 1px solid var(--nav-join-ring);
+  border-right: 0;
+  border-radius: 10px 0 0 10px;
+  background: var(--nav-join-pane);
+  pointer-events: none;
+  transition: top 240ms cubic-bezier(0.2, 0.8, 0.2, 1), height 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.nav-join[data-first] { transition: none; }
+.nav-join-corner {
+  position: absolute;
+  right: 0;
+  width: 11px;
+  height: 12px;
+  /* Over the rows, so a ghost on the row above or below the open one is cut by the corner and tucks under its hairline. */
+  z-index: 1;
+  overflow: visible;
+  pointer-events: none;
+}
+.nav-join-corner--top { top: -11px; }
+.nav-join-corner--bottom { bottom: -11px; transform: scaleY(-1); }
+
+@media (min-width: 768px) {
+  .nav-join { display: block; }
+  .nav-join-rail { box-shadow: inset -1px 0 0 rgb(255 255 255 / 0.11); }
+  /* A scrollbar would stand between the row and the pane it joins. */
+  .nav-join-host { scrollbar-width: none; }
+  .nav-join-host::-webkit-scrollbar { display: none; }
+  /* Positioned and after the join in the tree, so the rows paint over its fill and under its corners. */
+  .nav-join-host > :not(.nav-join) { position: relative; }
+  /* Once the join is drawn it is the row's highlight, and a count's ring is cut in the pane's colour. */
+  .nav-join-host:has(> .nav-join) :is([data-current], [aria-current='page']) {
+    background: transparent;
+    --nav-ring: var(--color-bg);
+  }
+
+  /* The ghost tab. Its fill is opaque, so a carved count's ring can take the same colour. */
+  .nav-join-rail { --nav-row-hover: color-mix(in srgb, black 7%, var(--color-bg-2)); }
+  .nav-join-rail .nav-row { position: relative; isolation: isolate; }
+  .nav-join-rail .nav-row::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    /* To one pixel short of the rail's edge: the hairline stays whole. */
+    right: calc(1px - var(--nav-row-gap, 12px));
+    z-index: -1;
+    box-sizing: border-box;
+    border: 1px solid rgb(255 255 255 / 0.04);
+    border-right: 0;
+    border-radius: 10px 0 0 10px;
+    background: var(--nav-row-hover);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 110ms ease-out;
+  }
+  .nav-join-rail .nav-row-inset::before { right: 0; border: 0; border-radius: 10px; }
+}
+
+/* The open row has the join and takes no hover. */
+@media (min-width: 768px) and (hover: hover) {
+  .nav-join-rail .nav-row:hover:not([data-current], [aria-current='page']) {
+    background: transparent;
+    --nav-ring: var(--nav-row-hover);
+  }
+  .nav-join-rail .nav-row:hover:not([data-current], [aria-current='page'])::before { opacity: 1; }
+  .nav-join-rail .nav-row:hover:not([data-current], [aria-current='page']) .nav-row-text { color: var(--color-fg); }
+  .nav-join-rail .nav-row:hover:not([data-current], [aria-current='page']) .nav-row-dim { color: var(--color-fg-2); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nav-join, .nav-join-rail .nav-row::before { transition: none; }
+}

@@ -1,4 +1,5 @@
-import React, { type JSX, createContext, useContext, useState, useCallback, useEffect } from 'react';
+import React, { type JSX, createContext, useContext, useState, useCallback, useEffect, useRef } from 'react';
+import { rubberBand, useDrag } from '@liggi/agent-ui-toolkit';
 import { X, ExternalLink, Check, AlertCircle, Copy } from 'lucide-react';
 
 /**
@@ -53,6 +54,31 @@ function ToastItem({ toast, onDismiss }: { toast: Toast; onDismiss: () => void }
     }
   }, [toast.duration, onDismiss]);
 
+  // Swiped off to the right: past 40% of its width, or with a flick, it goes; short of that it springs back.
+  const card = useRef<HTMLDivElement | null>(null);
+  const place = (x: number) => {
+    const node = card.current;
+    if (!node) return;
+    node.style.setProperty('--tac-x', `${x}px`);
+    node.style.setProperty('--tac-p', String(Math.max(0, Math.min(1, x / (node.offsetWidth || 1)))));
+  };
+  useDrag(card, {
+    axis: 'x',
+    lock: 8,
+    onArm: () => { if (card.current) card.current.dataset.dragging = ''; },
+    onMove: ({ dx }) => place(dx >= 0 ? dx : -rubberBand(-dx, 24)),
+    onEnd: ({ dx, vx, cancelled, armed }) => {
+      const node = card.current;
+      if (!node || !armed) return;
+      delete node.dataset.dragging;
+      const away = !cancelled && vx > -0.1 && (vx > 0.45 || dx > node.offsetWidth * 0.4);
+      if (!away) { place(0); return; }
+      node.dataset.away = '';
+      place(node.offsetWidth + 32);
+      window.setTimeout(onDismiss, 180);
+    },
+  });
+
   const handleCopyUrl = async (e: React.MouseEvent) => {
     e.stopPropagation();
     if (toast.copyUrl) {
@@ -78,11 +104,14 @@ function ToastItem({ toast, onDismiss }: { toast: Toast; onDismiss: () => void }
 
   return (
     <div
+      ref={card}
+      data-testid="toast"
       className={`
+        tac-toast
         flex items-start gap-3 p-3 rounded-lg
         bg-surface-2 border border-line-2
         animate-in slide-in-from-right-5 fade-in duration-200
-        max-w-sm
+        w-full max-w-sm select-none
       `}
     >
       <Icon size={18} className={`${iconColor} shrink-0 mt-0.5`} />
@@ -135,6 +164,7 @@ function ToastItem({ toast, onDismiss }: { toast: Toast; onDismiss: () => void }
 
       <button
         onClick={onDismiss}
+        aria-label="Dismiss"
         className="text-fg-3 hover:text-fg transition-colors shrink-0"
       >
         <X size={14} />
@@ -162,7 +192,15 @@ export function ToastProvider({ children }: { children: React.ReactNode }): JSX.
 
       {/* Toast container - fixed position top right */}
       {toasts.length > 0 && (
-        <div className="fixed top-4 right-4 z-50 flex flex-col gap-2">
+        <div
+          className="pointer-events-none fixed z-50 flex flex-col items-end gap-2 [&>*]:pointer-events-auto"
+          style={{
+            // Below the status bar or notch on a phone, and clear of both side insets.
+            top: 'calc(var(--app-safe-area-top, 0px) + 16px)',
+            right: 'calc(env(safe-area-inset-right, 0px) + 16px)',
+            left: 'calc(env(safe-area-inset-left, 0px) + 16px)',
+          }}
+        >
           {toasts.map((toast) => (
             <ToastItem
               key={toast.id}

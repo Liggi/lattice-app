@@ -563,6 +563,11 @@ export type WorkerRuntime =
 
 export interface WorkerCardState extends WorkerState {
   contextTokens: number | null;
+  /**
+   * The context size at which the server compacts this worker, so the card's
+   * icon can draw how full it is. Optional: older servers omit it.
+   */
+  contextLimitTokens?: number;
   archived: boolean;
   reportReached: boolean;
   /**

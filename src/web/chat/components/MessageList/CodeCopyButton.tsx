@@ -13,12 +13,18 @@ const LABEL: Record<CopyState, string> = {
 };
 
 /**
- * The copy icon in a code block's top-right corner. It shows when the block
- * is hovered or the button focused, and always on touch, where there is no
- * hover. After a click the icon becomes a check, or a cross with a tooltip
+ * The copy icon in a code block's top-right corner. On a plain block it
+ * shows when the block is hovered or the button focused, and always on touch,
+ * where there is no hover; inside a highlighted block's corner label
+ * (`inline`) it is always shown. After a click the icon becomes a check, or a cross with a tooltip
  * held open when the browser refused the copy, so a failure is never silent.
  */
-export function CodeCopyButton({ text, className }: { text: string; className?: string }): JSX.Element {
+export function CodeCopyButton({ text, className, inline = false }: {
+  text: string;
+  className?: string;
+  /** Laid out by its parent and always shown: the copy button inside a highlighted block's corner label. */
+  inline?: boolean;
+}): JSX.Element {
   const [state, setState] = useState<CopyState>('idle');
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -40,7 +46,7 @@ export function CodeCopyButton({ text, className }: { text: string; className?: 
           onPointerDown={(e) => e.stopPropagation()}
           aria-label={LABEL[state]}
           data-testid="code-copy"
-          className={cn(
+          className={inline ? cn('touch-manipulation', className) : cn(
             'absolute top-2 z-10 flex h-6 w-6 items-center justify-center rounded-sm bg-surface text-fg-3 transition-opacity hover:text-fg touch-manipulation',
             'opacity-0 group-hover/code:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100',
             state !== 'idle' && 'opacity-100',

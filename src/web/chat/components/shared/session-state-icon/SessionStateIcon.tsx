@@ -1,25 +1,29 @@
-import type { CSSProperties, JSX } from 'react';
+import { type CSSProperties, type JSX, useId } from 'react';
 import type { SessionActivityKind, WorkingLevel } from '../../../utils/session-activity';
+import { CUBE_CORE, SOLIDS, type SolidShape } from './solids';
 import './session-state-icon.css';
 
-/** Projects draw as the logo's full lattice; sessions and workers as its cube. */
+/** Projects draw as the logo's full lattice; sessions and workers as a solid. */
 export type StateIconVariant = 'session' | 'project';
 
 export interface StateIconState {
   kind: SessionActivityKind;
   level?: WorkingLevel;
-  /** Needs you only: 0–1, brighter and a harder pulse when higher. Full when absent. */
+  /** Needs you only: 0–1, the lid further open and warmer when higher. Full when absent. */
   strength?: number;
 }
 
 /**
- * A worker's kind, drawn in the cube's place, and animated for its state the
- * same way the cube is. The ordinary worker is the cube, a block of work; a
- * worker on Fable is the same cube upgraded, a violet chevron at its corner;
- * the chief of staff is a lightbulb, there with ideas rather than to do a task.
+ * What a session or worker is, drawn as its silhouette, so it reads before
+ * colour does. The provider is the solid: Claude a cube, Codex an octahedron,
+ * Gemini a prism. A worker on Fable is the cube with a lit violet core, and
+ * the chief of staff is a lightbulb, there with ideas rather than to do a
+ * task. Every solid takes every state the same way.
  */
 export interface WorkerGlyph {
-  shape: 'cube' | 'upgraded-cube' | 'bulb';
+  shape: SolidShape;
+  /** A lit violet sub-cube at the near corner. Drawn on the cube only. */
+  core?: boolean;
 }
 
 interface SessionStateIconProps {
@@ -27,156 +31,108 @@ interface SessionStateIconProps {
   variant: StateIconVariant;
   size?: number;
   glyph?: WorkerGlyph;
+  /**
+   * Context used, from 0 to 1 of the size at which the session is compacted:
+   * the side faces fill from the bottom. Sessions and workers only. Absent,
+   * null or zero draws no level.
+   */
+  context?: number | null;
 }
-
-/** A sidebar row's state: what it is doing, drawn and animated in the icon slot. */
-export function SessionStateIcon({ state, variant, size = 22, glyph }: SessionStateIconProps): JSX.Element {
-  const props = { kind: state.kind, level: state.level ?? 1, strength: state.strength ?? 1 };
-  if (variant === 'project') {
-    return <svg className="ssi" width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true"><Lattice {...props} /></svg>;
-  }
-  const geometry = GEOMETRY[glyph?.shape ?? 'cube'];
-  return (
-    <svg className="ssi" width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <Cube {...props} geometry={geometry} />
-      {geometry.badge && (
-        <path d={geometry.badge} stroke="var(--v)" strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round" />
-      )}
-    </svg>
-  );
-}
-
-interface DrawProps { kind: SessionActivityKind; level: WorkingLevel; strength: number }
-
-interface Geometry { outline: string; inner: string; top: string; left: string; right: string; badge?: string }
 
 /**
- * Needs you's brightness and pulse from its strength: at full it is solid and
- * pulses every 1.2s with a wide glow; at none it sits at 25% and pulses every
- * 3.4s with a faint one.
+ * A sidebar row's state: what it is doing, drawn in the icon slot. One tree
+ * for every state, so a change of state plays once (see the stylesheet) and
+ * the icon then rests. Work is the one thing that keeps moving: a trace round
+ * a solid, a wave through a project's lattice.
  */
-function needsYouPulse(strength: number): { period: string; style: CSSProperties } {
-  return {
-    period: `${(3.4 - 2.2 * strength).toFixed(2)}s`,
-    style: {
-      opacity: 0.25 + 0.75 * strength,
-      ['--glow' as string]: `${(0.5 + 2.5 * strength).toFixed(2)}px`,
-      ['--glow-a' as string]: (0.2 + 0.75 * strength).toFixed(2),
-      ['--lift' as string]: `${(-1 - 2 * strength).toFixed(2)}px`,
-      ['--flash' as string]: (1.1 + 0.3 * strength).toFixed(2),
-    },
-  };
+export function SessionStateIcon({ state, variant, size = 22, glyph, context }: SessionStateIconProps): JSX.Element {
+  const shared = {
+    width: size,
+    height: size,
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    'aria-hidden': true,
+    'data-kind': state.kind,
+    'data-level': state.kind === 'working' ? state.level ?? 1 : undefined,
+  } as const;
+  const fresh = { ['--ssi-fresh' as string]: state.strength ?? 1 };
+  if (variant === 'project') {
+    return <svg className="ssi ssi-lattice" {...shared} style={fresh}><Lattice /></svg>;
+  }
+  return <Solid shared={shared} fresh={fresh} glyph={glyph} context={context} />;
 }
 
-const anim = (value: string, extra: CSSProperties = {}): CSSProperties => ({ animation: value, ...extra });
+/** The level to draw for a context reading: nothing when there is none. */
+export function contextLevel(context: number | null | undefined): number | undefined {
+  if (typeof context !== 'number' || !Number.isFinite(context) || context <= 0) return undefined;
+  return Math.min(1, context);
+}
 
 // ---------------------------------------------------------------------------
-// Cube: the lattice logo's isometric cube. Work runs light along its edges.
+// Solid: the lattice logo's cube, or the provider's own solid. Fills, then
+// edges, each with a lid that lifts and a right face that drops.
 // ---------------------------------------------------------------------------
 
-const CUBE_OUTLINE = 'M12 3.5 L19.4 7.75 L19.4 16.25 L12 20.5 L4.6 16.25 L4.6 7.75 Z';
-const CUBE_INNER = 'M4.6 7.75 L12 12 L19.4 7.75 M12 12 L12 20.5';
-const FACE_TOP = 'M12 3.5 L19.4 7.75 L12 12 L4.6 7.75 Z';
-const FACE_LEFT = 'M4.6 7.75 L12 12 L12 20.5 L4.6 16.25 Z';
-const FACE_RIGHT = 'M12 12 L19.4 7.75 L19.4 16.25 L12 20.5 Z';
-
-// Two stacked chevrons, a rank mark, in the empty corner above the cube's
-// top-right edge; the cube itself stays the ordinary worker's, unmoved.
-const UPGRADE_MARK = 'M18.6 3.2 L20.7 1.1 L22.8 3.2 M18.6 5.9 L20.7 3.8 L22.8 5.9';
-
-const GEOMETRY: Record<WorkerGlyph['shape'], Geometry> = {
-  cube: { outline: CUBE_OUTLINE, inner: CUBE_INNER, top: FACE_TOP, left: FACE_LEFT, right: FACE_RIGHT },
-  'upgraded-cube': { outline: CUBE_OUTLINE, inner: CUBE_INNER, top: FACE_TOP, left: FACE_LEFT, right: FACE_RIGHT, badge: UPGRADE_MARK },
-  // A bulb with its filament and base; the glass above the filament is its "top" face.
-  bulb: {
-    outline: 'M8.6 16.4 V14.5 A6.3 6.3 0 1 1 15.4 14.5 V16.4 Z',
-    inner: 'M9.4 19 H14.6 M10.5 21.3 H13.5 M12 16.4 V11.6 M10.3 10.2 L12 11.6 L13.7 10.2',
-    top: 'M5.9 9.1 A6.3 6.3 0 0 1 18.1 9.1 Z',
-    left: 'M5.9 9.1 H12 V16.4 H8.6 V14.5 A6.3 6.3 0 0 1 5.9 9.1 Z',
-    right: 'M12 9.1 H18.1 A6.3 6.3 0 0 1 15.4 14.5 V16.4 H12 Z',
-  },
-};
-
-function Cube({ kind, level, strength, geometry }: DrawProps & { geometry: Geometry }): JSX.Element {
-  const { outline: CUBE_OUTLINE, inner: CUBE_INNER, top: FACE_TOP, left: FACE_LEFT, right: FACE_RIGHT } = geometry;
-  const edge = { strokeWidth: 1.3, strokeLinejoin: 'round' as const, strokeLinecap: 'round' as const };
-  switch (kind) {
-    case 'idle':
-      return <g stroke="currentColor" {...edge}><path d={CUBE_OUTLINE} /><path d={CUBE_INNER} /></g>;
-    case 'sleeping':
-      return (
-        <g stroke="currentColor" {...edge} style={anim('ssi-breathe 5s ease-in-out infinite', { ['--lo' as string]: .4, ['--hi' as string]: .7 })}>
-          <path d={FACE_TOP} fill="currentColor" fillOpacity={.18} />
-          <path d={CUBE_OUTLINE} strokeDasharray="1.2 2.2" />
+function Solid({ shared, fresh, glyph, context }: {
+  shared: Record<string, unknown>;
+  fresh: CSSProperties;
+  glyph?: WorkerGlyph;
+  context?: number | null;
+}): JSX.Element {
+  const shape = glyph?.shape ?? 'cube';
+  const solid = SOLIDS[shape];
+  const level = contextLevel(context);
+  // Clip ids go in url(#…), where React's own id characters are not safe.
+  const id = `ssi${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  const style = {
+    ...fresh,
+    ['--ssi-side-h' as string]: solid.sideHeight,
+    ...(level === undefined ? {} : { ['--ssi-level' as string]: level }),
+  };
+  return (
+    <svg className="ssi ssi-solid" {...shared} data-shape={shape} data-context={level === undefined ? undefined : Math.round(level * 100)} style={style}>
+      {level !== undefined && (
+        <defs>
+          <clipPath id={`${id}l`}><path d={solid.left.face} /></clipPath>
+          <clipPath id={`${id}r`}><path d={solid.right.face} /></clipPath>
+        </defs>
+      )}
+      <g className="ssi-body">
+        <path className="ssi-side ssi-side-l" d={solid.left.face} />
+        {level !== undefined && <g clipPath={`url(#${id}l)`}><path className="ssi-liquid" d={solid.left.face} /></g>}
+        <g className="ssi-drop">
+          <path className="ssi-side ssi-side-r" d={solid.right.face} />
+          {level !== undefined && <g clipPath={`url(#${id}r)`}><path className="ssi-liquid ssi-liquid-r" d={solid.right.face} /></g>}
         </g>
-      );
-    case 'waiting':
-      // Idle's grey cube with its inner Y in cyan, fading slowly: calmer than
-      // Working, livelier than Idle. Still, it rests at the fade's midpoint.
-      return (
-        <g {...edge}>
-          <path d={CUBE_OUTLINE} stroke="currentColor" />
-          <path d={CUBE_INNER} stroke="var(--c)" className="ssi-wait" />
+        <g className="ssi-lid"><path className="ssi-top" d={solid.top.face} /></g>
+        {glyph?.core && shape === 'cube' && (
+          <g className="ssi-core">
+            <path className="ssi-core-fill" d={CUBE_CORE.outline} />
+            <path d={CUBE_CORE.inner} />
+          </g>
+        )}
+        <g className="ssi-edges">
+          <path d={solid.left.edge ?? solid.left.face} />
+          <g className="ssi-drop"><path d={solid.right.edge ?? solid.right.face} /></g>
+          {solid.detail && <path d={solid.detail} />}
+          <g className="ssi-lid"><path d={solid.top.edge ?? solid.top.face} /></g>
         </g>
-      );
-    case 'compacting':
-      return (
-        <g className="whole" style={anim('ssi-squeeze 1.5s ease-in-out infinite')} stroke="var(--v)" {...edge}>
-          <path d={FACE_TOP} fill="var(--v)" fillOpacity={.25} stroke="none" />
-          <path d={CUBE_OUTLINE} /><path d={CUBE_INNER} />
-        </g>
-      );
-    case 'needs-you': {
-      const { period, style } = needsYouPulse(strength);
-      return (
-        <g style={anim(`ssi-glow-a ${period} ease-in-out infinite`, style)} stroke="var(--a)" {...edge}>
-          <path d={FACE_LEFT} fill="var(--a)" fillOpacity={.22} />
-          <path d={FACE_RIGHT} fill="var(--a)" fillOpacity={.12} />
-          <path d={FACE_TOP} fill="var(--a)" fillOpacity={.55} style={anim(`ssi-lid ${period} ease-in-out infinite`)} />
-        </g>
-      );
-    }
-    case 'failed':
-      return (
-        <g stroke="var(--r)" {...edge}>
-          <path d={FACE_TOP} />
-          <path d={FACE_LEFT} />
-          <path d={FACE_RIGHT} transform="translate(1.6 1.8)" fill="var(--r)" fillOpacity={.15} />
-        </g>
-      );
-    case 'working': {
-      const speed = level === 3 ? .9 : level === 2 ? 1.3 : 1.9;
-      return (
-        <g
-          className="whole"
-          style={level === 3 ? anim(`ssi-throb ${speed * 2}s ease-in-out infinite, ssi-glow-c ${speed * 2}s ease-in-out infinite`) : undefined}
-          {...edge}
-        >
-          {level >= 2 && <path d={FACE_TOP} fill="var(--c)" stroke="none" style={anim(`ssi-breathe ${speed * 2}s ease-in-out infinite`, { ['--lo' as string]: .08, ['--hi' as string]: .35 })} />}
-          {level === 3 && <path d={FACE_LEFT} fill="var(--v)" stroke="none" style={anim(`ssi-breathe ${speed * 2}s ease-in-out ${speed * .66}s infinite`, { ['--lo' as string]: .08, ['--hi' as string]: .35 })} />}
-          {level === 3 && <path d={FACE_RIGHT} fill="var(--a)" stroke="none" style={anim(`ssi-breathe ${speed * 2}s ease-in-out ${speed * 1.33}s infinite`, { ['--lo' as string]: .06, ['--hi' as string]: .3 })} />}
-          <path d={CUBE_OUTLINE} stroke="var(--c)" strokeOpacity={.35} />
-          <path d={CUBE_INNER} stroke="var(--c)" strokeOpacity={.35} />
-          <path d={CUBE_OUTLINE} pathLength={100} stroke="var(--c)" strokeWidth={1.9} strokeDasharray="24 76"
-            style={anim(`ssi-trace ${speed}s linear infinite`)} />
-          {level >= 2 && <path d={CUBE_INNER} pathLength={100} stroke="var(--v)" strokeWidth={1.9} strokeDasharray="30 70"
-            style={anim(`ssi-trace-rev ${speed * .9}s linear infinite`)} />}
-          {level === 3 && <path d={CUBE_OUTLINE} pathLength={100} stroke="var(--a)" strokeWidth={1.9} strokeDasharray="16 84" strokeDashoffset={50}
-            style={anim(`ssi-trace ${speed}s linear ${-speed / 2}s infinite`)} />}
-        </g>
-      );
-    }
-  }
+        <path className="ssi-inner" d={solid.inner} />
+        <path className="ssi-ghost" d={solid.outline} />
+        <path className="ssi-trace" d={solid.outline} pathLength={100} />
+      </g>
+    </svg>
+  );
 }
 
 // ---------------------------------------------------------------------------
 // Lattice: the logo's full 3×3×3 lattice, turned slightly off the isometric
 // axis so no node hides behind another. Nearer nodes are larger and brighter.
-// Work runs through it as a wave from back to front; more workers, more
-// colours and a faster wave.
+// Work runs through it as a wave of nodes lighting from back to front; more
+// workers, more colours and a faster wave.
 // ---------------------------------------------------------------------------
 
-interface LatticeEdge { d: string; depth: number; key: string; outer: boolean }
+interface LatticeEdge { d: string; depth: number; key: string; outer: boolean; gone: boolean }
 interface LatticeNode { x: number; y: number; z: number; sx: number; sy: number; depth: number; key: string }
 
 const LATTICE: { nodes: LatticeNode[]; edges: LatticeEdge[] } = (() => {
@@ -208,6 +164,8 @@ const LATTICE: { nodes: LatticeNode[]; edges: LatticeEdge[] } = (() => {
           // On the lattice's outer frame: the two coordinates that do not
           // change along the edge are both at the boundary.
           outer: [n.x, n.y, n.z].filter((c, k) => [dx, dy, dz][k] === 0).every(c => Math.abs(c) === 1),
+          // The edges a failed lattice has lost.
+          gone: `${n.key}-${m.key}`.startsWith('1') || `${n.key}-${m.key}`.includes('-1'),
         });
       }
     }
@@ -217,85 +175,54 @@ const LATTICE: { nodes: LatticeNode[]; edges: LatticeEdge[] } = (() => {
 })();
 
 // Node size and brightness by nearness, so the lattice reads as a solid.
-const nodeRadius = (n: LatticeNode, base = 1) => base * (0.55 + 0.6 * n.depth);
+const nodeRadius = (n: LatticeNode) => 0.55 + 0.6 * n.depth;
 const nodeOpacity = (n: LatticeNode) => 0.35 + 0.65 * n.depth;
-const LAYER_COLOURS = ['var(--a)', 'var(--v)', 'var(--c)']; // bottom, middle, top: the logo's gradient
+const edgeOpacity = (e: LatticeEdge) => 0.3 + 0.7 * e.depth;
+const fromCore = (n: LatticeNode) => Math.abs(n.x) + Math.abs(n.y) + Math.abs(n.z);
+const touchesCore = (e: LatticeEdge) => e.key.includes('000');
 
-function Lattice({ kind, level, strength }: DrawProps): JSX.Element {
-  const edges = (stroke: string, strength: number, skip?: (e: LatticeEdge) => boolean, width = 0.8) => (
-    <g stroke={stroke} strokeWidth={width} strokeLinecap="round">
-      {LATTICE.edges.map(e => (skip?.(e) ? null : (
-        <path key={e.key} d={e.d} strokeOpacity={strength * (0.3 + 0.7 * e.depth)} />
-      )))}
+function Lattice(): JSX.Element {
+  return (
+    <g className="ssi-lat-body">
+      <g className="ssi-lat-edges">
+        {LATTICE.edges.map(e => (
+          <path
+            key={e.key}
+            className="ssi-lat-edge"
+            d={e.d}
+            strokeOpacity={edgeOpacity(e)}
+            data-outer={e.outer ? '' : undefined}
+            data-core={touchesCore(e) ? '' : undefined}
+            data-gone={e.gone ? '' : undefined}
+          />
+        ))}
+      </g>
+      {LATTICE.nodes.map(n => (
+        <circle
+          key={n.key}
+          className="ssi-lat-node"
+          cx={n.sx}
+          cy={n.sy}
+          r={nodeRadius(n)}
+          fillOpacity={nodeOpacity(n)}
+          data-layer={n.y}
+          data-corner={fromCore(n) === 3 ? '' : undefined}
+          data-core={n.key === '000' ? '' : undefined}
+          data-gone={n.x === 1 ? '' : undefined}
+          style={{
+            ['--ssi-dx' as string]: `${((12 - n.sx) * 0.6).toFixed(2)}px`,
+            ['--ssi-dy' as string]: `${((12 - n.sy) * 0.6).toFixed(2)}px`,
+            ['--ssi-wait' as string]: `${fromCore(n) * 60}ms`,
+            ['--ssi-depth' as string]: n.depth.toFixed(3),
+          }}
+        />
+      ))}
+      <g className="ssi-lat-core" stroke="var(--c)" strokeLinecap="round">
+        {LATTICE.edges.filter(touchesCore).map(e => (
+          <path key={e.key} d={e.d} strokeOpacity={Math.min(1, 1.4 * edgeOpacity(e))} />
+        ))}
+        <circle cx={12} cy={12} r={1.5} fill="var(--c)" stroke="none" />
+      </g>
     </g>
   );
-  const nodes = (
-    fill: (n: LatticeNode) => string,
-    style?: (n: LatticeNode) => CSSProperties | undefined,
-    base = 1,
-    only?: (n: LatticeNode) => boolean,
-  ) => LATTICE.nodes.map(n => (only && !only(n) ? null : (
-    <circle key={n.key} cx={n.sx} cy={n.sy} r={nodeRadius(n, base)} fill={fill(n)} fillOpacity={nodeOpacity(n)} style={style?.(n)} />
-  )));
-
-  switch (kind) {
-    case 'idle':
-      return <g>{edges('currentColor', .7)}{nodes(() => 'currentColor')}</g>;
-    case 'sleeping':
-      return (
-        <g style={anim('ssi-breathe 5s ease-in-out infinite', { ['--lo' as string]: .4, ['--hi' as string]: .7 })}>
-          {edges('currentColor', 1, e => !e.outer, 1.1)}
-          {nodes(() => 'currentColor', undefined, 1, n => Math.abs(n.x) + Math.abs(n.y) + Math.abs(n.z) === 3)}
-        </g>
-      );
-    case 'waiting':
-      // Idle's grey lattice with its core node and spokes in cyan, fading slowly.
-      return (
-        <g>
-          {edges('currentColor', .7, e => e.key.includes('000'))}
-          {nodes(() => 'currentColor', undefined, 1, n => n.key !== '000')}
-          <g className="ssi-wait-core">
-            {edges('var(--c)', 1.4, e => !e.key.includes('000'), 1)}
-            <circle cx={12} cy={12} r={1.5} fill="var(--c)" />
-          </g>
-        </g>
-      );
-    case 'compacting':
-      return (
-        <g>
-          {edges('var(--v)', .35)}
-          {nodes(() => 'var(--v)', n => anim('ssi-in 1.5s ease-in-out infinite', {
-            ['--dx' as string]: `${((12 - n.sx) * .6).toFixed(2)}px`,
-            ['--dy' as string]: `${((12 - n.sy) * .6).toFixed(2)}px`,
-          }), 1.15)}
-        </g>
-      );
-    case 'needs-you': {
-      const { period, style } = needsYouPulse(strength);
-      return (
-        <g style={anim(`ssi-glow-a ${period} ease-in-out infinite`, style)}>
-          {edges('var(--a)', .8)}
-          {nodes(() => 'var(--a)', n => anim(`ssi-flash ${period} ease-out ${((Math.abs(n.x) + Math.abs(n.y) + Math.abs(n.z)) * .1).toFixed(2)}s infinite`), 1.2)}
-        </g>
-      );
-    }
-    case 'failed':
-      return (
-        <g>
-          {edges('var(--r)', .7, e => e.key.startsWith('1') || e.key.includes('-1'))}
-          {nodes(() => 'var(--r)', undefined, 1, n => n.x !== 1)}
-        </g>
-      );
-    case 'working': {
-      const period = level === 3 ? .85 : level === 2 ? 1.2 : 1.7;
-      const colour = (n: LatticeNode) =>
-        level === 1 ? 'var(--c)' : level === 2 ? (n.y === 0 ? 'var(--v)' : 'var(--c)') : LAYER_COLOURS[n.y + 1];
-      return (
-        <g style={level === 3 ? anim(`ssi-glow-c ${period * 2}s ease-in-out infinite`) : undefined}>
-          {edges('var(--c)', level === 1 ? .45 : .6)}
-          {nodes(colour, n => anim(`ssi-flash ${period}s ease-out ${(n.depth * period * .7).toFixed(2)}s infinite`), 1.15)}
-        </g>
-      );
-    }
-  }
 }

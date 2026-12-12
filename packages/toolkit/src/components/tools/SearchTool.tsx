@@ -153,7 +153,7 @@ function GrepContentView({ groups, pattern }: { groups: GrepFileGroup[]; pattern
   const singleAnonymous = groups.length === 1 && groups[0].file === '(result)';
 
   return (
-    <div className={cn('max-h-96 overflow-y-auto', tk.scrollbar)}>
+    <div className={cn('max-h-96 overflow-y-auto tk-scroll-fade', tk.scrollbar)}>
       {groups.map((group) => {
         const isCollapsed = collapsed.has(group.file);
         return (
@@ -227,7 +227,7 @@ function FileListView({ files }: { files: string[] }): React.JSX.Element {
   // If only one directory, show flat list
   if (dirOrder.length === 1) {
     return (
-      <div className={cn('max-h-64 overflow-y-auto', tk.scrollbar)}>
+      <div className={cn('max-h-64 overflow-y-auto tk-scroll-fade', tk.scrollbar)}>
         {files.map((file, i) => (
           <div key={i} className={cn('flex items-center gap-2 px-3 py-1 font-mono text-[13px]', tk.text.primary)}>
             <FileText size={11} className={tk.text.faint} />
@@ -240,7 +240,7 @@ function FileListView({ files }: { files: string[] }): React.JSX.Element {
 
   // Multiple directories — group
   return (
-    <div className={cn('max-h-80 overflow-y-auto', tk.scrollbar)}>
+    <div className={cn('max-h-80 overflow-y-auto tk-scroll-fade', tk.scrollbar)}>
       {dirOrder.map(dir => (
         <div key={dir}>
           <div className={cn('px-3 py-1 font-mono text-[12px] border-t', tk.text.faint, tk.separator)}>

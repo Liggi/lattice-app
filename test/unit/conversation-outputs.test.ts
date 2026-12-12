@@ -20,8 +20,36 @@ describe('outputsFromEvents', () => {
       content(4, 'm1', '![before](/tmp/before.'),
     ];
     const outputs = outputsFromEvents(events);
-    expect(outputs.images.map((image) => image.path)).toEqual(['/tmp/after.png', '/tmp/before.png']);
+    // What the reply showed you comes ahead of a worker's report.
+    expect(outputs.images.map((image) => image.path)).toEqual(['/tmp/before.png', '/tmp/after.png']);
     expect(outputs.links.map((link) => `${link.label}:${link.title ?? ''}`)).toEqual(['#12:', '#11:Fix thing']);
+  });
+
+  it('names each image by the message id the chat renders, with the seq its message starts at', () => {
+    const outputs = outputsFromEvents([
+      reported(7, '![after](/tmp/after.png)'),
+      content(5, 'm1', 'png)'),
+      content(4, 'm1', '![before](/tmp/before.'),
+    ]);
+    expect(outputs.images.map(({ path, messageId, seq, source, worker }) => ({ path, messageId, seq, source, worker }))).toEqual([
+      { path: '/tmp/before.png', messageId: 'h-m1', seq: 4, source: 'reply', worker: undefined },
+      { path: '/tmp/after.png', messageId: 'h-7', seq: 7, source: 'report', worker: 'conv-w' },
+    ]);
+  });
+
+  it('keeps the shelf to four, says there is more, and lists every image when asked for all', () => {
+    const events = Array.from({ length: 6 }, (_, i) => content(10 - i, `m${i}`, `![${i}](/tmp/${i}.png)`));
+    const shelf = outputsFromEvents(events);
+    expect(shelf.images).toHaveLength(4);
+    expect(shelf.more).toBe(true);
+    expect(outputsFromEvents(events, undefined, { mode: 'all' }).images).toHaveLength(6);
+  });
+
+  it('keeps the whole gallery a listed image was shown in, with its notes', () => {
+    const gallery = JSON.stringify({ images: [{ path: '/tmp/x.png', caption: 'Before' }, { path: '/tmp/y.png', caption: 'After', notes: ['Moved'] }] });
+    const outputs = outputsFromEvents([content(1, 'm1', `Intro ![lead](/tmp/w.png)\n\`\`\`lattice-gallery\n${gallery}\n\`\`\``)]);
+    expect(outputs.galleries?.['h-m1']?.images.map((image) => image.path)).toEqual(['/tmp/w.png', '/tmp/x.png', '/tmp/y.png']);
+    expect(outputs.galleries?.['h-m1']?.images[2]?.notes).toEqual([{ text: 'Moved' }]);
   });
 
   it('stops at the scan limit', () => {
@@ -44,7 +72,7 @@ describe('stepper outputs', () => {
 
 describe('mergeOutputs', () => {
   it('puts what was just streamed first and keeps each list unique and within its limit', () => {
-    const image = (path: string) => ({ path, caption: '', messageId: 'm' });
+    const image = (path: string) => ({ path, caption: '', messageId: 'm', source: 'reply' as const });
     const link = (n: number) => ({ href: `https://github.com/o/r/pull/${n}`, label: `#${n}`, kind: 'pr' as const });
     const merged = mergeOutputs(
       { images: [image('/a.png')], links: [link(9)] },

@@ -5,10 +5,11 @@ import { describe, expect, it, vi } from 'vitest';
 import type { LatticeJobProvider } from '@liggi/lattice-plugin-kit';
 import { JobProgressStore } from '../../src/services/sessions/job-progress';
 import { JobWatch } from '../../src/services/sessions/job-watch';
-import { collectJobsFeed, decodeLocalJobId, encodeLocalJobId } from '../../src/services/sessions/job-registry';
+import { collectJobsFeed, decodeLocalJobId, encodeLocalJobId, mapLocalJob } from '../../src/services/sessions/job-registry';
 import { readAppendedEvents } from '../../src/cli/run-command';
 import { filterJobs, formatJobDetail, formatJobsList, resolveJobMatch } from '../../src/cli/jobs-command';
 import type { JobRecord, JobsFeedResponse } from '../../src/types/jobs';
+import { jobLabelProblem, MAX_JOB_LABEL } from '../../src/types/jobs';
 
 const MIN = 60_000;
 
@@ -92,6 +93,24 @@ describe('managed lattice run lifecycle', () => {
     fs.appendFileSync(file, '}\n');
     const second = readAppendedEvents(file, partial.offset);
     expect(second.patch).toEqual({ done: 40 });
+  });
+
+  it('shows a job that only waits as Waiting, never stuck, until it says it is working', () => {
+    const store = new JobProgressStore(path.join(tmpDir(), 'jobs.json'));
+    const label = 'Wait for the sweep';
+    store.start({ session: 'conv-a', label, source: { kind: 'events' }, total: 0, managed: true, pid: process.pid, waiting: 'the 05:41 sweep' }, 0, 0);
+    const quietForHours = store.update('conv-a', label, {}, 0)!;
+    const waiting = mapLocalJob(quietForHours, 5 * 60 * MIN, () => null);
+    expect(waiting.state).toBe('waiting');
+    expect(waiting.stateReason).toBe('the 05:41 sweep');
+
+    const working = store.update('conv-a', label, { waiting: '', outputAt: 5 * 60 * MIN }, 5 * 60 * MIN)!;
+    expect(working.waiting).toBeUndefined();
+    expect(mapLocalJob(working, 5 * 60 * MIN + MIN, () => null).state).toBe('working');
+
+    const file = path.join(tmpDir(), 'events.jsonl');
+    fs.writeFileSync(file, '{"waiting":"Monday"}\n{"waiting":false}\n');
+    expect(readAppendedEvents(file, 0).patch).toEqual({ waiting: '' });
   });
 });
 
@@ -185,6 +204,49 @@ describe('unified JobRegistry feed', () => {
     expect(feed.jobs.filter((j) => j.state === 'failed')).toHaveLength(2);
     expect(feed.failedCount).toBe(1);
     expect(feed.jobs.find((j) => j.label === 'Sweep A')?.dismissed).toBe(true);
+  });
+
+  it('lists a script watching several runs apart and leaves it out of the count, but counts other waiting work', async () => {
+    const dir = tmpDir();
+    const store = new JobProgressStore(path.join(dir, 'jobs.json'));
+    const now = 1_700_000_000_000;
+    const script = path.join(dir, 'wake.sh');
+    fs.writeFileSync(script, 'until false; do check aaaa1111-4c1f-4485-9843-9f5fceaa262e bbbb2222-4c1f-4485-9843-9f5fceaa262e; sleep 120; done\n');
+    store.start({ session: 'conv-w', label: 'Trainings (wake on change)', source: { kind: 'events' }, total: 0, managed: true, pid: process.pid, command: script, waiting: 'the next change' }, 0, now - 30 * MIN);
+    store.start({ session: 'conv-w', label: 'Nightly export', source: { kind: 'events' }, total: 0, managed: true, pid: process.pid, command: 'python3 export.py', waiting: 'the 05:40 sweep' }, 0, now - 20 * MIN);
+    const run = (key: string, label: string): LatticeJobRecord => ({
+      id: `ml-runner:adapter_build:${key}-4c1f-4485-9843-9f5fceaa262e`, provider: 'ml-runner', providerLabel: 'ML runner', label,
+      state: 'working', done: 0, total: null, stage: 'Training an adapter', session: 'conv-w',
+      startedAt: now - 60 * MIN, movedAt: now - MIN, updatedAt: now, canStop: false,
+    });
+    const provider: LatticeJobProvider = { id: 'ml-runner', label: 'ML runner', list: async () => ({ jobs: [run('aaaa1111', 'Adapter A'), run('bbbb2222', 'Adapter B')] }) };
+
+    const feed = await collectJobsFeed({ localJobs: store.all(now), providers: [provider], resolveProject: () => ({ id: 'conv-p', name: 'P' }), now });
+
+    const watcher = feed.jobs.find((j) => j.label === 'Trainings (wake on change)')!;
+    expect(watcher.watches).toHaveLength(2);
+    expect(feed.jobs.find((j) => j.label === 'Nightly export')?.watches).toBeUndefined();
+    // Two runs and the waiting export are work; the watcher keeps its row but is not counted.
+    expect(feed.jobs).toHaveLength(4);
+    expect(feed.activeCount).toBe(3);
+  });
+
+  it('sets a running job\'s title without moving its progress, and later updates keep it', () => {
+    const store = new JobProgressStore(path.join(tmpDir(), 'jobs.json'));
+    const now = 1_700_000_000_000;
+    store.start({ session: 'conv-w', label: 'Trainings (wake on change)', source: { kind: 'events' }, total: 0, managed: true, pid: process.pid, command: 'x', waiting: 'the next change' }, 0, now - 30 * MIN);
+    const before = store.all(now)[0];
+    const titled = store.setTitle('conv-w', 'Trainings (wake on change)', '  Monitoring model training  ', now)!;
+    expect(titled.title).toBe('Monitoring model training');
+    expect(titled.reportedAt).toBe(before.reportedAt);
+    expect(titled.movedAt).toBe(before.movedAt);
+    expect(titled.done).toBe(before.done);
+    const updated = store.update('conv-w', 'Trainings (wake on change)', { message: 'checked' }, now + MIN)!;
+    expect(updated.title).toBe('Monitoring model training');
+    const record = mapLocalJob(updated, now + MIN, () => null);
+    expect(record.title).toBe('Monitoring model training');
+    expect(record.id).toBe(encodeLocalJobId('conv-w', 'Trainings (wake on change)'));
+    expect(store.setTitle('conv-w', 'Trainings (wake on change)', '', now + 2 * MIN)!.title).toBeUndefined();
   });
 
   it('stops a running local job cleanly via JobWatch.stopJob', async () => {
@@ -318,5 +380,16 @@ describe('lattice jobs CLI helpers', () => {
     expect(detailText).toContain('Command:    python3 backfill.py');
     expect(detailText).toContain('Recent output (last 2 of 2 captured lines):');
     expect(detailText).toContain('  line 2');
+  });
+});
+
+describe('job label length', () => {
+  it('lets the CLI refuse the same labels the store refuses, before anything starts', () => {
+    const fits = 'x'.repeat(MAX_JOB_LABEL);
+    const tooLong = `${fits}y`;
+    expect(jobLabelProblem(fits)).toBeNull();
+    expect(jobLabelProblem(tooLong)).toContain('--why');
+    const store = new JobProgressStore(path.join(tmpDir(), 'jobs.json'));
+    expect(() => store.start({ session: 'conv-a', label: tooLong, source: { kind: 'events' }, total: 0, managed: true }, 0)).toThrow(/--why/);
   });
 });

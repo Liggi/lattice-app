@@ -47,6 +47,7 @@ interface StateOfPlaySectionProps {
   coordinatorId?: string;
   coordinatorRunning: boolean;
   onOpenWorker?: (conversationId: string) => void;
+  onOpenJob?: (jobId: string) => void;
   waitContext?: WaitTextContext;
   pointedWorker?: string | null;
   /** The coordinator's latest question card, once shown. */
@@ -77,7 +78,7 @@ function useNow(fast: boolean): number {
 }
 
 export function StateOfPlaySection({
-  project, workers, profile, coordinatorId, coordinatorRunning, onOpenWorker, waitContext, pointedWorker, latestDecision = null, heldReplies = NO_REPLIES, repliedAt = NO_TIMES, outputs = null,
+  project, workers, profile, coordinatorId, coordinatorRunning, onOpenWorker, onOpenJob, waitContext, pointedWorker, latestDecision = null, heldReplies = NO_REPLIES, repliedAt = NO_TIMES, outputs = null,
 }: StateOfPlaySectionProps): JSX.Element | null {
   const [gone, setGone] = useState<Gone[]>([]);
   const [openKey, setOpenKey] = useState<string | null>(null);
@@ -184,11 +185,12 @@ export function StateOfPlaySection({
       backlog={backlog.length > 0 ? <BacklogGroup items={backlog} onRestore={restoreParked} /> : null}
       workers={workersInOrder}
       footer={profile ? <ProfileSection roster={profile} /> : null}
-      track={<TrackSection steps={deriveTrack(project, workers)} />}
+      track={<TrackSection steps={deriveTrack(project, workers, coordinatorRunning)} />}
       outputs={outputs}
       carrying={play.carrying}
       coordinatorRunning={coordinatorRunning}
       onOpenWorker={onOpenWorker}
+      onOpenJob={onOpenJob}
       renderWorker={(worker, jobs) => (
         <WorkerRow
           key={worker.worker}
@@ -208,5 +210,5 @@ export function StateOfPlaySection({
 
 const EMPTY_PROJECT: ProjectState = {
   outcome: null, story: null, decisions: [], retired: [], priority: null, rank: [], open: [], closed: [],
-  attention: [], historical: [], accountingFrom: null, now: null, answeredBefore: null, nudges: 0, revision: 0,
+  attention: [], historical: [], accountingFrom: null, now: null, nowThread: null, answeredBefore: null, nudges: 0, revision: 0,
 };

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { PlanUsageMenuRow, planUsageAlert } from '../../src/web/chat/components/ConversationHeader/PlanUsageControl';
 
@@ -33,15 +33,7 @@ function gemini(weekly: number, fiveHour: number, fiveHourResetIn = 4 * HOUR, ot
   };
 }
 
-async function renderPanel(body: unknown) {
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(body))));
-  render(
-    <QueryClientProvider client={new QueryClient()}>
-      <PlanUsageMenuRow open onToggle={() => {}} className="flex" />
-    </QueryClientProvider>,
-  );
-  return screen.findByTestId('plan-usage');
-}
+const renderPanel = (body: unknown) => renderRow(body);
 
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(NOW); });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
@@ -82,7 +74,7 @@ describe('Gemini plan in the usage display', () => {
 
   it('names the 5-hour limit when it runs out first, and lists a model group once used', async () => {
     await renderPanel({ claude, gemini: spend, geminiMode: 'plan', geminiPlan: gemini(3, 30, 4 * HOUR, 12) });
-    expect(screen.getByText(/^5-hour limit runs out \d{1,2}(:\d{2})?[ap]m, back at \d{1,2}(:\d{2})?[ap]m$/)).toBeTruthy();
+    expect(screen.getByText(/^5-hour runs out \d{1,2}(:\d{2})?[ap]m, resets \d{1,2}(:\d{2})?[ap]m$/)).toBeTruthy();
     expect(screen.getByText('Claude, GPT')).toBeTruthy();
     expect(screen.getByText('12%')).toBeTruthy();
   });
@@ -97,5 +89,131 @@ describe('Gemini plan in the usage display', () => {
     await renderPanel({ claude, gemini: spend, geminiMode: 'api' });
     expect(screen.getByText('Gemini API')).toBeTruthy();
     expect(screen.queryByText('Gemini plan')).toBeNull();
+  });
+});
+
+async function renderRow(body: unknown, ok = true) {
+  vi.stubGlobal('fetch', vi.fn(async () => (ok ? new Response(JSON.stringify(body)) : new Response('down', { status: 503 }))));
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <PlanUsageMenuRow open onToggle={() => {}} className="flex" />
+    </QueryClientProvider>,
+  );
+  const row = await screen.findByTestId('plan-usage');
+  await vi.waitFor(() => expect(row.getAttribute('aria-label')).not.toBe('Usage: Usage loading'));
+  return row;
+}
+
+const meters = (row: HTMLElement) => [...row.querySelectorAll<HTMLElement>('[data-meter]')];
+
+describe('OpenAI API budget', () => {
+  const base = { claude, gemini: spend, geminiMode: 'plan' as const, geminiPlan: gemini(3, 13) };
+
+  it('adds one cumulative spend bar alongside, not instead of, the two plans', async () => {
+    const reading = { ...base, openai: { usd: 125, limitUsd: 500, incomplete: false } };
+    const row = await renderRow(reading);
+    expect(meters(row)).toHaveLength(5);
+    expect((meters(row)[4].firstElementChild as HTMLElement).style.width).toBe('25%');
+    expect(row.getAttribute('aria-label')).toContain('OpenAI API $125.00 of $500 estimated');
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('125');
+    expect(screen.getByText('OpenAI API spend')).toBeTruthy();
+    expect(screen.getByText('$500 budget')).toBeTruthy();
+    expect(planUsageAlert(reading)).toBeNull();
+  });
+
+  it('caps the fill but keeps the full dollar amount and signals an incomplete estimate', async () => {
+    const reading = { ...base, openai: { usd: 548.67, limitUsd: 500, incomplete: true } };
+    const row = await renderRow(reading);
+    expect((meters(row)[4].firstElementChild as HTMLElement).style.width).toBe('100%');
+    expect(screen.getByText('$548.67')).toBeTruthy();
+    expect(screen.getByText('Some requests not counted')).toBeTruthy();
+    expect(planUsageAlert(reading)).toBe('rose');
+  });
+
+  it('does not present an unreadable estimate as zero or obscure the other plans', async () => {
+    const row = await renderRow({ ...base, openai: { usd: null, limitUsd: 500, incomplete: true } });
+    expect(meters(row)).toHaveLength(4);
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect(screen.getByText("Couldn't read Codex API usage")).toBeTruthy();
+  });
+
+  it('shows the spend alone, with no bar or alert, when the user has set no budget', async () => {
+    const reading = { ...base, openai: { usd: 812.4, limitUsd: null, incomplete: false } };
+    const row = await renderRow(reading);
+    expect(meters(row)).toHaveLength(4);
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect(screen.getByTestId('openai-spend-alone').textContent).toBe('$812.40 so far');
+    expect(row.getAttribute('aria-label')).toContain('OpenAI API $812.40 estimated');
+    expect(row.getAttribute('aria-label')).not.toContain('budget');
+    expect(planUsageAlert(reading)).toBeNull();
+  });
+
+  it('compares Gemini API spend with nothing until the user sets a budget', async () => {
+    const reading = { claude, gemini: { ...spend, budget: { ...spend.budget, limitUsd: null } }, geminiMode: 'api' as const };
+    const row = await renderRow(reading);
+    expect(meters(row).length).toBe(2);
+    expect(screen.getByTestId('gemini-spend-alone').textContent).toBe('$1,402 spent');
+    expect(screen.getByText('Last 30 days')).toBeTruthy();
+    expect(planUsageAlert(reading)).not.toBe('rose');
+  });
+});
+
+describe('usage bars', () => {
+  it('draws two bars per provider on the Gemini plan, and one for the API budget', async () => {
+    expect(meters(await renderRow({ claude, gemini: spend, geminiMode: 'plan', geminiPlan: gemini(3, 13) }))).toHaveLength(4);
+    cleanup();
+    expect(meters(await renderRow({ claude, gemini: spend, geminiMode: 'api' }))).toHaveLength(3);
+  });
+
+  it('shows any use as at least a stub, and no fill at 0%', async () => {
+    const [, , weekly, fiveHour] = meters(await renderRow({ claude, gemini: spend, geminiMode: 'plan', geminiPlan: gemini(4, 0) }));
+    expect((weekly.firstElementChild as HTMLElement).style.width).toBe('4%');
+    expect((weekly.firstElementChild as HTMLElement).style.minWidth).toBe('3px');
+    expect(fiveHour.firstElementChild).toBeNull();
+  });
+
+  it('colours only the bar that runs out', async () => {
+    const tones = meters(await renderRow({ claude, gemini: spend, geminiMode: 'plan', geminiPlan: gemini(3, 80) })).map((m) => m.dataset.meter);
+    expect(tones).toEqual(['calm', 'calm', 'calm', 'rose']);
+  });
+
+  it('marks how much of each window has gone on the popover bars', async () => {
+    await renderRow({ claude, gemini: spend, geminiMode: 'plan', geminiPlan: gemini(3, 13) });
+    const gone = screen.getAllByTestId('pace-mark').map((m) => Number(m.parentElement!.dataset.elapsed));
+    // Claude two days before a weekly reset; Gemini weekly six days before, 5-hour four hours before.
+    expect(gone).toEqual([71, 71, 14, 20]);
+    expect(screen.getAllByTitle('71% of the week gone')).toHaveLength(2);
+    expect(screen.getByTitle('20% of the 5 hours gone')).toBeTruthy();
+  });
+
+  it('draws no bars for an unreadable Claude plan', async () => {
+    const row = await renderRow({ claude: { state: 'unavailable', reason: 'not signed in', checkedAt: NOW }, gemini: spend, geminiMode: 'plan', geminiPlan: gemini(3, 13) });
+    expect(row.getAttribute('aria-label')).toContain('Claude plan unreadable');
+    expect(meters(row)).toHaveLength(2);
+  });
+
+  it('says so when usage cannot be fetched, without drawing bars', async () => {
+    const row = await renderRow(null, false);
+    expect(row.getAttribute('aria-label')).toBe("Usage: Usage couldn't be loaded");
+    expect(meters(row)).toHaveLength(0);
+    expect(screen.getByText("Couldn't load usage right now")).toBeTruthy();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ claude, gemini: spend, geminiMode: 'plan', geminiPlan: gemini(3, 13) }))));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await vi.waitFor(() => expect(meters(row)).toHaveLength(4));
+  });
+
+  it('keys the pace marks, names the Gemini weekly reset, and drops a reset the verdict already gives', async () => {
+    const used = { ...claude, limits: [{ ...claude.limits[0], percentUsed: 100 }, claude.limits[1]] };
+    await renderRow({ claude: used, gemini: spend, geminiMode: 'plan', geminiPlan: gemini(3, 13) });
+    expect(screen.getByText("Time gone in each limit's window")).toBeTruthy();
+    expect(screen.getByText(/^Weekly resets /)).toBeTruthy();
+    expect(screen.getByText(/^Used up until /)).toBeTruthy();
+    expect(screen.queryByText(/^Resets /)).toBeNull();
+  });
+
+  it('shows no pace key in budget mode, where no bar has a mark', async () => {
+    await renderRow({ claude: { state: 'unavailable', reason: 'x', checkedAt: NOW }, gemini: spend, geminiMode: 'api' });
+    expect(screen.queryByTestId('pace-mark')).toBeNull();
+    expect(screen.queryByText("Time gone in each limit's window")).toBeNull();
   });
 });

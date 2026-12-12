@@ -41,7 +41,7 @@ export function WriteTool({ input, workingDirectory }: WriteToolProps): React.JS
       content={content ? (
         <div className={`border-t ${tk.separator}`}>
           {language === 'markdown' ? (
-            <div className={`px-3 py-2.5 max-h-96 overflow-y-auto ${tk.scrollbar} ${PROSE_CLASSES}`}>
+            <div className={`px-3 py-2.5 max-h-96 overflow-y-auto tk-scroll-fade ${tk.scrollbar} ${PROSE_CLASSES}`}>
               <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>
             </div>
           ) : (

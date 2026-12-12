@@ -96,7 +96,7 @@ describe('job owner and reason', () => {
     // A reused worker's earlier job keeps the task it ran under.
     expect(byLabel.get('Feed audited')?.why).toBe('Audit the Jobs feed');
 
-    expect(byLabel.get('Files copied')?.project?.name).toBe('first real line');
+    expect(byLabel.get('Files copied')?.project?.name).toBe('First real line');
     expect(byLabel.get('Files copied')?.why).toBeNull();
 
     expect(workerTaskReads).toBe(1);

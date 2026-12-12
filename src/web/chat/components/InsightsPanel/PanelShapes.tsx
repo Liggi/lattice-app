@@ -7,8 +7,7 @@
 import { type JSX, useState } from 'react';
 import { GitPullRequest, Link2 } from 'lucide-react';
 import { StateGlyph } from '../shared/StateGlyph';
-import { ViewableImage } from '../MessageList/ImageViewer';
-import { localImageUrl } from '../MessageList/MessageItem';
+import { OutputsBrowser, outputImageUrl, useOutputOverlays } from './OutputsBrowser';
 import { Section } from './NarrowPanel';
 import type { TrackStep } from './project-track';
 import { outputCaptionLabels, type ProjectOutputs } from './project-outputs';
@@ -47,6 +46,8 @@ export function OutputsSection({ outputs, excludeHrefs }: { outputs: ProjectOutp
   const links = outputs?.links.filter((link) => !excludeHrefs?.has(link.href)) ?? [];
   // A screenshot whose file has gone (a cleared /tmp) is dropped, not drawn as a broken tile.
   const [failedPaths, setFailedPaths] = useState<ReadonlySet<string>>(() => new Set());
+  const [browsing, setBrowsing] = useState(false);
+  const overlays = useOutputOverlays();
   const images = (outputs?.images ?? []).filter((image) => !failedPaths.has(image.path));
   if (images.length === 0 && links.length === 0) return null;
   const labels = outputCaptionLabels(images);
@@ -56,17 +57,24 @@ export function OutputsSection({ outputs, excludeHrefs }: { outputs: ProjectOutp
       {images.length > 0 && (
         <div className="grid grid-cols-2 gap-2.5 px-2 pl-[46px] pb-1">
           {images.map((image, index) => {
-            const url = localImageUrl(image.path, image.messageId);
+            const url = outputImageUrl(image.path, image);
             const label = labels[index];
             return (
-              <figure key={image.path} className="m-0 min-w-0">
-                <ViewableImage src={url} alt={image.caption || 'Screenshot'} className="block w-full cursor-zoom-in">
+              <figure key={image.path} className="m-0 min-w-0" data-output-source={image.source}>
+                <button
+                  type="button"
+                  data-outputs-shelf-tile={image.path}
+                  aria-label={image.caption || 'Screenshot'}
+                  onClick={() => overlays.openImage(image, outputs?.galleries)}
+                  className="block w-full cursor-zoom-in"
+                >
                   <span className="block aspect-[16/10] overflow-hidden rounded-md border border-line bg-surface hover:border-line-2">
                     <img src={url} alt={image.caption || 'Screenshot'} loading="lazy" onError={() => markFailed(image.path)} className="h-full w-full object-cover object-top" />
                   </span>
-                </ViewableImage>
-                {label && (
+                </button>
+                {(label || image.source === 'report') && (
                   <figcaption title={image.caption} className="truncate pt-1.5 text-[12px] leading-snug text-fg-3">
+                    {image.source === 'report' && <span className="text-fg-3/70">Worker · </span>}
                     {label}
                   </figcaption>
                 )}
@@ -75,6 +83,18 @@ export function OutputsSection({ outputs, excludeHrefs }: { outputs: ProjectOutp
           })}
         </div>
       )}
+      {outputs?.more && (
+        <button
+          type="button"
+          data-outputs-see-all
+          onClick={() => setBrowsing(true)}
+          className="ml-[38px] self-start rounded-sm px-2 py-1.5 text-[13px] text-fg-2 hover:bg-surface-2 hover:text-fg"
+        >
+          All outputs
+        </button>
+      )}
+      {overlays.overlay}
+      {browsing && <OutputsBrowser onClose={() => setBrowsing(false)} />}
       {links.map((link) => (
         <a
           key={link.href}

@@ -8,6 +8,7 @@ import { type JSX, useCallback, useEffect, useState } from 'react';
 import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
 import { ErrorBoundary } from '../ErrorBoundary';
+import { NavJoin } from '../shared/NavJoin';
 import { useSessionTabNavigation } from '../../hooks/useSessionTabNavigation';
 import { GeneralSection } from './GeneralSection';
 import { ModelsSection } from './ModelsSection';
@@ -65,8 +66,10 @@ function SectionTabs({ active, onSelect }: { active: SettingsSectionId; onSelect
 
 /** The takeover's left rail: Back and the title in one row, then the four sections. */
 function SettingsNav({ active, onSelect, onBack }: { active: SettingsSectionId; onSelect: (id: SettingsSectionId) => void; onBack: () => void }): JSX.Element {
+  const [rail, setRail] = useState<HTMLElement | null>(null);
   return (
-    <aside className="hidden h-full w-[240px] shrink-0 flex-col bg-bg-2 md:flex" data-testid="settings-nav">
+    <aside ref={setRail} className="nav-join-rail nav-join-host relative hidden h-full w-[240px] shrink-0 flex-col bg-bg-2 md:flex" data-testid="settings-nav">
+      <NavJoin host={rail} selector="[aria-current='page']" />
       <div className="px-3 pt-4 pb-3">
         <button
           type="button"
@@ -74,7 +77,7 @@ function SettingsNav({ active, onSelect, onBack }: { active: SettingsSectionId; 
           data-testid="settings-back"
           aria-label="Back to Lattice (Esc)"
           title="Back (Esc)"
-          className="group flex h-8 w-full items-center gap-2 rounded-md px-2 text-fg hover:bg-surface transition-colors cursor-pointer"
+          className="nav-row group flex h-8 w-full items-center gap-2 rounded-md px-2 text-fg hover:bg-surface transition-colors cursor-pointer"
         >
           <ArrowLeft size={16} className="text-fg-3 group-hover:text-fg-2" />
           <h1 className="text-[15px] font-semibold tracking-[-0.01em]">Settings</h1>
@@ -88,11 +91,11 @@ function SettingsNav({ active, onSelect, onBack }: { active: SettingsSectionId; 
             onClick={() => onSelect(id)}
             aria-current={active === id ? 'page' : undefined}
             data-testid={`settings-nav-${id}`}
-            className={`flex h-8 items-center gap-2.5 rounded-md px-2 text-[13.5px] transition-colors cursor-pointer ${
+            className={`nav-row flex h-8 items-center gap-2.5 rounded-md px-2 text-[13.5px] transition-colors cursor-pointer ${
               active === id ? 'bg-surface text-fg' : 'text-fg-2 hover:bg-surface/60 hover:text-fg'
             }`}
           >
-            <Icon size={16} className={active === id ? 'text-fg-2' : 'text-fg-3'} />
+            <Icon size={16} className={active === id ? 'text-fg-2' : 'nav-row-dim text-fg-3'} />
             <span>{label}</span>
           </button>
         ))}

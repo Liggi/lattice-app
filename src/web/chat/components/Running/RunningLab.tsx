@@ -435,7 +435,7 @@ function buildSyntheticFeed(now: number): JobsFeedResponse {
 
 export function RunningLab(): JSX.Element {
   const { sidebarOpen, openSidebar, closeSidebar, toggleSidebar } = useSessionsSidebarState();
-  const [tab, setTab] = useState<JobsTab>('active');
+  const [tab, setTab] = useState<JobsTab>('now');
   const [providerFilter, setProviderFilter] = useState<string>('all');
   const [feed, setFeed] = useState<JobsFeedResponse>(() => buildSyntheticFeed(Date.now()));
 

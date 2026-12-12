@@ -13,6 +13,10 @@
 import fs from 'fs';
 import path from 'path';
 import { CONFIG_DIR } from '../../utils/constants.js';
+import { STORY_MAX_WORDS } from '../../types/project-state.js';
+import { frameGuidance } from '../sessions/frame-guidance.js';
+import { galleryGuidance } from '../sessions/gallery-guidance.js';
+import { userName, UserName } from '../user-profile.js';
 
 export const AGENT_SKILLS_DIR = path.join(CONFIG_DIR, 'agent-skills');
 
@@ -82,7 +86,68 @@ One short paragraph from zero: what the work is, where it actually stands now af
 `,
 };
 
-const SHIPPED: readonly ShippedSkill[] = [RESUME];
+const FIGURES: ShippedSkill = {
+  name: 'figures',
+  description:
+    'Use whenever drawing a diagram/picture in a Lattice reply (figkit or `lattice frame` SVG) or showing annotated screenshots / pixel-locked steppers (`lattice-gallery` fence).',
+  body: (cli) => [
+    '# Figures & annotated screenshots in Lattice',
+    '',
+    ...frameGuidance(cli, true),
+    '',
+    ...galleryGuidance(true),
+    '',
+    '## If your model cannot read images',
+    '',
+    'Never open PNGs with Read or any other tool (an image in the transcript breaks later turns). Use the SVG route (`' + cli + ' frame <file.svg>`) and verify text widths, box bounds, and arrow endpoints from the SVG source; for `lattice-gallery`, use only measured element coordinates (or omit `box` for whole-image notes).',
+    '',
+  ].join('\n'),
+};
+
+const PROJECT_STATE: ShippedSkill = {
+  name: 'project-state',
+  description:
+    'Use in a Lattice coordinator session for the full `session note`, thread lifecycle, `lattice ask` Inbox card, thread/worker move, and `lattice run` long-job reference.',
+  body: (cli) => `# Coordinator project state, Inbox cards & long jobs
+
+Every command below uses the Lattice CLI at \`${cli}\`. Replace \`<conv>\` with your own conversation id.
+
+## Recording state (\`session note\`)
+
+- **Outcome & name** (once agreed): \`${cli} session note <conv> --outcome "<what we are trying to get to>" --name "<short noun phrase>"\`. The name is the thing owned in the sidebar, never the user's name or possessive ("Lattice workspace improvements", not "Simplify the sidebar" or "${UserName()}'s Lattice"). A name ${userName()} typed always wins.
+- **Story** (\`--story "<text>"\`): at most ${STORY_MAX_WORDS} words as four short lines (\`Aim:\`, \`Learned:\`, \`Now:\`, \`Next:\`) in ${userName()}'s words — no ids, file paths, or internal jargon. Replaces the previous story whole; update when a thread closes or the plan turns, and answer "where are we?" from it.
+- **Priority & current work**: \`--priority "<work we are on>" [--thread <id>]\` survives turns, compaction, and resume (closing its bound thread clears it); \`--now "<one short sentence>"\` names the current turn's action. When you work a thread yourself rather than through a worker, add \`--thread <id>\` to \`--now\` so the user's Track shows it in progress for this turn.
+- **Decisions**: \`--decide "<one line>" [--by-user]\`. One value per flag (two decisions = two calls). Findings are not decisions (they stay in reports). Decisions bind until changed by seq: \`--decide "<new rule>" --replaces <seq>\` or \`--retire <seq> --with "<why>"\`. \`${cli} session state <conv> --history\` shows retired decisions and closed threads.
+
+## Threads (remaining work)
+
+- **Open**: \`${cli} session note <conv> --open "<improvement this thread is for>" --owner <you|user|conv-…|"<name>"> --next "<what happens next>" --label "<next step in a few words>" --name "<what the work is>" [--waiting-on <worker|decision|dependency|resource>:"<lower-case phrase, no period>" | --ready]\`.
+- **Update / summarise**: \`--thread <id>\` updates owner, \`--next\`, \`--waiting-on\`, \`--label\`, \`--summary "<one line, <=160 chars>"\`, and \`--evidence "<branch, commit, or report seq>"\`. Keep \`--label\` current as the step moves (no time estimates); \`--name\` stays constant while the work does.
+- **Account for reports & questions**: a worker report or question stays waiting until you record its disposition with \`--thread <id> --addresses <seq|conv>\` (on update or close), or answer a question with \`${cli} session send <worker> --from <conv> --answers <seq> --summary "<decision>" --message "…"\`.
+- **Close / park / rank**: \`--close <id> --with "<evidence it is done, plus anything still unverified>"\`; \`--park <id> --with "<why, and what brings it back>"\` (and \`--unpark <id>\`); \`--rank <id,id,…>\` sets panel priority order.
+- **Panel copy rules**: thread text, \`--next\`, and \`--waiting-on\` are product copy ${userName()} reads in the panel — plain words, no commit/conv ids or activation jargon, no trailing period. \`--waiting-on\` completes "Waiting on …" ("the app update to finish").
+- **Needs you discipline**: only threads ${userName()} must act on right now belong to \`--owner user\`. Park deferred/held items or errands they handle outside Lattice; combine related ship/commit asks into one go-ahead thread with others \`--waiting-on dependency:<id>\`; act directly on already-authorised or low-stakes reversible work.
+
+## Inbox cards (\`lattice ask\`)
+
+- Every question for ${userName()} (go-ahead, decision, review, info, access) reaches their cross-project Inbox only via \`${cli} ask\`.
+- **Order matters**: post \`${cli} ask --thread <id> …\` **before** handing the thread to \`--owner user --waiting-on decision:"…"\` (Lattice refuses handing over a thread without an open card, and refuses it on \`--open\`).
+- **Cold-read quality**: pass \`--kind <go-ahead|decision|review|access|info>\`, 1–3 plain-English \`--context\` bullets (no raw hashes, conv ids, file paths, or "in chat" pointers), 2–4 \`--option "<label>" --because "<consequence>"\` flags (optional for \`info\`/\`access\`), \`--draft\` (+ \`--draft-meta\`, \`--editable\`) for any message to approve, and captioned \`--image "<path>::<caption>"\` per option for visual choices. Run \`${cli} ask --help\` for all flags.
+- **Lifecycle**: if ${userName()} writes in chat while a card is open, that settles the card — repost \`ask --thread <id>\` if their call is still needed. Withdraw moot cards with \`${cli} ask --withdraw --session <conv> --reason "<why>"\`. Unanswered asks move Priority (24h) → All (72h) → auto-parked in backlog. If ${userName()} dismisses a thread from the panel, respect the stop and do not reopen it.
+
+## Moving work across projects
+
+- \`${cli} session move-thread <seq> --from <this conv> --to <other conv>\` moves an open thread, its evidence, and its workers.
+- \`${cli} session move-worker <worker> --from <this conv> --to <other conv> [--thread <seq>]\` moves one worker. Restate any binding decisions in the target project with \`note --decide\`.
+
+## Long jobs (\`lattice run\` / \`lattice jobs\`)
+
+- Wrap any local batch, scan, backfill, or wait taking more than a couple of minutes: \`${cli} run --session <conv> "<plain label>" [--total <n> --from-lines <file> | --from-files '<glob>'] [--each <time>] [--waiting "<what for>"] -- <command ...>\` (or append JSON lines \`{"done":N,"total":M,"skipped":S,"stage":"..."}\` to \`$LATTICE_JOB_EVENTS\`).
+- Pass \`--total\` only when a counter advances it; omit \`--total\` for uncounted waits. Inspect or stop running local/plugin jobs with \`${cli} jobs [list|show|logs|stop]\` (fallback for already-running/remote jobs: \`${cli} job start\`). Run \`${cli} run --help\` for details.
+`,
+};
+
+const SHIPPED: readonly ShippedSkill[] = [RESUME, FIGURES, PROJECT_STATE];
 
 /** Names a plugin's skill may not take. */
 export const SHIPPED_SKILL_NAMES: ReadonlySet<string> = new Set(SHIPPED.map((skill) => skill.name));

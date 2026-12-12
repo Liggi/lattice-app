@@ -5,6 +5,8 @@ import type { ClaudeEndpointSetting } from '../../services/api/types';
 import { NotificationsSettingsSection } from './NotificationsSettingsSection';
 import { DefaultModelPicker, defaultChoiceFrom, defaultChoiceUpdate, type DefaultChoice } from './DefaultModelPicker';
 import { ErrorText, INPUT, SavedTick, SettingsGroup, SettingsRow } from './settings-ui';
+import { Switch } from '../Feedback/FeedbackSettingsSection';
+import type { FeaturesConfig } from '@/types/config';
 
 const SAVED_SHOWN_MS = 1_800;
 
@@ -130,7 +132,47 @@ export function GeneralSection(): JSX.Element {
         </SettingsRow>
       </SettingsGroup>
 
+      <div className="pt-7"><FeaturesGroup /></div>
+
       <NotificationsSettingsSection />
     </>
+  );
+}
+
+const FEATURES: Array<{ key: keyof FeaturesConfig; label: string; description: string }> = [
+  { key: 'screenAnnotations', label: 'Annotate the screen', description: 'Pin a note with a screenshot on any page, then hand it to an agent to fix' },
+  { key: 'historySearch', label: 'Search past messages', description: 'Index your history on this machine so ⌘K finds messages, reports and project notes' },
+];
+
+/** The opt-in features, each off until turned on here; they apply at once, with no restart. */
+function FeaturesGroup(): JSX.Element {
+  const { features, setFeaturesFrom } = usePreferencesContext();
+  const [saving, setSaving] = useState<keyof FeaturesConfig | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const toggle = async (key: keyof FeaturesConfig, next: boolean): Promise<void> => {
+    setSaving(key); setError(null);
+    try {
+      setFeaturesFrom(await api.updateConfig({ features: { [key]: next } }));
+    } catch (err) {
+      setError(`Could not save: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setSaving(null);
+    }
+  };
+
+  return (
+    <SettingsGroup title="Features" testId="settings-features">
+      {FEATURES.map(({ key, label, description }) => (
+        <SettingsRow
+          key={key}
+          label={label}
+          description={description}
+          testId={`settings-feature-${key}`}
+          control={<Switch checked={features[key] === true} disabled={saving !== null} onChange={(next) => void toggle(key, next)} label={label} testId={`settings-feature-switch-${key}`} />}
+        />
+      ))}
+      {error && <ErrorText>{error}</ErrorText>}
+    </SettingsGroup>
   );
 }

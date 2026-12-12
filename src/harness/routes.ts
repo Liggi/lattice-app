@@ -28,7 +28,7 @@ import { ConversationService } from '../services/sessions/conversation-service.j
 import { appendWorkerEvent, isWorkerQuestionSeq, openQuestion, readWorkerStates } from '../services/sessions/worker-events.js';
 import { getEvent, reopenArchivedWorker } from '../session-history/repository.js';
 import { externalizeEventImages, findEventImage } from './event-images.js';
-import { buildCoordinatorRestore } from '../services/sessions/context-compaction.js';
+import { buildContextResourceNote, buildCoordinatorRestore } from '../services/sessions/context-compaction.js';
 import { buildProjectOrientation } from '../services/sessions/project-orientation.js';
 import { buildWorkerDriftNote } from '../services/sessions/worker-drift.js';
 
@@ -853,6 +853,7 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
       let drift = '';
       let nudge = '';
       let staleLine = '';
+      let resourceNote = '';
       if (input) {
         try {
           restore = buildCoordinatorRestore(sessionId);
@@ -860,6 +861,7 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
           drift = buildWorkerDriftNote(sessionId, latticeCli());
           nudge = buildProjectStateNudge(sessionId, latticeCli());
           staleLine = buildStaleProjectLine(sessionId, latticeCli());
+          resourceNote = restore ? '' : buildContextResourceNote(sessionId);
         } catch (err) {
           logger.warn('Coordinator context restore skipped', {
             sessionId,
@@ -868,7 +870,7 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
         }
       }
       if (restore) logger.info('Restoring coordinator context after compaction', { sessionId });
-      const outgoing = restore + orientation + drift + nudge + staleLine + (input ?? '');
+      const outgoing = restore + orientation + drift + nudge + staleLine + resourceNote + (input ?? '');
 
 
       const claudeEffortExtra = claudeEffortChange ? (claudeEffortChange.next ?? '') : undefined;

@@ -49,7 +49,7 @@ export const DEFAULT_FEEDBACK_COLLECTOR_URL = 'https://lattice-feedback.liggi-la
 
 /** Pending agent proposals per install, and per session. */
 const AGENT_DRAFT_LIMIT = 5;
-const AGENT_DRAFTS_PER_SESSION = 1;
+const AGENT_DRAFTS_PER_SESSION = 3;
 /** The collector refuses bodies over 16 KiB. */
 const PAYLOAD_BYTE_LIMIT = 15 * 1024;
 const SEND_TIMEOUT_MS = 15_000;
@@ -426,7 +426,7 @@ export class FeedbackService {
       }
       if (conversationId && pending.filter((draft) => draft.conversationId === conversationId).length >= AGENT_DRAFTS_PER_SESSION) {
         throw new FeedbackError(
-          'This session already has a feedback draft waiting for the user to review. Nothing was saved; the user can edit that draft in Lattice.',
+          `This session already has ${AGENT_DRAFTS_PER_SESSION} feedback drafts waiting for the user to review. Nothing was saved; the user can edit or resolve them in Lattice.`,
           409,
           'session_draft_exists',
         );

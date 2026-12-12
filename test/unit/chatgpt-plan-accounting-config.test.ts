@@ -17,7 +17,7 @@ describe('plan accounting and config preservation', () => {
   });
   it('deep-merges partial generation/coordinator/provider settings without dropping credentials, unknown fields or dormant opt-ins', async () => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'lattice-plan-config-'));
-    const current = { ...DEFAULT_CONFIG, generation: { insights: false, workerReportSummary: true, projectName: false }, coordinator: { provider: 'codex', model: 'gpt-6.1-sol', reasoningEffort: 'medium' }, anthropic: { apiKey: 'fixture-key', models: { generation: 'sonnet', quickCheck: 'quick' } }, arbitraryExtension: { retained: true } };
+    const current = { ...DEFAULT_CONFIG, generation: { insights: false, workerReportSummary: true, projectName: false }, coordinator: { provider: 'codex', model: 'gpt-6.1-sol', reasoningEffort: 'medium' }, anthropic: { apiKey: 'fixture-key', models: { generation: 'sonnet', quickCheck: 'quick' } }, arbitraryExtension: { retained: true }, plugins: ['kept-plugin'] };
     await fs.writeFile(path.join(directory, 'config.json'), JSON.stringify(current));
     const service = Object.create(ConfigService.prototype) as ConfigService;
     Object.assign(service, { config: current, configDir: directory, configPath: path.join(directory, 'config.json'), lastLoadedRaw: JSON.stringify(current), runtimeOverrides: {}, emitter: { emit: vi.fn() }, logger: { info: vi.fn(), debug: vi.fn() } });
@@ -29,6 +29,9 @@ describe('plan accounting and config preservation', () => {
       expect(saved.anthropic).toEqual({ apiKey: 'fixture-key', models: { generation: 'new-generation', quickCheck: 'quick' } });
       expect(saved.arbitraryExtension).toEqual({ retained: true });
       expect(saved.backgroundInference).toEqual({ provider: 'chatgpt-plan', model: 'gpt-6.1-sol' });
+      expect(saved.plugins).toEqual(['kept-plugin']);
+      await service.updateConfig({ plugins: ['kept-plugin', 'new-plugin'] });
+      expect(JSON.parse(await fs.readFile(path.join(directory, 'config.json'), 'utf8')).plugins).toEqual(['kept-plugin', 'new-plugin']);
     } finally { await fs.rm(directory, { recursive: true, force: true }); }
   });
 });

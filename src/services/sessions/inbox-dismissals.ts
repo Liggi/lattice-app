@@ -1,9 +1,9 @@
 /**
- * Local persistence for dismissed Inbox alerts (`failing-pr`, `failed-run`,
- * `stalled-job`). Each dismissal is keyed by item id plus a signature of the
- * alert's current state (failed checks, failure timestamp/message, stall
- * count), so a dismissed alert stays quiet until its state changes — if a new
- * check fails or a fresh run breaks, it surfaces again.
+ * Local persistence for dismissed Inbox alerts (`failing-pr`, `failed-run`).
+ * Each dismissal is keyed by item id plus a signature of the alert's current
+ * state (failed checks, failure time and message), so a dismissed alert stays
+ * quiet until its state changes: if a new check fails or a fresh run breaks,
+ * it surfaces again.
  */
 
 import fs from 'node:fs';
@@ -30,9 +30,6 @@ export function alertSignature(item: InboxItem): string | null {
   }
   if (item.kind === 'failed-run') {
     return `run:${item.since}:${item.detail ?? ''}`;
-  }
-  if (item.kind === 'stalled-job') {
-    return `job:${item.since}:${item.detail ?? ''}`;
   }
   return null;
 }

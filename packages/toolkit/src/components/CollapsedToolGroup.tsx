@@ -7,6 +7,8 @@ import { detectLanguageFromPath } from '../utils/language-detection.js';
 import { SearchResultContent, ProseResultContent } from './shared/WebResultContent.js';
 import { stripRerunFooter } from '../utils/tool-utils.js';
 import { tk } from '../tokens.js';
+import { Reveal } from './shared/Reveal.js';
+import { holdDisclosureAnchor } from '../utils/disclosure-anchor.js';
 
 // ---- Types ----
 
@@ -128,7 +130,8 @@ export function CollapsedToolGroup({ group, temporalState }: CollapsedToolGroupP
   return (
     <div className={cn('w-fit max-w-full rounded-lg border transition-all duration-200', tk.card.border, tk.card.bg)}>
       <button
-        onClick={() => setIsExpanded(!isExpanded)}
+        onClick={(e) => { holdDisclosureAnchor(e.currentTarget); setIsExpanded(!isExpanded); }}
+        aria-expanded={isExpanded}
         className="w-full flex items-center gap-2 px-3 py-2 text-left cursor-pointer group"
       >
         <div className="flex-shrink-0">
@@ -150,7 +153,7 @@ export function CollapsedToolGroup({ group, temporalState }: CollapsedToolGroupP
         )} />
       </button>
 
-      {isExpanded && (
+      <Reveal open={isExpanded}>
         <div className="px-3 pb-3">
           <div className={cn('border-t pt-2 space-y-1', tk.separator)}>
             {group.toolCalls.map((call, index) => {
@@ -164,7 +167,7 @@ export function CollapsedToolGroup({ group, temporalState }: CollapsedToolGroupP
               return (
                 <div key={index}>
                   <button
-                    onClick={(e) => { e.stopPropagation(); if (hasResult) toggleCallExpanded(index); }}
+                    onClick={(e) => { e.stopPropagation(); if (hasResult) { holdDisclosureAnchor(e.currentTarget); toggleCallExpanded(index); } }}
                     className={cn(
                       'w-full flex items-center gap-2 px-2 py-1.5 rounded text-left transition-colors',
                       hasResult && `cursor-pointer ${tk.hover}`,
@@ -181,39 +184,39 @@ export function CollapsedToolGroup({ group, temporalState }: CollapsedToolGroupP
                     )}
                   </button>
 
-                  {isCallExpanded && hasResult && call.imageUrl && (
-                    <div className="mt-1.5 mb-2">
-                      <img
-                        src={call.imageUrl}
-                        alt={call.input}
-                        className="rounded border border-stone-200 dark:border-stone-800/40 max-w-full max-h-96 object-contain"
-                      />
-                    </div>
-                  )}
-
-                  {isCallExpanded && hasResult && !call.imageUrl && (
-                    <div className="mt-1.5 mb-2">
-                      <div className={cn(
-                        'relative rounded-md border overflow-hidden max-h-60 overflow-y-auto',
-                        tk.codeBg, 'border-stone-200 dark:border-stone-800/60', tk.scrollbar,
-                      )}>
-                        <div className="absolute inset-y-0 left-0 w-0.5 bg-stone-300 dark:bg-stone-700" />
-                        {call.tool === 'read' ? (
-                          <SyntaxHighlightedCode code={stripLineNumbers(cleanedResult!)} language={language} />
-                        ) : call.tool === 'web-search' ? (
-                          <SearchResultContent result={cleanedResult!} compact />
-                        ) : (
-                          <ProseResultContent content={cleanedResult!} compact />
-                        )}
+                  <Reveal open={Boolean(isCallExpanded && hasResult)}>
+                    {call.imageUrl ? (
+                      <div className="mt-1.5 mb-2">
+                        <img
+                          src={call.imageUrl}
+                          alt={call.input}
+                          className="rounded border border-stone-200 dark:border-stone-800/40 max-w-full max-h-96 object-contain"
+                        />
                       </div>
-                    </div>
-                  )}
+                    ) : (
+                      <div className="mt-1.5 mb-2">
+                        {/* The border sits outside the scroller so its faded edges leave the frame whole. */}
+                        <div className={cn('relative rounded-md border overflow-hidden', tk.codeBg, 'border-stone-200 dark:border-stone-800/60')}>
+                          <div className="absolute inset-y-0 left-0 w-0.5 bg-stone-300 dark:bg-stone-700" />
+                          <div className={cn('max-h-60 overflow-y-auto tk-scroll-fade', tk.scrollbar)}>
+                            {call.tool === 'read' ? (
+                              <SyntaxHighlightedCode code={stripLineNumbers(cleanedResult ?? '')} language={language} />
+                            ) : call.tool === 'web-search' ? (
+                              <SearchResultContent result={cleanedResult ?? ''} compact />
+                            ) : (
+                              <ProseResultContent content={cleanedResult ?? ''} compact />
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </Reveal>
                 </div>
               );
             })}
           </div>
         </div>
-      )}
+      </Reveal>
     </div>
   );
 }

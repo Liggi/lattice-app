@@ -34,6 +34,12 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OK' } });
     return send({ id: m.id, result: { stopReason: 'end_turn', usage: { inputTokens: 5, outputTokens: 1 } } });
   }
+  if (text === 'big' || text === 'small' || text === '/compact') {
+    // As agy does: the size during /compact is the summarising call's own, and nothing says it compacted.
+    update({ sessionUpdate: 'usage_update', used: text === 'small' ? 40000 : text === 'big' ? 500000 : 510000 });
+    if (text !== '/compact') update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+    return send({ id: m.id, result: { stopReason: 'end_turn', usage: { inputTokens: 5, outputTokens: 1 } } });
+  }
   if (open.length === 0) {
     open.push(m.id);
     update({ sessionUpdate: 'usage_update', used: 1000 });
@@ -97,6 +103,27 @@ describe('Antigravity over ACP', () => {
     expect(blocks.map((b) => b.type)).toEqual(['tool_use', 'tool_result', 'thinking', 'text']);
     expect(blocks[1].content).toBe('slept');
     expect(blocks[3].text).toBe('Steered: say banana');
+    handle.signal('SIGTERM');
+    await handle.exited;
+  });
+
+  it('reports its own /compact as a compaction with one boundary, whose size after is unknown until the next reply', async () => {
+    const handle = await new AntigravityProcessAdapter().spawn({ prompt: 'big', cwd: dir, extra: { sessionId: 't' } });
+    await readUntil(handle, [], (line) => line.type === 'result');
+
+    const lines: Line[] = [];
+    await handle.compact!();
+    await readUntil(handle, lines, (line) => line.type === 'result');
+    expect(lines.map((l) => l.subtype)).toEqual(['status', 'status', 'compact_boundary', 'success']);
+    expect(lines[0]).toMatchObject({ status: 'compacting' });
+    expect(lines[1]).toMatchObject({ compact_result: 'success' });
+    expect(lines[2].compact_metadata).toEqual({ pre_tokens: 500000 });
+
+    const after: Line[] = [];
+    handle.write('small\n');
+    await readUntil(handle, after, (line) => line.type === 'result');
+    expect(after.filter((l) => l.subtype === 'compact_boundary')).toHaveLength(0);
+    expect(after.find((l) => l.type === 'assistant')!.message.usage.input_tokens).toBe(40000);
     handle.signal('SIGTERM');
     await handle.exited;
   });

@@ -1,5 +1,5 @@
 import { useCallback, useRef } from 'react';
-import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import type { JobsFeedResponse } from '@/types/jobs';
 import { useActivityStreamSubscription } from '../contexts/ActivityStreamContext';
 
@@ -7,8 +7,8 @@ export const JOBS_FEED_QUERY_KEY = ['jobs-feed'] as const;
 
 const ACTIVITY_DEBOUNCE_MS = 1_500;
 
-async function fetchJobsFeed(): Promise<JobsFeedResponse> {
-  const res = await fetch('/api/jobs');
+async function fetchJobsFeed(keepId: string | null): Promise<JobsFeedResponse> {
+  const res = await fetch(keepId ? `/api/jobs?job=${encodeURIComponent(keepId)}` : '/api/jobs');
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as { error?: string } | null;
     throw new Error(body?.error ?? `HTTP ${res.status}`);
@@ -23,8 +23,10 @@ async function fetchJobsFeed(): Promise<JobsFeedResponse> {
  */
 export type UseJobsFeedResult = UseQueryResult<JobsFeedResponse> & { refresh: () => void };
 
-export function useJobsFeed(opts: { active?: boolean } = {}): UseJobsFeedResult {
+/** `keepId`: a job a link asked for, listed even after the feed's 24 hours (`/running?job=`). */
+export function useJobsFeed(opts: { active?: boolean; keepId?: string | null } = {}): UseJobsFeedResult {
   const active = opts.active ?? false;
+  const keepId = opts.keepId ?? null;
   const queryClient = useQueryClient();
   const lastRefresh = useRef(0);
 
@@ -41,8 +43,9 @@ export function useJobsFeed(opts: { active?: boolean } = {}): UseJobsFeedResult 
   });
 
   const query = useQuery<JobsFeedResponse>({
-    queryKey: JOBS_FEED_QUERY_KEY,
-    queryFn: fetchJobsFeed,
+    queryKey: keepId ? [...JOBS_FEED_QUERY_KEY, keepId] : JOBS_FEED_QUERY_KEY,
+    queryFn: () => fetchJobsFeed(keepId),
+    placeholderData: keepPreviousData,
     refetchInterval: active ? 15_000 : 60_000,
     staleTime: 5_000,
     retry: 1,

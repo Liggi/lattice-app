@@ -122,6 +122,8 @@ export interface UseHarnessSessionReturn {
   lastWorkerEventSeq: number | null;
   /** Seq of the newest event in the window; null before any has arrived. */
   lastEventSeq: number | null;
+  /** Seq of the oldest event in the window; null before any has arrived. */
+  firstEventSeq: number | null;
   /** The user's emoji reactions, by the id of the message they are on. */
   reactions: ReadonlyMap<string, readonly string[]>;
   /** The agent's own reactions on the user's messages, by message id. */
@@ -153,7 +155,9 @@ export interface UseHarnessSessionReturn {
   injectEvent: (event: SessionEvent) => void;
   /** Load older events from persistent storage for scroll-up pagination.
    *  Events are prepended to the front of the events array. */
-  fetchHistory: (opts?: { limit?: number }) => Promise<{ hasMore: boolean }>;
+  fetchHistory: (opts?: { limit?: number; untilSeq?: number }) => Promise<{ hasMore: boolean }>;
+  /** Stop holding paged-back history once the reader follows the live end; true if older events were dropped. */
+  releaseHistory: () => boolean;
 }
 
 export function useHarnessSession(
@@ -162,7 +166,7 @@ export function useHarnessSession(
 ): UseHarnessSessionReturn {
   const baseUrl = options?.baseUrl ?? '/api/harness';
 
-  const { status, activity, events, connected, hydrationPhase, processAlive, usage, error, send, compact, stop, reconnect, injectEvent, fetchHistory, actionTrace } = useSession(
+  const { status, activity, events, connected, hydrationPhase, processAlive, usage, error, send, compact, stop, reconnect, injectEvent, fetchHistory, releaseHistory, actionTrace } = useSession(
     conversationId,
     {
       baseUrl,
@@ -351,6 +355,7 @@ export function useHarnessSession(
     actionTrace,
     lastWorkerEventSeq,
     lastEventSeq: events.length > 0 ? events[events.length - 1].seq : null,
+    firstEventSeq: events[0]?.seq ?? null,
     reactions,
     agentReactions,
     decisions,
@@ -365,6 +370,7 @@ export function useHarnessSession(
     reconnect,
     injectEvent,
     fetchHistory,
+    releaseHistory,
   };
 }
 

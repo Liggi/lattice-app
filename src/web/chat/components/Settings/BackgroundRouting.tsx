@@ -209,6 +209,12 @@ export function BackgroundRouting({ refreshKey, onOpenEndpoints, onPlanChanged }
             testId="background-feature-gemini"
             control={<Switch checked={geminiOn} disabled={switching !== null} onChange={(next) => void toggle('gemini', next)} label="Gemini calls" testId="background-switch-gemini" />}
           />
+          <SettingsRow
+            label="Check agent questions"
+            description="One Anthropic API call per question, sending back one you could not answer from Inbox alone"
+            testId="background-feature-questionCheck"
+            control={<Switch checked={config.generation?.questionCheck === true} disabled={switching !== null} onChange={(next) => void toggle('questionCheck', next)} label="Check agent questions" testId="background-switch-questionCheck" />}
+          />
           <Disclosure
             label="Customise per feature"
             cue={customCount > 0 ? `${customCount} custom` : null}

@@ -47,6 +47,7 @@ import {
   listSessions,
   searchSessions,
   setArchived,
+  setSubSessionsArchived,
 } from '../session-history/repository.js';
 import {
   GREP_ROLES,
@@ -451,7 +452,8 @@ function cmdArchive(cmd: ParsedCommand, flag: boolean, label: string): void {
     process.stderr.write(`(no session row found for ${conv} — nothing changed)\n`);
     process.exit(1);
   }
-  process.stdout.write(`${label}d ${conv}\n`);
+  const followed = setSubSessionsArchived(conv, flag);
+  process.stdout.write(`${label}d ${conv}${followed.length ? ` and its sub-sessions ${followed.join(', ')}` : ''}\n`);
 }
 
 // ---------------------------------------------------------------------------
@@ -864,7 +866,8 @@ async function cmdNote(cmd: ParsedCommand): Promise<void> {
   if (rank) notes.push({ kind: 'rank', text: '', by: 'coordinator', order: parseThreadIds(rank) });
 
   const now = str(cmd, 'now');
-  if (now) notes.push({ kind: 'now', text: now, by: 'coordinator' });
+  // --thread names the thread this turn is working directly, as it binds --priority.
+  if (now) notes.push({ kind: 'now', text: now, by: 'coordinator', ...(thread !== undefined ? { ref: thread } : {}) });
   if (notes.length === 0) {
     fail('note needs at least one of --outcome, --story, --priority, --rank, --decide, --retire, --open, --thread, --close, --park, --unpark, --now, --reconcile, --account-from-now');
   }

@@ -49,9 +49,11 @@ export function TaskOutputTool({ input, result, isPending = false }: TaskOutputT
       content={(
         <div className={`border-t ${tk.separator}`}>
           {result ? (
-            <pre className={cn('m-0 px-3 py-3 font-mono text-[13px] leading-relaxed whitespace-pre-wrap break-words max-h-96 overflow-auto', tk.codeBg, tk.text.primary)}>
-              {result}
-            </pre>
+            <div className={tk.codeBg}>
+              <pre className={cn('m-0 px-3 py-3 font-mono text-[13px] leading-relaxed whitespace-pre-wrap break-words max-h-96 overflow-auto tk-scroll-fade', tk.text.primary)}>
+                {result}
+              </pre>
+            </div>
           ) : !isPending ? (
             <div className={`px-3 py-3 text-xs ${tk.text.muted}`}>No output received</div>
           ) : null}

@@ -228,7 +228,7 @@ export function AnnotationStatusBadge({
  * The part of a screenshot a note is about: the box with some of the image
  * around it, scaled to fill a small tile, and the box outlined in the accent.
  */
-function BoxThumb({ src, box }: { src: string; box: { x: number; y: number; w: number; h: number } }): JSX.Element {
+export function BoxThumb({ src, box }: { src: string; box: { x: number; y: number; w: number; h: number } }): JSX.Element {
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
   let img: React.CSSProperties = { visibility: 'hidden' };
   let outline: React.CSSProperties | null = null;
