@@ -4,6 +4,7 @@ import {
   CODEX_EFFORTS,
   DEFAULT_CODEX_MODEL_ID,
   DEFAULT_CODEX_EFFORT,
+  codexModelProvider,
   getCodexModel,
   formatCodexModelLabel,
   effortsForCodexModel,
@@ -25,14 +26,17 @@ describe('codex-models registry', () => {
     ]);
   });
 
-  it('offers both API Astras with the supported fixed efforts', () => {
+  it('offers both newer Astras with the supported fixed efforts', () => {
     const models = CODEX_MODELS.filter((model) => model.apiKeyBilled);
     expect(models.map((model) => model.id)).toEqual(['gpt-6.3-astra', 'gpt-6.2-astra']);
     for (const model of models) {
       expect(model.composerSelectable).toBe(true);
       expect(model.efforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
     }
-    expect(formatCodexModelLabel('gpt-6.3-astra')).toBe('Astra 6.3 (API)');
+    expect(formatCodexModelLabel('gpt-6.3-astra')).toBe('Astra 6.3');
+    expect(codexModelProvider('gpt-6.3-astra', true)).toBe('openai_api');
+    expect(codexModelProvider('gpt-6.3-astra', false)).toBeUndefined();
+    expect(codexModelProvider('gpt-6-astra', true)).toBeUndefined();
   });
 
   it('marks Sol 6.1, Astra and the 5.6 line as composer-selectable', () => {

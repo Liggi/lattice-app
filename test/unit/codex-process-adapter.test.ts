@@ -5,6 +5,7 @@ import {
   CodexProcessAdapter,
   type CodexAppServerLike,
 } from '../../src/harness/codex-process-adapter.js';
+import { ConfigService } from '../../src/services/infrastructure/config-service.js';
 import type { ProcessHandle, SteerStage } from '@liggi/agent-ui-harness/server';
 import { CodexRequestCoordinator } from '../../src/services/process/codex-request-coordinator.js';
 import type { PendingQuestionService } from '../../src/services/pending-question-service.js';
@@ -18,6 +19,7 @@ import type {
 class FakeCodexClient extends EventEmitter implements CodexAppServerLike {
   refreshChatGptAuthCalls = 0;
   accountRead: unknown = undefined;
+  modelProvider = 'openai';
   startThreadCalls: Array<{ cwd: string; model: string; reasoningEffort: string }> = [];
   startTurnCalls: Array<{ threadId: string; input: CodexUserInput[]; model?: string; reasoningEffort: string }> = [];
   setGoalCalls: Array<{ threadId: string; objective?: string | null; status?: string | null; tokenBudget?: number | null }> = [];
@@ -44,6 +46,7 @@ class FakeCodexClient extends EventEmitter implements CodexAppServerLike {
     return {
       thread: { id: 'thread-test-1' },
       model: options.model,
+      modelProvider: this.modelProvider,
       cwd: options.cwd,
       reasoningEffort: options.reasoningEffort,
     };
@@ -53,6 +56,7 @@ class FakeCodexClient extends EventEmitter implements CodexAppServerLike {
     return {
       thread: { id: threadId },
       model: options.model,
+      modelProvider: this.modelProvider,
       cwd: options.cwd,
       reasoningEffort: options.reasoningEffort,
     };
@@ -572,8 +576,44 @@ describe('CodexProcessAdapter', () => {
     handle.signal('SIGTERM');
   });
 
-  it('does not require a ChatGPT sign-in to use an API-key model', async () => {
+  it('keeps a conversation on the account it started with when a key is saved or the model changes', async () => {
+    const config = vi.spyOn(ConfigService.getInstance(), 'getConfig')
+      .mockReturnValue({} as ReturnType<ConfigService['getConfig']>);
     const client = new FakeCodexClient();
+    client.startTurn = async (options) => {
+      client.startTurnCalls.push(options);
+      return { turn: { id: `turn-${client.startTurnCalls.length}` } };
+    };
+    const adapter = new CodexProcessAdapter(() => {}, () => client);
+    const handle = await adapter.spawn({
+      prompt: 'hello', cwd: '/tmp/codex-test',
+      extra: { provider: 'codex', sessionId: 'conv-plan', model: 'gpt-6.3-astra' },
+    });
+    const next = async (input: string, model: string) => {
+      client.emitNotification({
+        method: 'turn/completed',
+        params: { threadId: 'thread-test-1', turn: { id: `turn-${client.startTurnCalls.length}`, status: 'completed' } },
+      });
+      handle.write(input, { model });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+    config.mockReturnValue({ openai: { apiKey: 'fixture' } } as ReturnType<ConfigService['getConfig']>);
+
+    await next('same model', 'gpt-6.3-astra');
+    expect(client.startTurnCalls).toHaveLength(2);
+    await next('a model on the same plan', 'gpt-6-astra');
+    expect(client.startTurnCalls).toHaveLength(3);
+    await next('a model that would bill the key', 'gpt-6.2-astra');
+    expect(client.startTurnCalls).toHaveLength(3);
+    config.mockRestore();
+    handle.signal('SIGTERM');
+  });
+
+  it('does not require a ChatGPT sign-in to use an API-key model', async () => {
+    const config = vi.spyOn(ConfigService.getInstance(), 'getConfig')
+      .mockReturnValue({ openai: { apiKey: 'fixture' } } as ReturnType<ConfigService['getConfig']>);
+    const client = new FakeCodexClient();
+    client.modelProvider = 'openai_api';
     client.accountRead = { account: null, requiresOpenaiAuth: true };
     const adapter = new CodexProcessAdapter(() => {}, () => client);
     const handle = await adapter.spawn({
@@ -582,6 +622,7 @@ describe('CodexProcessAdapter', () => {
     });
     expect(client.refreshChatGptAuthCalls).toBe(0);
     expect(client.startTurnCalls[0].model).toBe('gpt-6.3-astra');
+    config.mockRestore();
     handle.signal('SIGTERM');
   });
 

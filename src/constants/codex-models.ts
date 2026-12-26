@@ -8,7 +8,7 @@ export interface CodexModelEntry {
   other?: boolean;
   /** The model to use instead. Set means new sessions, resumes and switches refuse this id. */
   supersededBy?: string;
-  /** Runs on the OpenAI API with the key in Settings, not the ChatGPT sign-in. */
+  /** Runs on the OpenAI API when a key is saved in Settings, otherwise on Codex's own sign-in. */
   apiKeyBilled?: boolean;
 }
 
@@ -23,16 +23,16 @@ export interface CodexEffortEntry {
 export const CODEX_MODELS: CodexModelEntry[] = [
   {
     id: 'gpt-6.3-astra',
-    label: 'Astra 6.3 (API)',
-    description: 'Newest Astra for complex coding, design and research, billed to the OpenAI API key',
+    label: 'Astra 6.3',
+    description: 'Newest Astra for complex coding, design and research. Billed to your OpenAI API key if you have saved one',
     composerSelectable: true,
     efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
     apiKeyBilled: true,
   },
   {
     id: 'gpt-6.2-astra',
-    label: 'Astra 6.2 (API)',
-    description: 'Previous Astra, billed to the OpenAI API key',
+    label: 'Astra 6.2',
+    description: 'Previous Astra. Billed to your OpenAI API key if you have saved one',
     composerSelectable: true,
     efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
     apiKeyBilled: true,
@@ -142,9 +142,9 @@ export function getCodexModel(id: string): CodexModelEntry | undefined {
 /** The Codex model provider defined for API-key models in codex-app-server-client.ts. */
 export const CODEX_API_KEY_PROVIDER = 'openai_api';
 
-/** The Codex provider `id` must run on, or undefined for the provider in the user's Codex config. */
-export function codexModelProvider(id: string | null | undefined): string | undefined {
-  return id && getCodexModel(id)?.apiKeyBilled ? CODEX_API_KEY_PROVIDER : undefined;
+/** The Codex provider a new thread on `id` starts on, or undefined for the provider in the user's Codex config. */
+export function codexModelProvider(id: string | null | undefined, hasApiKey: boolean): string | undefined {
+  return hasApiKey && id && getCodexModel(id)?.apiKeyBilled ? CODEX_API_KEY_PROVIDER : undefined;
 }
 
 export function formatCodexModelLabel(id: string): string {
