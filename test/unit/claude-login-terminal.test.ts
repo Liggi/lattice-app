@@ -170,7 +170,14 @@ describe('ClaudeLoginTerminalManager', () => {
     const crashState = manager.getState(crashed.attemptId);
     expect(crashState && 'reason' in crashState ? crashState.reason : '').toBe('Claude Code exited with code 1');
 
-    expect(states).toEqual(['succeeded', 'failed', 'failed']);
+    const refused = manager.start(undefined);
+    ptys[3].emit("\u001b[31mCouldn't log in: That code wasn't accepted.\u001b[39m\r\n");
+    ptys[3].exit(1);
+    await flush();
+    const refusedState = manager.getState(refused.attemptId);
+    expect(refusedState && 'reason' in refusedState ? refusedState.reason : '').toBe("That code wasn't accepted.");
+
+    expect(states).toEqual(['succeeded', 'failed', 'failed', 'failed']);
   });
 
   it('cancels a running attempt by killing its process, and reports a forgotten one as expired', () => {

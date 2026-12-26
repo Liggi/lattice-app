@@ -24,6 +24,8 @@ import type { Provider } from '@/types/unified-messages';
 import type { ContentBlockParam } from '@anthropic-ai/sdk/resources/messages';
 import { resolveInitialLaunchPermissionMode } from '../../utils/session-launch-permissions';
 import { LatticeLogo } from '../shared/LatticeLogo';
+import { canStart, FirstRun } from '../Home/FirstRun';
+import { LaunchFolder } from '../Home/LaunchFolder';
 import { runUndo, usePendingUndo } from '../ConversationHeader/pending-undo';
 import { UndoButton } from '../ConversationHeader/UndoButton';
 import { PlanUsageControl, PlanUsageMenuRow, usePlanUsageAlert } from '../ConversationHeader/PlanUsageControl';
@@ -34,7 +36,7 @@ import { Contained } from '../ErrorBoundary';
 import { useToast } from '../Toast/Toast';
 import { TooltipProvider } from '../ui/tooltip';
 import { useOpenSettings, useResumePlanSignIn } from '../Settings/settings-route';
-import { useProviderSignIn } from '../../hooks/useProviderSignIn';
+import { type SignInProvider, useProviderSignIn } from '../../hooks/useProviderSignIn';
 import { useInklingStatus } from '../../hooks/useInklingStatus';
 import { ProviderSignInStatus } from './ProviderSignInStatus';
 import { PausedList } from './PausedList';
@@ -48,6 +50,8 @@ import { sessionOriginFrom } from './session-origin-state';
 import { effortsFor, launchModelRequest, pickerSelectedModel, settingsDefaultProvider, useLaunchModelOptions } from '../Composer/launch-models';
 
 interface NewSessionViewProps {
+  /** Home on a new install: always a project, over the landscape (FirstRun). */
+  firstRun?: boolean;
   sidebarOpen?: boolean;
   onToggleSidebar?: () => void;
 }
@@ -59,7 +63,7 @@ function createPendingLaunchId(): string {
   return `pending-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewProps): JSX.Element {
+export function NewSessionView({ sidebarOpen, onToggleSidebar, firstRun = false }: NewSessionViewProps): JSX.Element {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const location = useLocation();
@@ -74,7 +78,8 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
     removePendingLaunch,
     invalidateConversations,
   } = useConversations();
-  const { data: signIn } = useProviderSignIn();
+  const { data: signIn, isPending: lookingForAgents } = useProviderSignIn({ live: firstRun });
+  const [signingIn, setSigningIn] = useState<SignInProvider | null>(null);
   const { data: inkling } = useInklingStatus();
   const openSettings = useOpenSettings();
   useResumePlanSignIn();
@@ -109,7 +114,7 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
   // "New project" (?coordinator=1) starts a coordinator on any model a new
   // session can use, on the configured model unless one is picked; the server prepends the `front` preamble when the create
   // call says so.
-  const coordinator = searchParams.get('coordinator') === '1';
+  const coordinator = firstRun || searchParams.get('coordinator') === '1';
   const coordinatorSettings = {
     coordinator: coordinatorConfig ?? undefined,
     server: serverConfig ?? undefined,
@@ -169,7 +174,7 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
   const pickerSelected = pickerSelectedModel({ provider, model: selectedModel, endpointModel: endpoint?.model ?? null }, launchDefaults);
 
   const permissionMode = resolveInitialLaunchPermissionMode({
-    explicit: paramMode ?? undefined,
+    explicit: paramMode ?? (firstRun ? 'bypassPermissions' : undefined),
     fallback: serverConfig?.defaultPermissionMode,
     provider: searchParamProvider,
   });
@@ -284,6 +289,9 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
     // server makes the first message say what was opened.
     if ((!message.trim() && !hasAttachments && !origin) || isCreating || preferencesLoading) return false;
 
+    // Nothing to run it on yet: keep what they wrote and open the sign-in.
+    if (firstRun && provider !== 'opencode' && provider !== 'inkling' && !endpoint && !canStart(signIn?.[provider])) { setSigningIn(provider); return false; }
+
     setIsCreating(true);
 
     const launch = launchModelRequest({
@@ -371,6 +379,8 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
     }
     return accepted; // If not, the composer puts the draft back.
   }, [
+    firstRun,
+    signIn,
     isCreating,
     preferencesLoading,
     provider,
@@ -403,6 +413,7 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
   }, [goalObjective, isCreating, provider]);
 
   const renderGoalAction = useCallback(() => {
+    if (firstRun) return <LaunchFolder />;
     if (provider !== 'codex' || goalObjective.trim()) return null;
     return (
       <ComposerGoalControl
@@ -413,9 +424,54 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
         onClear={() => setGoalObjective('')}
       />
     );
-  }, [goalObjective, isCreating, provider]);
+  }, [firstRun, goalObjective, isCreating, provider]);
 
   const phoneMenuItem = 'flex items-center gap-3 w-full px-3 py-2 rounded-sm text-sm text-fg-2 hover:text-fg hover:bg-surface-2 transition-colors cursor-pointer';
+
+  const composer = (
+    <Composer
+              ref={composerRef}
+              core={{
+                onSubmit: handleSubmit,
+                isLoading: isCreating,
+                disabled: isCreating || preferencesLoading,
+                placeholder: origin ? 'Add a message, or send as is' : firstRun ? 'Fix a bug, plan a feature, tidy up a repo' : coordinator ? 'What are we working on?' : 'Start a session',
+                allowEmptySubmit: origin !== null,
+              }}
+              features={{
+                enableAttachments: true,
+                enableFileAutocomplete: true,
+              }}
+              provider={provider}
+              permissionMode={permissionMode}
+              workingDirectory={workingDirectory}
+              renderStatusExtra={renderGoalStatus}
+              renderActionsExtra={renderGoalAction}
+              runtimeConfig={{
+                isInitializing: isCreating,
+                availableModels: pickerModels,
+                modelMenuLayout: 'rail',
+                modelMenuNote: launchOptions.note,
+                selectedModel: pickerSelected,
+                onModelChange: handlePickModel,
+                onModelAndEffortChange: handlePickModelAndEffort,
+                availableEffortsByGroup,
+                selectedEffort,
+                onEffortChange: handlePickEffort,
+              }}
+            />
+  );
+
+  if (firstRun) {
+    return (
+      <TooltipProvider>
+        <FirstRun
+          signIn={signIn} looking={lookingForAgents} signingIn={signingIn} composer={composer} sidebarOpen={sidebarOpen === true} onToggleSidebar={() => onToggleSidebar?.()}
+          onSignIn={setSigningIn} onSignedIn={(signedIn) => { _handleProviderChange(signedIn); setSigningIn(null); }} onOpenSettings={() => openSettings('models')}
+        />
+      </TooltipProvider>
+    );
+  }
 
   return (
     <TooltipProvider>
@@ -549,11 +605,11 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
               })}
             </div>
           </div>
-          {!endpoint && provider !== 'antigravity' && provider !== 'inkling' && (
+          {!endpoint && provider !== 'inkling' && (
             <div className="mb-3 flex shrink-0 justify-center empty:hidden">
               <ProviderSignInStatus
                 status={signIn}
-                provider={provider === 'codex' ? 'codex' : 'claude'}
+                provider={provider === 'codex' || provider === 'antigravity' ? provider : 'claude'}
                 onOpenProviders={() => openSettings('models')}
               />
             </div>
@@ -564,37 +620,7 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
           >
           {origin && <SessionOriginStrip origin={origin} onClear={clearOrigin} disabled={isCreating} />}
           <div className="rounded-[10px] shadow-[0_16px_60px_rgba(0,0,0,0.35)]">
-            <Composer
-              ref={composerRef}
-              core={{
-                onSubmit: handleSubmit,
-                isLoading: isCreating,
-                disabled: isCreating || (coordinator && preferencesLoading),
-                placeholder: origin ? 'Add a message, or send as is' : coordinator ? 'What are we working on?' : 'Start a session',
-                allowEmptySubmit: origin !== null,
-              }}
-              features={{
-                enableAttachments: true,
-                enableFileAutocomplete: true,
-              }}
-              provider={provider}
-              permissionMode={permissionMode}
-              workingDirectory={workingDirectory}
-              renderStatusExtra={renderGoalStatus}
-              renderActionsExtra={renderGoalAction}
-              runtimeConfig={{
-                isInitializing: isCreating,
-                availableModels: pickerModels,
-                modelMenuLayout: 'rail',
-                modelMenuNote: launchOptions.note,
-                selectedModel: pickerSelected,
-                onModelChange: handlePickModel,
-                onModelAndEffortChange: handlePickModelAndEffort,
-                availableEffortsByGroup,
-                selectedEffort,
-                onEffortChange: handlePickEffort,
-              }}
-            />
+            {composer}
           </div>
           </div>
           <StartStrip kind={coordinator ? 'project' : 'session'} />

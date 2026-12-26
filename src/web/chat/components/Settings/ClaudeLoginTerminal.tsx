@@ -6,6 +6,9 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Check, ClipboardPaste, Copy, CornerDownLeft, ExternalLink, Loader2, RefreshCw, XCircle } from 'lucide-react';
 import { parseJson } from '../../../../utils/json.js';
 import { copyText } from '../../utils/copy-text';
+import { ModelMark } from '../Composer/ModelMark';
+import { ASIDE, BIG, BIG_QUIET, PANEL } from '../Home/first-run-ui';
+import { BTN } from './settings-ui';
 
 /**
  * Claude Code's own sign-in, shown in a terminal inside Lattice.
@@ -30,6 +33,8 @@ interface ClaudeLoginTerminalProps {
   onFinished: (state: Exclude<LoginAttemptState, { phase: 'running' }>) => void;
   /** Called when the person leaves the sign-in before it finished. */
   onCancelled: () => void;
+  /** The first screen's version: the link and the code, with the terminal put away until it is asked for. */
+  simple?: boolean;
 }
 
 // The terminal's height is fixed and only its width follows the page. The
@@ -74,7 +79,7 @@ function readSignInLink(term: Terminal): string | null {
   return found;
 }
 
-export function ClaudeLoginTerminal({ onFinished, onCancelled }: ClaudeLoginTerminalProps): JSX.Element {
+export function ClaudeLoginTerminal({ onFinished, onCancelled, simple = false }: ClaudeLoginTerminalProps): JSX.Element {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const actionsRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -90,6 +95,9 @@ export function ClaudeLoginTerminal({ onFinished, onCancelled }: ClaudeLoginTerm
   const [showTypeBar, setShowTypeBar] = useState(false);
   const [signInLink, setSignInLink] = useState<string | null>(null);
   const [linkCopied, setLinkCopied] = useState(false);
+  const [opened, setOpened] = useState(false);
+  const [sent, setSent] = useState(false);
+  const [terminalOpen, setTerminalOpen] = useState(false);
   const canReadClipboard = typeof navigator !== 'undefined' && !!navigator.clipboard?.readText;
 
   // Keystrokes leave in order and each carries its own sequence number, so a
@@ -308,6 +316,40 @@ export function ClaudeLoginTerminal({ onFinished, onCancelled }: ClaudeLoginTerm
   }, [signInLink]);
 
   const running = phase === 'running' || phase === 'reconnecting';
+
+  if (simple) {
+    return (
+      <div className="flex w-full flex-col items-center gap-4" data-testid="claude-login-simple">
+        <div className="flex w-full max-w-[400px] flex-col gap-4">
+          <button type="button" disabled={!running || !signInLink} data-testid="claude-login-open" className={opened ? BIG_QUIET : BIG} onClick={() => { if (signInLink) openLink(signInLink); setOpened(true); }}>
+            <ModelMark kind="claude" size={20} />{opened ? 'Open Claude again' : 'Open Claude'}
+          </button>
+          <form
+            className={`${PANEL} flex h-[52px] items-center gap-2 pl-4 pr-2 focus-within:border-fg-3`}
+            onSubmit={(event) => { event.preventDefault(); if (!typed.trim() || !running) return; sendInput(`${typed.trim()}\r`); setTyped(''); setSent(true); }}
+          >
+            <input
+              value={typed} onChange={(event) => { setTyped(event.target.value); setSent(false); }} aria-label="Code from Claude" data-testid="claude-login-code"
+              placeholder={sent ? 'Signing in' : 'Paste the code here'} autoComplete="off" autoCapitalize="off" spellCheck={false}
+              className="min-w-0 flex-1 bg-transparent text-[16px] text-fg placeholder:text-fg-3 focus:outline-none"
+            />
+            <button type="submit" disabled={!typed.trim() || !running} className={BTN}>Sign in</button>
+          </form>
+          {phase === 'reconnecting' && <p role="status" className="text-center text-[14px] text-[#fff4dc]">Reconnecting to the sign-in</p>}
+          {error && <p role="alert" className={`${PANEL} break-words px-4 py-3 text-center text-[14px] leading-5 text-rose-300`}>{error}</p>}
+          {error && <button type="button" className={BIG_QUIET} onClick={() => { setSent(false); void start(true); }}>Start over</button>}
+        </div>
+        <div className="flex flex-wrap justify-center gap-x-4 gap-y-1">
+          <button type="button" className={ASIDE} onClick={cancel} data-testid="claude-login-cancel">Use a different agent</button>
+          <button type="button" className={ASIDE} aria-expanded={terminalOpen} onClick={() => setTerminalOpen((open) => !open)}>{terminalOpen ? 'Hide the terminal' : 'Show the terminal'}</button>
+        </div>
+        {/* Kept at full width while put away: the terminal wraps to the width it is drawn at. */}
+        <div className={terminalOpen ? `${PANEL} p-2` : 'h-0 w-full overflow-hidden'} inert={!terminalOpen} onClick={() => termRef.current?.focus()} data-testid="claude-login-screen">
+          <div ref={hostRef} className="overflow-hidden" />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-3" data-testid="claude-login-terminal">

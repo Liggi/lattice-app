@@ -36,6 +36,12 @@ if (!isServerInvocation) {
   process.env.LATTICE_PROCESS_ROLE = 'cli';
 }
 
+// Someone typing `lattice-app` wants the address, not the log. It all still goes to
+// logs/server.jsonl, and LOG_LEVEL=info brings it back here.
+if (isServerInvocation && firstArg !== 'help' && process.stdout.isTTY && !process.env.LOG_LEVEL) {
+  process.env.LATTICE_CONSOLE = 'quiet';
+}
+
 const { run } = await import('./cli-main.js');
 
 run().catch((error: unknown) => {

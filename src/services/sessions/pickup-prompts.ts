@@ -168,13 +168,22 @@ function endpointLine(models: readonly string[] | undefined): string[] {
   ];
 }
 
-/** One line when only one provider is installed, so routing never names a CLI that is not there. */
+/** One line when the routing names a CLI that is not installed, so a worker is never sent to it. */
 function singleProviderLine(installed: readonly AgentProvider[] | undefined): string[] {
-  if (!installed || installed.length !== 1) return [];
-  const [only] = installed;
-  const [name, missing] = only === 'claude' ? ['Claude', 'Codex'] : ['Codex', 'Claude'];
+  if (!installed) return [];
+  const claude = installed.includes('claude');
+  const codex = installed.includes('codex');
+  if (claude === codex) {
+    if (claude || !installed.includes('antigravity')) return [];
+    return [
+      '- Only Antigravity is installed on this machine, so every worker runs with `--provider antigravity`. Where the',
+      '  routing above names a Claude or Codex model, leave out `--model` and Antigravity\'s default is used; that is the',
+      '  only option here, not a substitution to ask about.',
+    ];
+  }
+  const [name, missing] = claude ? ['Claude', 'Codex'] : ['Codex', 'Claude'];
   return [
-    `- Only ${name} is installed on this machine, so every worker runs with \`--provider ${only}\`. Where the routing`,
+    `- Only ${name} is installed on this machine, so every worker runs with \`--provider ${name.toLowerCase()}\`. Where the routing`,
     `  above names a ${missing} model, use the closest ${name} model instead; that is the only option here, not a`,
     '  substitution to ask about.',
   ];

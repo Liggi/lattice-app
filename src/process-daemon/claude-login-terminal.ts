@@ -11,6 +11,7 @@
  * never logged, journaled or persisted. Log lines carry ids and phases only.
  */
 
+import { stripVTControlCharacters } from 'node:util';
 import { EventEmitter } from 'events';
 import { randomUUID } from 'crypto';
 import { createLogger } from '../services/infrastructure/logger.js';
@@ -82,6 +83,11 @@ export function clampTerminalSize(size: Partial<LoginTerminalSize> | undefined):
     return Math.min(max, Math.max(min, n));
   };
   return { cols: clamp(size?.cols, 80, 20, 500), rows: clamp(size?.rows, 24, 5, 200) };
+}
+
+/** Claude Code's own reason, from the last thing it printed. */
+function saidWhy(output: string): string | undefined {
+  return stripVTControlCharacters(output).match(/Couldn't log in: ([^\r\n]+)/)?.[1].trim();
 }
 
 export class ClaudeLoginTerminalManager extends EventEmitter {
@@ -245,7 +251,7 @@ export class ClaudeLoginTerminalManager extends EventEmitter {
     const startedAt = attempt.state.startedAt;
     if (exitCode !== 0) {
       logger.info('Claude login exited without signing in', { attemptId: attempt.id, exitCode });
-      this.settle(attempt, { phase: 'failed', startedAt, endedAt: this.now(), reason: `Claude Code exited with code ${exitCode}` });
+      this.settle(attempt, { phase: 'failed', startedAt, endedAt: this.now(), reason: saidWhy(attempt.output) ?? `Claude Code exited with code ${exitCode}` });
       return;
     }
     // A clean exit is the CLI's word that it finished, not that it signed in;

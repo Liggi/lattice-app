@@ -1,4 +1,5 @@
 import { createLogger } from './services/infrastructure/logger.js';
+import { sayWhy } from './utils/server-startup.js';
 
 export interface CLIConfig {
   port?: number;
@@ -12,6 +13,10 @@ export interface CLIConfig {
  */
 export function parseArgs(argv: string[]): CLIConfig {
   const logger = createLogger('CLIParser');
+  const fail = (reason: string): void => {
+    logger.error(reason);
+    sayWhy(reason);
+  };
   const args = argv.slice(2);
   // Capture the working directory where lattice was invoked
   const config: CLIConfig = {
@@ -28,11 +33,11 @@ export function parseArgs(argv: string[]): CLIConfig {
           if (!isNaN(portValue) && portValue > 0 && portValue <= 65535) {
             config.port = portValue;
           } else {
-            logger.error(`Invalid port value: ${args[i]}`);
+            fail(`Invalid port value: ${args[i]}`);
             process.exit(1);
           }
         } else {
-          logger.error('--port requires a value');
+          fail('--port requires a value');
           process.exit(1);
         }
         break;
@@ -41,13 +46,13 @@ export function parseArgs(argv: string[]): CLIConfig {
         if (i + 1 < args.length) {
           config.host = args[++i];
         } else {
-          logger.error('--host requires a value');
+          fail('--host requires a value');
           process.exit(1);
         }
         break;
 
       default:
-        logger.error(`Unknown argument: ${arg}`);
+        fail(`Unknown argument: ${arg}`);
         logger.info('Usage: lattice [--port <number>] [--host <string>]');
         process.exit(1);
     }

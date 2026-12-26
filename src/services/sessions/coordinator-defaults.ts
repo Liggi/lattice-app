@@ -13,6 +13,7 @@ import {
 } from '@/constants/coordinator-defaults.js';
 import type { ProfileSettings } from '@/constants/coordinator-profiles.js';
 import { ConfigService } from '@/services/infrastructure/config-service.js';
+import { antigravitySignIn, antigravityStatus } from '@/services/infrastructure/antigravity-status.js';
 import { getProviderAuthService } from '@/services/provider-auth-service.js';
 
 export type { CoordinatorCodexDefaults };
@@ -26,21 +27,22 @@ function settings(): CoordinatorSettings | undefined {
 }
 
 /** Each provider's sign-in, read the same way as the composer's /api/provider-auth status. */
-async function providerSignIn(): Promise<Record<'claude' | 'codex', ProviderSignIn>> {
+async function providerSignIn(): Promise<Record<'claude' | 'codex' | 'antigravity', ProviderSignIn>> {
   const auth = getProviderAuthService();
   const [claude, codex] = await Promise.all([auth.getClaudeAuthStatus(), auth.getCodexAuthStatus()]);
   const loggedIn = (claude.status as { loggedIn?: unknown } | undefined)?.loggedIn === true;
   return {
     claude: !claude.available ? (claude.installed ? 'unavailable' : 'not-installed') : loggedIn ? 'signed-in' : 'signed-out',
     codex: !codex.available ? (codex.installed ? 'unavailable' : 'not-installed') : codex.loggedIn ? 'signed-in' : 'signed-out',
+    antigravity: antigravitySignIn(antigravityStatus()),
   };
 }
 
 /**
  * The provider a coordinator starts on when the caller names none: the
- * configured one, or the other when only that one is signed in.
+ * configured one, or another when only that one is signed in.
  */
-export async function coordinatorProvider(): Promise<'claude' | 'codex'> {
+export async function coordinatorProvider(): Promise<'claude' | 'codex' | 'antigravity'> {
   return coordinatorProviderFor(settings(), await providerSignIn());
 }
 

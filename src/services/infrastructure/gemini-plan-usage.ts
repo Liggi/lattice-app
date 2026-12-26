@@ -52,19 +52,41 @@ export function parseAgyUsage(output: AgyUsageOutput): GeminiPlanLimit[] {
   return limits;
 }
 
+/** The reason given when agy has no sign-in. */
+export const AGY_SIGNED_OUT = 'Not signed in';
+
 const FRESH_MS = 10 * 60_000;
 const RUN_TIMEOUT_MS = 30_000;
 
 type Runner = () => Promise<string>;
 
-/** Runs agy's `/usage` command; it reads the plan's quota and spends no tokens. */
+/** "Authentication required. Please visit the URL" where it can wait for one, "authentication required. Run 'agy'" where it can't. */
+export const asksToSignIn = (output: string): boolean => /authentication required/i.test(output);
+
+/**
+ * Runs agy's `/usage` command; it reads the plan's quota and spends no tokens.
+ * Signed out, agy asks for a sign-in and waits a minute for one, so that is the
+ * answer as soon as it asks.
+ */
 const runUsageCommand: Runner = () => new Promise((resolve, reject) => {
-  execFile(
+  const child = execFile(
     agyBinary(),
     ['-p', '/usage', '--output-format', 'json'],
     { cwd: tmpdir(), timeout: RUN_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, env: agentEnv() },
-    (error, stdout) => (error ? reject(error) : resolve(stdout)),
+    (error, stdout, stderr) => {
+      if (!error) resolve(stdout);
+      else reject(asksToSignIn(stdout + stderr) ? new Error(AGY_SIGNED_OUT) : error);
+    },
   );
+  for (const stream of [child.stdout, child.stderr]) {
+    let said = '';
+    stream?.on('data', (chunk) => {
+      said = (said + String(chunk)).slice(-500);
+      if (!asksToSignIn(said)) return;
+      reject(new Error(AGY_SIGNED_OUT));
+      child.kill();
+    });
+  }
 });
 
 /**
@@ -90,6 +112,11 @@ export class GeminiPlanUsageService {
   peek(): GeminiPlanUsage | null {
     if (!this.cached || this.now() - this.cached.checkedAt >= FRESH_MS) void this.refresh();
     return this.cached;
+  }
+
+  /** Reads it again now, for someone who has just signed in. */
+  recheck(): Promise<GeminiPlanUsage> {
+    return this.refresh();
   }
 
   private refresh(): Promise<GeminiPlanUsage> {

@@ -70,15 +70,16 @@ You can also run sessions on models you host or rent: add a custom endpoint in *
 ## Install
 
 ```bash
-npm install -g lattice-app
-lattice-app                  # start the server on port 3001
+npx lattice-app@latest
 ```
+
+This starts Lattice at http://localhost:3001 and, the first time, opens it in your browser. To keep it installed, so it can update itself, use `npm install -g lattice-app` and start it with `lattice-app`.
 
 npm prints some warnings while it installs, such as `npm warn deprecated node-domexception`; they are expected and the install still works.
 
 If the install fails with `EACCES`, npm can't write to its global folder, which happens when Node came from the nodejs.org installer. Run `sudo npm install -g lattice-app` instead, typed into a normal Terminal window: sudo asks for your Mac password there, and shows nothing as you type it. It does not work from inside Claude Code (with `!` or by asking Claude), because there sudo has nowhere to ask for the password.
 
-Open http://localhost:3001. The server keeps running in that terminal; stop it with Ctrl+C. Run it inside `tmux` or `screen`, or under your own service manager, if it should outlive the terminal. `lattice-app --port 3100` picks another port.
+The server keeps running in that terminal; stop it with Ctrl+C. Run it inside `tmux` or `screen`, or under your own service manager, if it should outlive the terminal. `lattice-app --port 3100` picks another port. The terminal shows only the address; the log is in `~/.lattice-app/logs/server.jsonl`, and `LOG_LEVEL=info lattice-app` prints it.
 
 Settings and data live in `~/.lattice-app/`. Set `LATTICE_CONFIG_DIR` to keep them somewhere else, for example to run a second instance on another port. If you already run the older `lattice-orchestrator` package, see [Running next to an existing Lattice](docs/running-next-to-lattice-orchestrator.md).
 
@@ -88,13 +89,13 @@ To work on Lattice itself, build it from a clone instead; see [Development](#dev
 
 ## Your first project
 
-1. **Sign in.** The start screen shows whether your providers are signed in. Click one that isn't to open **Settings → Models**, which lists Claude, OpenAI (Codex), Google (Antigravity) and Local. For Claude, **Connect** opens Claude Code's own sign-in in a terminal inside the page: tap the link it prints, sign in to Claude, then paste the code back at its prompt. The CLI does the exchange and keeps the login; Lattice only carries what you type, like a web terminal. Signing in from a terminal with `claude` or `codex login` works too, and **Sign in again** in a provider's menu renews an expired login the same way. You need one provider; Lattice works with any one of them on its own.
+1. **Sign in to an agent.** If Claude Code, Codex or Antigravity is already signed in on this computer, there is nothing to do. If none is, the first screen asks which you use and signs you in there. You can change this later in **Settings → Models**, which lists Claude, OpenAI (Codex), Google (Antigravity) and Local. For Claude, Lattice runs Claude Code's own sign-in: open Claude's page, sign in, then paste back the code it gives you. The CLI does the exchange and keeps the login; Lattice only carries what you type, like a web terminal. Signing in from a terminal with `claude` or `codex login` works too, and **Sign in again** in a provider's menu renews an expired login the same way. Antigravity signs in from a terminal: run `agy`, then press **I've signed in** on the first screen or **Check again** in Settings. You need one provider; Lattice works with any one of them on its own.
 
    Claude conversations run on that sign-in, that is, your Claude subscription. If you would rather be billed per token by Anthropic, set **Billing** on the Claude row to **API key** and save a key; it is stored on this machine and never shown again. The same key can power summaries and other background features, and saving it for those does not switch conversations to it unless you choose that. **Settings → Background** chooses where those background calls run.
 
    **Astra 6.3** and **Astra 6.2** run on your Codex sign-in, such as a ChatGPT plan. If you save an OpenAI API key under **Settings → Models → OpenAI**, new conversations on these two models bill the key instead; a conversation stays on whichever it started with. If you set a budget (`openai.spendBudgetUsd`), it is a guide, not a cap or a monthly reset. Lattice estimates cumulative token costs from local Codex logs for its API sessions, including cache reads, standard cache writes and Fast mode. It excludes separate CLI runs, tool fees and other apps using the key. Missing logs can leave the estimate incomplete.
-2. **Set the folder.** Every session starts in one launch folder, your home folder until you change it under **Settings → General → Launch folder**. The default model for new sessions is set there too. Point it at the folder your projects live in; a coordinator finds the repositories under it. Agents read and change files there.
-3. **Start a project.** Click **+** next to **Projects** in the sidebar, pick the model its coordinator runs on, describe the outcome you want and send it.
+2. **Set the folder.** Every session starts in one launch folder, your home folder until you change it in the first message box or under **Settings → General → Launch folder**. The default model for new sessions is set there too. Point it at the folder your projects live in; a coordinator finds the repositories under it. Agents read and change files there.
+3. **Start a project.** Describe the outcome you want on the first screen and send it. For later ones, click **+** next to **Projects** in the sidebar.
 
 The coordinator is the conversation you talk to. It agrees the goal with you, starts worker sessions to do the work, and reports back in the same thread. When it needs a decision from you, it puts a card in your **Inbox**. It starts workers with a `lattice` command that the server writes to `~/.lattice-app/bin/lattice` each time it starts, so you don't need to install anything on your PATH.
 

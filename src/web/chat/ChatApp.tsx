@@ -1,9 +1,10 @@
 /* oxlint-disable react-doctor/no-cascading-set-state, react-doctor/no-giant-component, react-doctor/prefer-useReducer, react-doctor/no-render-in-render, react-doctor/no-effect-event-handler */
-import { type JSX, lazy, Suspense, useEffect } from 'react';
+import { type JSX, lazy, Suspense, useEffect, useState } from 'react';
 import { Routes, Route, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Layout } from './components/Layout/Layout';
 import { ConversationView } from './components/ConversationView/ConversationView';
+import { useActivity } from './components/Home/useActivity';
 import { HomePage } from './components/Home/HomePage';
 import { LandscapeKeeper } from './components/Landscape/LandscapeKeeper';
 import { NewSessionView } from './components/NewSessionView/NewSessionView';
@@ -213,6 +214,26 @@ function NewSessionWrapper(): JSX.Element {
 /** Home is a landscape. With pixel art off the app opens on the first session, as it did before there was one. */
 const AppStart = (): JSX.Element => (usePixels() ? <HomeWrapper /> : <FirstSessionRedirect />);
 
+/** A new install asks for the first piece of work. It stays put while that is being sent. */
+function HomeOrFirstRun(props: { sidebarOpen: boolean; onToggleSidebar: () => void }): JSX.Element | null {
+  const { totals } = useActivity();
+  const [first, setFirst] = useState<boolean | null>(null);
+  const known = totals.projects !== null && totals.sessions !== null;
+  const empty = totals.projects === 0 && totals.sessions === 0;
+  useEffect(() => {
+    if (first !== null || !known) return;
+    if (!empty) { setFirst(false); return; }
+    let left = false;
+    // Everything put away is not the same as nothing done yet.
+    void api.listUnifiedConversations({ includeIdentityImage: false, archived: true, limit: 1 })
+      .then(({ conversations }) => conversations.length === 0, () => false)
+      .then((none) => { if (!left) setFirst(none); });
+    return () => { left = true; };
+  }, [first, known, empty]);
+  if (first === null) return null;
+  return first ? <NewSessionView {...props} firstRun /> : <HomePage {...props} />;
+}
+
 function HomeWrapper(): JSX.Element {
   useSessionTabNavigation(undefined);
 
@@ -227,7 +248,7 @@ function HomeWrapper(): JSX.Element {
         onOpen={openSidebar}
       />
       <ErrorBoundary name="Home">
-        <HomePage sidebarOpen={sidebarOpen} onToggleSidebar={toggleSidebar} />
+        <HomeOrFirstRun sidebarOpen={sidebarOpen} onToggleSidebar={toggleSidebar} />
       </ErrorBoundary>
     </div>
   );

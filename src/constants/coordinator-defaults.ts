@@ -38,24 +38,26 @@ export function coordinatorProviderFrom(settings: CoordinatorSettings | undefine
 }
 
 /** Whether a provider's CLI is installed and signed in, as the CLI itself reports it. */
-export type ProviderSignIn = 'signed-in' | 'signed-out' | 'not-installed' | 'unavailable';
+export type ProviderSignIn = 'signed-in' | 'signed-out' | 'not-installed' | 'unavailable' | 'checking';
 
-const SIGN_IN_RANK: Record<ProviderSignIn, number> = { 'signed-in': 2, 'signed-out': 1, unavailable: 1, 'not-installed': 0 };
+const SIGN_IN_RANK: Record<ProviderSignIn, number> = { 'signed-in': 2, 'signed-out': 1, unavailable: 1, checking: 1, 'not-installed': 0 };
 
 /**
  * The provider a coordinator starts on when nobody picks one: the configured
  * one, unless the other is further along (signed in where the configured one
  * is not, or installed where it is not). With neither signed in it stays on
- * the configured one, whose sign-in error then says what to do.
+ * the configured one, whose sign-in error then says what to do. Antigravity is
+ * the default only when it is further along than both.
  */
 export function coordinatorProviderFor(
   settings: CoordinatorSettings | undefined,
-  signIn: Record<'claude' | 'codex', ProviderSignIn> | undefined,
-): 'claude' | 'codex' {
+  signIn: (Record<'claude' | 'codex', ProviderSignIn> & { antigravity?: ProviderSignIn }) | undefined,
+): 'claude' | 'codex' | 'antigravity' {
   const preferred = coordinatorProviderFrom(settings);
   if (!signIn) return preferred;
   const other = preferred === 'claude' ? 'codex' : 'claude';
-  return SIGN_IN_RANK[signIn[other]] > SIGN_IN_RANK[signIn[preferred]] ? other : preferred;
+  const best = SIGN_IN_RANK[signIn[other]] > SIGN_IN_RANK[signIn[preferred]] ? other : preferred;
+  return signIn.antigravity && SIGN_IN_RANK[signIn.antigravity] > SIGN_IN_RANK[signIn[best]] ? 'antigravity' : best;
 }
 
 /**

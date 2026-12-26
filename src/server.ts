@@ -7,6 +7,7 @@ import { parseArgs } from './cli-parser.js';
 import { rotateOversizedLogs } from './services/infrastructure/structured-log-files.js';
 import { getEventJournal } from './services/infrastructure/event-journal.js';
 import { getUpdateService } from './services/updates/update-service.js';
+import { sayWhy } from './utils/server-startup.js';
 
 let globalServer: LatticeServer | null = null;
 let logger: Logger | null = null;
@@ -62,6 +63,7 @@ export async function main(): Promise<void> {
     await globalServer.start();
   } catch (error) {
     serverLogger.error('Failed to start server:', error);
+    sayWhy(error instanceof Error ? error.message : String(error));
     process.exit(1);
   }
   updates.start();

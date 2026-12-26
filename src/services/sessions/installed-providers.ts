@@ -1,10 +1,11 @@
 import { existsSync } from 'fs';
-import { delimiter, join } from 'path';
+import { delimiter, isAbsolute, join } from 'path';
 import { findUserClaudeExecutable } from '../process/claude-cli.js';
+import { agyBinary } from '../../harness/antigravity-process-adapter.js';
 import { ConfigService } from '../infrastructure/config-service.js';
 import { claudeEndpoints, modelReadsImages } from '../../constants/claude-endpoint.js';
 
-export type AgentProvider = 'claude' | 'codex';
+export type AgentProvider = 'claude' | 'codex' | 'antigravity';
 
 /**
  * The agent CLIs this server can start, found the way the sign-in status finds
@@ -14,7 +15,10 @@ export type AgentProvider = 'claude' | 'codex';
 export function installedProviders(pathValue: string | undefined = process.env.PATH): AgentProvider[] {
   const providers: AgentProvider[] = [];
   if (findUserClaudeExecutable(pathValue)) providers.push('claude');
-  if ((pathValue ?? '').split(delimiter).some((dir) => dir && existsSync(join(dir, 'codex')))) providers.push('codex');
+  const onPath = (cli: string): boolean => (pathValue ?? '').split(delimiter).some((dir) => dir && existsSync(join(dir, cli)));
+  if (onPath('codex')) providers.push('codex');
+  const agy = agyBinary();
+  if (isAbsolute(agy) ? existsSync(agy) : onPath(agy)) providers.push('antigravity');
   return providers;
 }
 
