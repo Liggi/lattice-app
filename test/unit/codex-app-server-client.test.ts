@@ -3,7 +3,7 @@ import { describe, expect, it, vi, afterEach } from 'vitest';
 
 vi.mock('../../src/services/infrastructure/agent-skills.js', () => ({ codexSkillsRoot: () => os.tmpdir() }));
 
-import { CodexAppServerClient } from '../../src/services/process/codex-app-server-client.js';
+import { CodexAppServerClient, getCodexAppServerClient } from '../../src/services/process/codex-app-server-client.js';
 import { ConfigService } from '../../src/services/infrastructure/config-service.js';
 
 type ClientInternals = {
@@ -20,6 +20,17 @@ type ClientInternals = {
 describe('CodexAppServerClient', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('keeps a thread on the app-server that opened it when its session is made a project', async () => {
+    const plain = getCodexAppServerClient('kept-thread', '/tmp');
+    vi.spyOn(plain, 'ensureStarted').mockResolvedValue(undefined);
+    (plain as unknown as { rpc: unknown }).rpc = vi.fn().mockResolvedValue({ thread: { id: 'thread-kept' } });
+    await plain.startThread({ cwd: '/tmp', model: 'gpt-6.3', reasoningEffort: 'max' });
+    expect(getCodexAppServerClient('kept-thread', '/tmp', { coordinator: true, threadId: 'thread-kept' })).toBe(plain);
+    expect(getCodexAppServerClient('kept-thread', '/tmp', { coordinator: true, threadId: 'thread-other' })).not.toBe(plain);
+    plain.emit('exit');
+    expect(getCodexAppServerClient('kept-thread', '/tmp', { coordinator: true, threadId: 'thread-kept' })).not.toBe(plain);
   });
 
   it('starts and resumes threads in full-access bypass mode', async () => {
@@ -89,7 +100,7 @@ describe('CodexAppServerClient', () => {
     vi.spyOn(ConfigService.getInstance(), 'getConfig').mockReturnValue({ openai: { apiKey: 'fixture' } } as ReturnType<ConfigService['getConfig']>);
     const client = new CodexAppServerClient('test-client', '/tmp');
     vi.spyOn(client, 'ensureStarted').mockResolvedValue(undefined);
-    const rpc = vi.fn().mockResolvedValue({});
+    const rpc = vi.fn().mockResolvedValue({ thread: { id: 'thread-1' } });
     (client as unknown as { rpc: typeof rpc }).rpc = rpc;
     const options = { cwd: '/tmp', model: 'gpt-6.3-astra', reasoningEffort: 'max' };
     await client.startThread(options);
@@ -128,7 +139,7 @@ describe('CodexAppServerClient', () => {
   it('starts native thread compaction with the exact app-server request', async () => {
     const client = new CodexAppServerClient('test-client', '/tmp');
     vi.spyOn(client, 'ensureStarted').mockResolvedValue(undefined);
-    const rpc = vi.fn().mockResolvedValue({});
+    const rpc = vi.fn().mockResolvedValue({ thread: { id: 'thread-1' } });
     (client as unknown as { rpc: typeof rpc }).rpc = rpc;
 
     await client.startThreadCompaction('thread-compact-1');

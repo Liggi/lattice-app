@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Check, CheckCircle2, Pencil, Undo2, X } from 'lucide-react';
 import type { QuestionDefinition, QuestionOption } from '../types.js';
 import { tk } from '../tokens.js';
@@ -14,6 +14,8 @@ export interface DecisionCardProps {
   answered?: { answers?: Record<string, string> };
   /** Why an unanswered card can no longer be answered (replaced, dismissed, expired). */
   closed?: string;
+  /** Keeps a half-made answer under this name when the card goes from the page, until a reload. */
+  draftKey?: string;
   /** Answers keyed by question text: an option's label, or the user's own words. */
   onAnswer?: (answers: Record<string, string>) => void | Promise<void>;
   /** Offered on an answered card while the answer can still be taken back. */
@@ -26,6 +28,8 @@ export interface DecisionCardProps {
   held?: { answer: string | null; onUndo: () => void | Promise<void> };
   /** Drawn in place of the first question's detail, on the open and the answered card. */
   body?: React.ReactNode;
+  /** What to look at before choosing, such as pictures of the options: between the question and its options, and gone once it is answered. */
+  material?: React.ReactNode;
   /** Options that cannot be chosen now, by label, with why: shown on the option. */
   blocked?: Record<string, string>;
 }
@@ -54,6 +58,9 @@ export function parseAnsweredResult(result: string): Record<string, string> {
 const QUIET_BTN = `px-2.5 py-1.5 rounded-md text-[13px] ${tk.text.muted} hover:text-parchment-900 dark:hover:text-stone-200 ${tk.hover} transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed`;
 const PRIMARY_BTN = 'px-3 py-1.5 rounded-md bg-cyan-500/10 dark:bg-cyan-400/10 text-cyan-700 dark:text-cyan-400 text-[13px] font-medium hover:bg-cyan-500/20 dark:hover:bg-cyan-400/20 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
 
+interface Draft { chosen: Record<number, string[]>; writing: Record<number, boolean>; words: Record<number, string> }
+const drafts = new Map<string, Draft>();
+
 /**
  * A question the agent needs the user to decide, answered with a tap. Each
  * option is a whole row so its consequence reads in full on a phone. One
@@ -61,11 +68,13 @@ const PRIMARY_BTN = 'px-3 py-1.5 rounded-md bg-cyan-500/10 dark:bg-cyan-400/10 t
  * one, are chosen first and sent together. A question with no options is
  * open-ended: its answer box shows at once.
  */
-export function DecisionCard({ questions, answered, closed, onAnswer, canChange, onDismiss, held, body, blocked }: DecisionCardProps): React.JSX.Element {
+export function DecisionCard({ questions, answered, closed, onAnswer, canChange, onDismiss, held, body, material, blocked, draftKey }: DecisionCardProps): React.JSX.Element {
+  const draft = draftKey ? drafts.get(draftKey) : undefined;
   const [reopened, setReopened] = useState(false);
-  const [chosen, setChosen] = useState<Record<number, string[]>>({});
-  const [writing, setWriting] = useState<Record<number, boolean>>({});
-  const [words, setWords] = useState<Record<number, string>>({});
+  const [chosen, setChosen] = useState<Record<number, string[]>>(draft?.chosen ?? {});
+  const [writing, setWriting] = useState<Record<number, boolean>>(draft?.writing ?? {});
+  const [words, setWords] = useState<Record<number, string>>(draft?.words ?? {});
+  useEffect(() => { if (draftKey) drafts.set(draftKey, { chosen, writing, words }); }, [draftKey, chosen, writing, words]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -176,6 +185,7 @@ export function DecisionCard({ questions, answered, closed, onAnswer, canChange,
             )}
           </div>
           {i === 0 && body ? <div className="mt-2">{body}</div> : q.detail && <QuestionDetail text={q.detail} />}
+          {i === 0 && material && <div className="mt-2">{material}</div>}
           {q.options.length > 0 && (
             <OptionList
               question={q}
@@ -190,7 +200,7 @@ export function DecisionCard({ questions, answered, closed, onAnswer, canChange,
               value={words[i] ?? ''}
               onChange={(e) => setWords((w) => ({ ...w, [i]: e.target.value }))}
               rows={3}
-              autoFocus={q.options.length > 0}
+              autoFocus={q.options.length > 0 && !words[i]}
               disabled={sending}
               aria-label="Your answer"
               placeholder="Your answer"

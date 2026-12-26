@@ -367,6 +367,10 @@ describe('summarizeAssistantTurn', () => {
     expect(out.endsWith('.')).toBe(true);
     expect(long.startsWith(out)).toBe(true);
   });
+
+  it('leaves out a quiet turn’s marker after the words', () => {
+    expect(summarizeAssistantTurn('The test is carrying on.\n\nNO_REPLY')).toBe('The test is carrying on.');
+  });
 });
 
 describe('InboxDismissalStore', () => {

@@ -80,10 +80,14 @@ export function sessionOriginBlock(origin: SessionOrigin): string {
  * `---` line that ends it, so `stripPreamble` still leaves only the user's text.
  */
 export function withSessionOrigin(preamble: string, origin: SessionOrigin | null): string {
-  if (!origin) return preamble;
+  return withLastSection(preamble, origin && sessionOriginBlock(origin));
+}
+
+/** The preamble with one more section just before the line that ends it. */
+export function withLastSection(preamble: string, section: string | null | undefined): string {
   const end = preamble.lastIndexOf(PREAMBLE_END);
-  if (end < 0) return preamble;
-  return `${preamble.slice(0, end).trimEnd()}\n\n${sessionOriginBlock(origin)}\n${preamble.slice(end)}`;
+  if (!section || end < 0) return preamble;
+  return `${preamble.slice(0, end).trimEnd()}\n\n${section}\n${preamble.slice(end)}`;
 }
 
 /**

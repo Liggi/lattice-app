@@ -1,0 +1,608 @@
+/**
+ * What has happened in a project since the user last wrote, over its scene:
+ * a line for each report, reply, answer and message, and behind each line the
+ * whole conversation at that point.
+ */
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX, type ReactNode } from 'react';
+import { ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, ChevronRight, ChevronUp, CircleSlash, MessageCircle, MessagesSquare, TriangleAlert } from 'lucide-react';
+import type { SessionEvent } from '@liggi/agent-ui-harness/protocol';
+import { parseJson } from '@/utils/json';
+import { personIn, type Place as Home } from '@/utils/project-places';
+import { workerIsWorking, type WorkerCardState, type WorkerReportedData } from '@/types/worker-events';
+import { useMessageJump } from '../../ConversationView/message-jump';
+import { DecisionsProvider } from '../../Decision/DecisionAskCard';
+import { ExplainsProvider } from '../../Explain/ExplainCard';
+import { MessageItem } from '../../MessageList/MessageItem';
+import { useSenderIdentities } from '../../shared/sender-names';
+import { SessionStateIcon } from '../../shared/session-state-icon/SessionStateIcon';
+import { WorkersByIdContext, workerGlyph } from '../../shared/session-state-icon/worker-glyph';
+import { portrait } from '../Crew/portrait';
+import { question as balloon } from '../Crew/thoughts';
+import { surface } from '../Quayside/paint';
+import { facesOf, placeWorkers, type Briefs } from '../Scenes/people';
+import { useNow } from '../../ConversationView/RunningJobsStrip';
+import { isMoving, JobSheetRow, JobSheets, sheetStateOf } from '../../shared/JobSheets';
+import type { JobProgress } from '@/services/sessions/job-progress';
+import type { World } from '../Scenes/scene';
+import { isNews, type Entry, type Line } from './history';
+import { useReadable } from './readable';
+import { markHeard, markSeen, readSeen, useHeard, useSeen } from './seen';
+import { useProjectHistory, type ProjectHistory } from './use-history';
+import './since.css';
+
+interface SinceProps {
+  conversationId: string;
+  world: World;
+  /** Where the project is, which says who its people look like. Undefined until the server has said, and null is nowhere of its own. */
+  home: Home | null | undefined;
+  briefs: Briefs | undefined;
+  events: readonly SessionEvent[];
+  ready: boolean;
+  /** Everything there was on opening the conversation has come. */
+  settled: boolean;
+  /** The time of the newest thing in the conversation. */
+  newest: number;
+  workers: readonly WorkerCardState[];
+  /** The question that is waiting on the user, and what takes them to it. */
+  question: string | null;
+  onQuestion: () => void;
+  onOpenWorker: (worker: string) => void;
+  /** What is running, for this conversation and its workers. */
+  jobs: readonly JobProgress[];
+  /** The panel beside the scene lists them already. */
+  jobsBeside: boolean;
+  onOpenJob: (job: string) => void;
+  /** The coordinator's replies are being read in the box over the reply box. */
+  talking: boolean;
+  open: boolean;
+  onOpen: (open: boolean) => void;
+}
+
+/** `y` is how far down the panel the passage at `id` stood. With `end`, it is at the foot of the latest message instead. */
+interface Passage { id: string; y: number; end?: boolean }
+/** Where the user is in it. */
+interface Place { since: string; at: 'lines' | Passage }
+/** A place in All messages is for as long as nothing is newer than `newest`. */
+type Kept = Place & { open: boolean; newest?: number };
+/** Where a row of the list stands, as how far down from the top of it. */
+interface Row { key: string; y: number }
+/**
+ * One stretch of having it open. What was new at the start of it stays marked until it is closed.
+ * `held` is the row that keeps its place in the list: undefined until the list has been shown, and null at the top.
+ */
+interface Visit { seen: number; heard: number; held: { current: Row | null | undefined } }
+const placeKey = (conversationId: string): string => `lattice.since.place.${conversationId}`;
+function readPlace(conversationId: string): Kept | null {
+  try { return parseJson(sessionStorage.getItem(placeKey(conversationId)) ?? 'null') as Kept | null; } catch { return null; }
+}
+function keepPlace(conversationId: string, place: Kept): void {
+  try { sessionStorage.setItem(placeKey(conversationId), JSON.stringify(place)); } catch { /* It opens at the list instead. */ }
+}
+
+const HOST = 0;
+const timeOf = (at: number): string => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+function dayOf(at: number): string {
+  const date = new Date(at), today = new Date(), yesterday = new Date();
+  yesterday.setDate(today.getDate() - 1);
+  if (date.toDateString() === today.toDateString()) return 'Today';
+  if (date.toDateString() === yesterday.toDateString()) return 'Yesterday';
+  return date.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
+}
+/** The day, where it is another one than the thing above. */
+const newDay = (at: number, before: number | undefined): string | null => (dayOf(at) === (before === undefined ? 'Today' : dayOf(before)) ? null : dayOf(at));
+
+const HomeContext = createContext<Home | null | undefined>(null);
+/** Whoever brings a face of their own, by who they are here. */
+const FacesContext = createContext<ReadonlyMap<number, number>>(new Map());
+
+function Pixel({ look, moon, size }: { look: number | 'question'; moon: boolean; size: number }): JSX.Element {
+  const ref = useRef<HTMLCanvasElement>(null), home = useContext(HomeContext), own = useContext(FacesContext);
+  // Nobody is drawn until it is known who they look like.
+  const who = look === 'question' ? look : own.get(look) ?? (home === undefined ? null : home ? personIn(home, look) : look);
+  useLayoutEffect(() => {
+    const pen = surface(32, 32);
+    if (who === 'question') balloon(pen, 16, 60);
+    else if (who !== null) pen.at(15, 18, false, () => portrait(pen, who, moon, { view: 'near', blink: false, gaze: 0, loose: 0, smile: true }));
+    const to = ref.current!.getContext('2d')!;
+    to.clearRect(0, 0, 32, 32);
+    to.drawImage(pen.canvas, 0, 0);
+  }, [who, moon]);
+  return <canvas ref={ref} className="since-pixel" aria-hidden width={32} height={32} style={{ width: size, height: size }} />;
+}
+
+export default function Since(props: SinceProps): JSX.Element | null {
+  const { conversationId, world, events, ready, settled, newest, question, onQuestion, talking, open, onOpen } = props;
+  const history = useProjectHistory(conversationId, events, ready);
+  const { entries, lines, loaded, upTo, earlier, reading, retry } = history;
+  const [place, setPlace] = useState<Place | null>(null);
+  const [visit, setVisit] = useState<Visit | null>(null);
+  const root = useRef<HTMLElement>(null);
+  const moon = world === 'moon';
+  const words = useReadable(props.workers, conversationId);
+  const faces = useMemo(() => facesOf(props.briefs, conversationId, placeWorkers(props.workers).at), [props.briefs, conversationId, props.workers]);
+
+  const mine = useMemo(() => entries.filter(({ typed }) => typed), [entries]);
+  const start = mine.at(-1) ?? entries[0], latest = start?.id;
+  // It counts what the list has, which starts at the user's latest message.
+  const heard = useHeard(conversationId), seen = Math.max(useSeen(conversationId), start?.at ?? 0);
+  const news = useMemo(() => lines.filter((line) => isNews(line, seen, heard)), [lines, seen, heard]);
+  const visiting = open && place !== null;
+  if (visiting !== (visit !== null)) setVisit(visiting ? { seen, heard, held: { current: undefined } } : null);
+  const end: Passage | null = entries.length > 0 ? { id: entries.at(-1)!.id, y: 0, end: true } : null;
+
+  // On arriving: closed, unless they left it open in this tab. It is where they were, or at the latest message when there is something they haven't seen.
+  const arrived = useRef(false);
+  /** The newest event there on arriving, which the list has to have before it can open at it. */
+  const due = useRef<number | null>(null);
+  useEffect(() => {
+    due.current = settled ? due.current ?? events.at(-1)?.seq ?? 0 : null;
+    if (arrived.current || !ready || due.current === null || upTo < due.current || !loaded || !latest || !end) return;
+    // Chat saves what it has shown as it closes, which can be after this was last drawn.
+    const kept = readPlace(conversationId), unseen = news.some(({ at }) => at > readSeen(conversationId));
+    const midway = kept?.open === true && kept.at !== 'lines';
+    // All messages opens at the latest one, unless they were part way up and nothing has come since.
+    if (midway && newest > (kept.newest ?? 0)) {
+      arrived.current = true;
+      setPlace({ since: latest, at: end });
+      onOpen(!talking);
+      return;
+    }
+    const wanted = midway || !unseen ? kept : null, has = (entry: string): boolean => entries.some(({ id }) => id === entry);
+    const back = wanted && has(wanted.since) && (wanted.at === 'lines' || has(wanted.at.id)) ? wanted : null;
+    if (wanted && !back && earlier && !retry) {
+      if (!reading) earlier();
+      return;
+    }
+    arrived.current = true;
+    setPlace(back ? { since: back.since, at: back.at } : { since: latest, at: 'lines' });
+    onOpen(!talking && kept?.open === true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, settled, newest, loaded, upTo, latest, news, entries, earlier, reading, retry, talking, conversationId, onOpen]);
+  /** The newest thing there while it was last open. */
+  const newestOpen = useRef(readPlace(conversationId)?.newest);
+  useEffect(() => {
+    if (!place) return;
+    if (open) newestOpen.current = newest;
+    keepPlace(conversationId, { ...place, open, newest: newestOpen.current });
+  }, [conversationId, place, open, newest]);
+
+  const see = useCallback((at: number) => { if (!document.hidden) markSeen(conversationId, at); }, [conversationId]);
+
+  // It ends where the reply box begins.
+  const placed = place !== null && (open || !talking);
+  useLayoutEffect(() => {
+    const it = root.current, dock = it?.parentElement?.querySelector<HTMLElement>(':scope > .lattice-chat-footer');
+    if (!it || !dock) return;
+    const fit = (): void => { it.style.bottom = `${dock.offsetHeight}px`; };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(dock);
+    return () => observer.disconnect();
+  }, [placed]);
+
+  if (!place || !end || (!open && talking)) return null;
+  if (!open) return (
+    <section ref={root} className="since" data-world={world} data-on-picture="">
+      <button type="button" className="since-open" onClick={() => { setPlace((was) => (!was || was.at === 'lines' || news.length > 0 ? { since: latest, at: 'lines' } : newest > (newestOpen.current ?? 0) ? { ...was, at: end } : was)); onOpen(true); }}>
+        <MessagesSquare size={16} /><span className="since-title">Since your message</span>{news.length > 0 && <b>{news.length} new</b>}
+        {props.jobs.length > 0 && <JobsNow jobs={props.jobs} beside={props.jobsBeside} />}<ChevronUp size={15} />
+      </button>
+    </section>
+  );
+  if (!visit) return null;
+  const read = (id: string): void => setPlace({ since: place.since, at: { id, y: 0 } });
+  const shared = { ...props, history, words, moon, close: () => onOpen(false) };
+  return (
+    <section ref={root} className="since" aria-label="Since your message" data-world={world} data-on-picture="" data-page={place.at === 'lines' ? 'lines' : 'read'}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || event.defaultPrevented) return;
+        if (place.at === 'lines') onOpen(false);
+        else setPlace({ since: place.since, at: 'lines' });
+      }}>
+      <div className="since-column">
+        <DecisionsProvider sessionId={conversationId} decisions={history.decisions}>
+          <ExplainsProvider sessionId={conversationId} explains={history.explains}>
+            <HomeContext.Provider value={props.home}><FacesContext.Provider value={faces}>
+              {place.at === 'lines'
+                ? <Lines {...shared} since={place.since} mine={mine} visit={visit} seen={seen} onSeen={see} onRead={read} onLatest={() => setPlace({ since: place.since, at: end })} onSince={(since) => setPlace({ since, at: 'lines' })} />
+                : <Reading {...shared} at={place.at} news={news} onSeen={see}
+                    onAt={(at) => setPlace((was) => (was ? { ...was, at } : was))}
+                    onRead={read} onBack={() => setPlace({ since: place.since, at: 'lines' })} />}
+            </FacesContext.Provider></HomeContext.Provider>
+          </ExplainsProvider>
+        </DecisionsProvider>
+        {question && place.at === 'lines' && <button type="button" className="since-question" onClick={onQuestion}>
+          <Pixel look="question" moon={moon} size={28} /><strong>{question}</strong><ChevronRight size={17} />
+        </button>}
+      </div>
+    </section>
+  );
+}
+
+/** As many jobs' sheets as there is room for beside the rest of the line on a phone. Any that need a look come first, and any that only wait last. */
+const MOST_SHEETS = 3;
+/** How far the jobs have got, at the end of the closed line. */
+function JobsNow({ jobs, beside }: { jobs: readonly JobProgress[]; beside: boolean }): JSX.Element {
+  const now = useNow(30_000), [only] = jobs;
+  const rank = (job: JobProgress): number => (job.waiting ? 2 : isMoving(job, now) ? 1 : 0);
+  const first = [...jobs].sort((a, b) => rank(a) - rank(b)).slice(0, MOST_SHEETS);
+  return <span className="since-jobs" data-beside={beside || undefined}>
+    {first.map((job) => <JobSheets key={`${job.session}:${job.label}`} done={job.done} total={job.total > 0 ? job.total : null} state={sheetStateOf(job, now)} width={26} />)}
+    {jobs.length === 1 && <span className="since-job-name">{only.label}</span>}
+    {jobs.length > 1 || only.total <= 0 ? `${jobs.length} ${jobs.length > 1 ? 'jobs' : 'job'}` : <>
+      <span className="since-job-count">{only.done.toLocaleString('en-GB')} of {only.total.toLocaleString('en-GB')}</span>
+      <span className="since-job-share">{Math.floor(Math.min(1, only.done / only.total) * 100)}%</span>
+    </>}
+  </span>;
+}
+
+type Shared = SinceProps & { history: ProjectHistory; words: ReturnType<typeof useReadable>; moon: boolean; close: () => void };
+
+function Close({ close }: { close: () => void }): JSX.Element {
+  return <button type="button" className="since-icon" aria-label="Back to the scene" onClick={close}><ChevronDown size={19} /></button>;
+}
+
+/** Whoever a line is from, as they look in the picture, or as they do in Chat when they aren't in it. */
+function Who({ line, moon, looks }: { line: Line; moon: boolean; looks: ReadonlyMap<string, number> }): JSX.Element {
+  const workers = useContext(WorkersByIdContext);
+  switch (line.kind) {
+    case 'coordinator': return <Pixel look={HOST} moon={moon} size={29} />;
+    case 'you': return <MessageCircle size={16} />;
+    case 'answer': return <Check size={17} />;
+    case 'closed': return <CircleSlash size={15} />;
+    case 'trouble': return <TriangleAlert size={16} className="since-trouble" />;
+    default: {
+      const id = line.worker ?? line.sender ?? '', look = looks.get(id), known = workers.get(id);
+      return look === undefined ? <SessionStateIcon state={{ kind: 'idle' }} variant="session" glyph={known && workerGlyph(known)} size={17} /> : <Pixel look={look} moon={moon} size={29} />;
+    }
+  }
+}
+
+const updates = (count: number): string => `${count} new ${count === 1 ? 'update' : 'updates'}`;
+
+function useLooks(workers: readonly WorkerCardState[]): ReadonlyMap<string, number> {
+  return useMemo(() => new Map([...placeWorkers(workers).at].map(([look, { worker }]) => [worker.worker, look])), [workers]);
+}
+
+/** Where to put the first line that hasn't been seen: under its count, with a pixel to spare as scrolling can round, and with as many of the others in view as fit. */
+function firstUnseen(list: HTMLElement): Row | null {
+  const rows = list.querySelectorAll<HTMLElement>('[data-unseen]'), row = rows[0];
+  if (!row) return null;
+  const { top, bottom, height } = list.getBoundingClientRect(), box = row.getBoundingClientRect(), last = rows[rows.length - 1].getBoundingClientRect().bottom;
+  const count = row.previousElementSibling, least = count?.matches('.since-fresh') ? count.getBoundingClientRect().height + 1 : 16;
+  const inView = box.top - top >= least && last <= bottom;
+  // Halfway down, or higher to fit more, so that the lines before it show too.
+  return { key: row.dataset.row!, y: inView ? box.top - top : Math.max(least, Math.min((height - box.height) / 2, height - (last - box.top) - 10)) };
+}
+
+function Lines({ history, words, workers, jobs, onOpenJob, moon, since, mine, visit, seen, onSeen, onRead, onLatest, onSince, onOpenWorker, close }: Shared & {
+  since: string;
+  mine: readonly Entry[];
+  visit: Visit;
+  seen: number;
+  onSeen: (at: number) => void;
+  onRead: (id: string) => void;
+  onLatest: () => void;
+  onSince: (id: string) => void;
+}): JSX.Element {
+  const looks = useLooks(workers), senders = useSenderIdentities();
+  const { entries, lines, earlier, reading, retry } = history;
+  const start = entries.find(({ id }) => id === since) ?? entries[0];
+  const shown = lines.filter(({ id, at }) => at >= start.at && id !== start.id);
+  const fresh = shown.map((line) => isNews(line, visit.seen, visit.heard));
+  const unseen = shown.filter((line, i) => fresh[i] && line.at > seen).length;
+
+  const list = useRef<HTMLDivElement>(null), inside = useRef<HTMLDivElement>(null);
+  const { held } = visit;
+  /** Where holding the row put the list. Anywhere else, the reader has moved it. */
+  const put = useRef<number | null>(null);
+  /** Which way the first line that is out of sight and hasn't been seen is. */
+  const [beyond, setBeyond] = useState<'up' | 'down' | null>(null);
+  const hold = useCallback((): void => {
+    const it = list.current!, key = held.current?.key;
+    const row = key === undefined ? null : it.querySelector<HTMLElement>(`[data-row="${CSS.escape(key)}"]`);
+    if (row) {
+      const y = (): number => row.getBoundingClientRect().top - it.getBoundingClientRect().top, by = y() - held.current!.y;
+      if (Math.abs(by) > 0.5) it.scrollTop += by;
+      // The end of the list can stop it short.
+      held.current = { key: key!, y: y() };
+    }
+    put.current = it.scrollTop;
+  }, [held]);
+  useLayoutEffect(() => {
+    const it = list.current!;
+    const look = (): void => {
+      const { top, bottom, height } = it.getBoundingClientRect();
+      if (put.current !== null && Math.abs(it.scrollTop - put.current) > 1) {
+        const row = [...it.querySelectorAll<HTMLElement>('[data-row]')].find((each) => each.getBoundingClientRect().bottom > top);
+        held.current = row ? { key: row.dataset.row!, y: row.getBoundingClientRect().top - top } : null;
+        put.current = it.scrollTop;
+      }
+      if (!height) return;
+      let reached = 0, next: typeof beyond = null;
+      for (const row of it.querySelectorAll<HTMLElement>('[data-unseen]')) {
+        const box = row.getBoundingClientRect();
+        if (box.height > height - 20 ? box.top > top + 20 : box.top < top - 1 || box.bottom > bottom + 1) {
+          next = box.top < top ? 'up' : 'down';
+          break;
+        }
+        reached = Number(row.dataset.unseen);
+      }
+      setBeyond(next);
+      // The way to the rest takes some of the room, so what can be seen is settled once it is there.
+      if (reached && (!next || beyond)) onSeen(reached);
+    };
+    // By the first of these the reply box has been measured, and nothing has been painted yet.
+    const settle = (): void => {
+      if (held.current === undefined) held.current = firstUnseen(it);
+      if (put.current === null || Math.abs(it.scrollTop - put.current) <= 1) hold();
+      // What follows can change the size of the list again, which has to wait for the next frame.
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(look);
+    };
+    let frame = 0;
+    const observer = new ResizeObserver(settle);
+    observer.observe(it);
+    observer.observe(inside.current!);
+    it.addEventListener('scroll', look);
+    document.addEventListener('visibilitychange', look);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      it.removeEventListener('scroll', look);
+      document.removeEventListener('visibilitychange', look);
+    };
+  }, [held, hold, beyond, unseen, onSeen]);
+  // Going further back shows it from there.
+  const from = useRef(start.id);
+  useLayoutEffect(() => {
+    if (from.current === start.id) return;
+    from.current = start.id;
+    held.current = null;
+    list.current!.scrollTop = 0;
+    put.current = 0;
+  }, [held, start.id]);
+  const working = workers.filter((worker) => !worker.archived && workerIsWorking(worker));
+  // A job is with whoever started it, who is often only waiting for it.
+  const now = useNow(30_000), jobsOf = (session: string): JSX.Element[] => jobs.filter((job) => job.session === session)
+    .map((job) => <div key={job.label} className="since-job"><JobSheetRow job={job} now={now} place="worker" pace testId="since-job" onOpen={onOpenJob} /></div>);
+  const alsoRunning = [...new Set(jobs.map(({ session }) => session))].filter((session) => !working.some(({ worker }) => worker === session));
+
+  // The message before, once what comes before it has been read in.
+  const at = mine.findIndex(({ id }) => id === start.id), before = at > 0 ? mine[at - 1] : null;
+  const [wanted, setWanted] = useState(false);
+  useEffect(() => {
+    if (!wanted) return;
+    if (before) { setWanted(false); onSince(before.id); }
+    else if (!earlier) { setWanted(false); if (entries[0].id !== start.id) onSince(entries[0].id); }
+    else if (!reading && !retry) earlier();
+  }, [wanted, before, earlier, reading, retry, entries, start.id, onSince]);
+
+  let last: number | undefined = start.at;
+  return <>
+    <header className="since-bar">
+      <strong>Since your message</strong>
+      <button type="button" className="since-action" onClick={onLatest}><MessagesSquare size={15} />All messages</button>
+      <Close close={close} />
+    </header>
+    <div ref={list} className="since-scroll since-lines"><div ref={inside}>
+      {(before || earlier || entries[0].id !== start.id) && <button type="button" className="since-action since-earlier" disabled={wanted && !retry} onClick={() => (retry ? retry() : setWanted(true))}>
+        <ArrowUp size={14} />{retry ? 'Couldn’t read further back. Try again' : 'Since an earlier message'}
+      </button>}
+      {newDay(start.at, undefined) && <div className="since-day">{dayOf(start.at)}</div>}
+      <div className="since-start" data-row="start">
+        <button type="button" onClick={() => onRead(start.id)} aria-label={`Read from ${timeOf(start.at)}`}><time>{timeOf(start.at)}</time></button>
+        <Words message={start.message} />
+      </div>
+      {shown.map((line, i) => {
+        const day = newDay(line.at, last), from = line.kind === 'agent' ? senders[line.sender ?? '']?.name : undefined;
+        last = line.at;
+        const about = line.about && line.kind === 'agent' ? words.of(line.about) : line.about ?? (from && `From ${from}`);
+        const key = `${line.id}-${line.kind}-${line.at}`, until = fresh.indexOf(false, i), count = fresh[i] && !fresh[i - 1] ? (until < 0 ? fresh.length : until) - i : 0;
+        return <div key={key}>
+          {day && <div className="since-day">{day}</div>}
+          {count > 0 && <div className="since-fresh">{updates(count)}</div>}
+          <button type="button" className="since-line" data-kind={line.kind} data-row={key} data-unseen={fresh[i] && line.at > seen ? line.at : undefined} onClick={() => onRead(line.id)}>
+            <time>{timeOf(line.at)}</time>
+            <span className="since-who"><Who line={line} moon={moon} looks={looks} /></span>
+            <span className="since-said">{fresh[i] && <span className="sr-only">New: </span>}{words.line(line)}{about && <small>{about}</small>}</span>
+            <ChevronRight size={15} />
+          </button>
+        </div>;
+      })}
+      {(working.length > 0 || jobs.length > 0) && <div className="since-working">
+        <h3>Working now</h3>
+        {working.map((worker) => <div key={worker.worker}><button type="button" className="since-line" onClick={() => onOpenWorker(worker.worker)}>
+          <time />
+          <span className="since-who"><Who line={{ id: '', at: 0, kind: 'worker', text: '', worker: worker.worker }} moon={moon} looks={looks} /></span>
+          <span className="since-said">{words.of(worker.activity ?? worker.task)}{worker.activity && <small>{words.of(worker.task)}</small>}</span>
+          <ChevronRight size={15} />
+        </button>{jobsOf(worker.worker)}</div>)}
+        {alsoRunning.map((session) => {
+          const worker = workers.find((each) => each.worker === session);
+          return <div key={session} className="since-running">
+            <span className="since-who"><Who line={{ id: '', at: 0, kind: worker ? 'worker' : 'coordinator', text: '', worker: worker?.worker }} moon={moon} looks={looks} /></span>
+            <div>{jobsOf(session)}</div>
+          </div>;
+        })}
+      </div>}
+    </div></div>
+    {beyond && unseen > 0 && <button type="button" className="since-new" onClick={() => { held.current = firstUnseen(list.current!); hold(); }}>
+      {beyond === 'up' ? <ArrowUp size={15} /> : <ArrowDown size={15} />}{updates(unseen)}
+    </button>}
+  </>;
+}
+
+function Words({ message }: { message: Entry['message'] }): JSX.Element {
+  return <div className="since-words"><MessageItem message={message} isFirstInGroup isLastInGroup /></div>;
+}
+
+/** About two screens of a tall window either way. Drawing a day's messages at once would hold up opening it. */
+const PAGE = 16;
+const NEAR = 600;
+
+/** The conversation itself, whole and in order, starting at one message or at the end of the latest. What arrives never moves what is being read. */
+function Reading({ conversationId, history, words, workers, moon, at, news, question, onQuestion, onSeen, onAt, onRead, onBack, onOpenWorker, close }: Shared & {
+  at: Passage;
+  news: readonly Line[];
+  onSeen: (at: number) => void;
+  onAt: (at: Passage) => void;
+  onRead: (id: string) => void;
+  onBack: () => void;
+}): JSX.Element {
+  const { entries, earlier, reading, retry } = history;
+  const looks = useLooks(workers), { jumpToMessage } = useMessageJump();
+  const list = useRef<HTMLDivElement>(null), inside = useRef<HTMLDivElement>(null);
+  /** The passage at the top, which stays where it is whatever is added or drawn around it. */
+  const held = useRef(at);
+  /** The latest message as it was, while the list is held at the end of it instead. */
+  const latest = entries.at(-1), ending = `${latest?.id} ${latest?.at}`;
+  const pinned = useRef(at.end ? ending : null);
+  /** Where that put the list. It can fall short until more has been drawn, which isn't the reader moving it. */
+  const put = useRef(0);
+  const [span, setSpan] = useState({ from: at.id, above: at.end ? PAGE : 4, below: PAGE });
+  const middle = Math.max(0, entries.findIndex(({ id }) => id === span.from));
+  const first = Math.max(0, middle - span.above), end = Math.min(entries.length, middle + span.below);
+  const shown = entries.slice(first, end), topId = shown[0]?.id;
+
+  const find = (id: string): HTMLElement | null => list.current?.querySelector<HTMLElement>(`[data-entry="${CSS.escape(id)}"]`) ?? null;
+  const topPassage = (): Passage | null => {
+    const it = list.current, top = it?.getBoundingClientRect().top ?? 0;
+    for (const each of it?.querySelectorAll<HTMLElement>('[data-entry]') ?? []) {
+      const box = each.getBoundingClientRect();
+      if (box.bottom > top + 24) return { id: each.dataset.entry!, y: box.top - top };
+    }
+    return null;
+  };
+  const hold = useCallback(() => {
+    if (pinned.current !== null && list.current) {
+      list.current.scrollTop = list.current.scrollHeight;
+      put.current = list.current.scrollTop;
+      held.current = topPassage() ?? held.current;
+      return;
+    }
+    const it = list.current, passage = it && find(held.current.id);
+    if (!it || !passage) return;
+    const by = passage.getBoundingClientRect().top - it.getBoundingClientRect().top - held.current.y;
+    if (Math.abs(by) > 0.5) it.scrollTop += by;
+    put.current = it.scrollTop;
+  }, []);
+  useLayoutEffect(() => {
+    // Something has come in below what was the end, so what is on screen is held instead.
+    if (pinned.current !== ending) pinned.current = null;
+    hold();
+  }, [hold, shown.length, topId, ending]);
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(hold);
+    observer.observe(inside.current!);
+    observer.observe(list.current!);
+    return () => observer.disconnect();
+  }, [hold]);
+  // A line or a link was followed: from there.
+  const asked = useRef(at.id);
+  useLayoutEffect(() => {
+    if (at.id === asked.current || at.id === held.current.id) return;
+    asked.current = at.id;
+    held.current = at;
+    pinned.current = null;
+    setSpan({ from: at.id, above: 4, below: PAGE });
+    hold();
+  }, [at, hold]);
+  useEffect(() => { list.current?.focus({ preventScroll: true }); }, []);
+
+  const look = useCallback((): void => {
+    const it = list.current;
+    if (!it) return;
+    const top = it.getBoundingClientRect().top;
+    let reached = 0, read = 0;
+    const passage = topPassage();
+    for (const each of it.querySelectorAll<HTMLElement>('[data-entry]')) {
+      const box = each.getBoundingClientRect();
+      if (box.top < top + it.clientHeight - 24) reached = Number(each.dataset.at);
+      if (box.bottom < top + it.clientHeight + 24) read = Number(each.dataset.at);
+    }
+    if (passage && !(Math.abs(it.scrollTop - put.current) <= 1)) {
+      held.current = passage;
+      pinned.current = null;
+      put.current = NaN;
+    }
+    onSeen(reached);
+    if (!document.hidden) markHeard(conversationId, read);
+    if (it.scrollTop < NEAR) {
+      if (first > 0) setSpan((was) => ({ ...was, above: was.above + PAGE }));
+      else if (earlier && !reading && !retry) earlier();
+    }
+    if (it.scrollTop + it.clientHeight > it.scrollHeight - NEAR && end < entries.length) setSpan((was) => ({ ...was, below: was.below + PAGE }));
+  }, [first, end, entries.length, earlier, reading, retry, onSeen, conversationId]);
+  useEffect(look, [look, shown.length]);
+  // Kept once it comes to rest, for coming back to.
+  const rest = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const settle = useRef(onAt);
+  settle.current = onAt;
+  const scrolled = (): void => {
+    look();
+    clearTimeout(rest.current);
+    rest.current = setTimeout(() => {
+      const it = list.current;
+      asked.current = held.current.id;
+      settle.current({ id: held.current.id, y: held.current.y, end: it !== null && end === entries.length && it.scrollTop + it.clientHeight >= it.scrollHeight - 10 });
+    }, 150);
+  };
+  useEffect(() => () => clearTimeout(rest.current), []);
+
+  const next = news.at(0);
+  let last: number | undefined;
+  return <>
+    <header className="since-bar">
+      <button type="button" className="since-action" onClick={onBack}><ArrowLeft size={16} />Since your message</button>
+      <Close close={close} />
+    </header>
+    {question && <button type="button" className="since-question" onClick={onQuestion}>
+      <Pixel look="question" moon={moon} size={28} /><strong><small>Go to the open question</small>{question}</strong><ChevronRight size={17} />
+    </button>}
+    <div ref={list} className="since-scroll since-read" tabIndex={0} role="region" aria-label="All messages" onScroll={scrolled}>
+      <div ref={inside}>
+        {first === 0 && <div className="since-day">{retry ? <button type="button" className="since-action" onClick={retry}>Couldn’t read further back. Try again</button> : earlier ? 'Reading earlier messages' : 'Start of the project'}</div>}
+        {shown.map((entry) => {
+          const day = newDay(entry.at, last ?? entry.at);
+          last = entry.at;
+          return <Said key={entry.id} {...{ entry, moon, looks, workers, onOpenWorker }} day={first === 0 && entry === shown[0] ? dayOf(entry.at) : day}
+            onChat={() => { void jumpToMessage({ messageId: entry.id, seq: entry.seq }); }} />;
+        })}
+        {end === entries.length && <div className="since-day">Latest message</div>}
+      </div>
+    </div>
+    {next && <button type="button" className="since-new" onClick={() => { onSeen(next.at); onRead(next.id); }}><ArrowDown size={15} />{words.line(next)}</button>}
+  </>;
+}
+
+function Said({ entry, moon, looks, workers, day, onChat, onOpenWorker }: {
+  entry: Entry;
+  moon: boolean;
+  looks: ReadonlyMap<string, number>;
+  workers: readonly WorkerCardState[];
+  day: string | null;
+  onChat: () => void;
+  onOpenWorker: (worker: string) => void;
+}): JSX.Element {
+  const { message, worker } = entry;
+  const time = <button type="button" className="since-time" onClick={onChat} aria-label={`Show the ${timeOf(entry.at)} message in Chat`} title="Show in Chat"><time>{timeOf(entry.at)}</time></button>;
+  let words: ReactNode = <Words message={message} />, head: ReactNode = null;
+  if (worker && message.workerEvent?.type === 'worker:reported') {
+    const { text } = message.workerEvent.data as WorkerReportedData, look = looks.get(worker);
+    head = <>
+      {look !== undefined && <Pixel look={look} moon={moon} size={29} />}
+      <button type="button" className="since-name" title="Open this worker’s conversation" onClick={() => onOpenWorker(worker)}>{workers.find((each) => each.worker === worker)?.task ?? 'A worker'}</button>
+    </>;
+    words = <Words message={{ ...message, type: 'assistant', content: text, workerEvent: undefined, systemSubtype: undefined }} />;
+  } else if (message.type === 'assistant') head = <><Pixel look={HOST} moon={moon} size={29} /><b>Coordinator</b></>;
+  return <>
+    {day && <div className="since-day">{day}</div>}
+    {/* What the coordinator said takes notes here as it does in Chat. A worker's report doesn't in either: a note goes to the coordinator as one on its own words. */}
+    <article data-entry={entry.id} data-message-id={worker || message.type === 'user' ? undefined : entry.id} data-at={entry.at} className="since-entry" data-by={message.type === 'user' && !message.attribution ? 'you' : undefined}>
+      {/* A worker's start, its brief and a card have their own time or heading. */}
+      {(head || message.type === 'user') && <header>{head}{time}</header>}
+      {words}
+    </article>
+  </>;
+}

@@ -39,6 +39,9 @@ import { InsightsEngine } from '../services/insights/insights-engine.js';
 import { ConversationService } from '../services/sessions/conversation-service.js';
 import { deliverWorkerReport } from '../services/sessions/worker-report-delivery.js';
 import { noteWorkerActivity, noteWorkerRuntimeChange } from '../services/sessions/worker-activity.js';
+import { noteWorkerStep } from '../services/sessions/worker-stations.js';
+import { noteWork } from '../services/sessions/ways-of-working.js';
+import { noteOpened } from '../services/sessions/practice.js';
 import { drainAfterRunFailure, drainInbox, resetRetryCircuit } from '../services/sessions/session-inbox.js';
 import { noteRunEnd } from '../services/sessions/restart-carry-on.js';
 import { settleHeldDeliveries } from '../services/sessions/held-delivery-settlement.js';
@@ -61,6 +64,8 @@ export function createEventSideEffectsCallback(
 ): (event: SessionEvent) => void {
   return (event: SessionEvent) => {
     noteSearchableEvent(event.type, event.sessionId);
+    noteWorkerStep(event);
+    noteOpened(event);
     switch (event.type) {
       case 'run:ready':
         handleRunReady(event, registry);
@@ -108,6 +113,7 @@ export function createEventSideEffectsCallback(
         if (!(event.data as TurnEndData | undefined)?.error) resetRetryCircuit(event.sessionId, 'turn-succeeded');
         void InsightsEngine.getInstance().onTurnEnd(event.sessionId);
         void deliverWorkerReport(event.sessionId);
+        noteWork(event.sessionId);
         noteWorkerActivity(event.sessionId);
         // The turn ended, so the worker is idle even if its process lives on.
         noteWorkerRuntimeChange(event.sessionId);

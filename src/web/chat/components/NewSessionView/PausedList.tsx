@@ -40,7 +40,7 @@ export function PausedList({ kind }: { kind: 'project' | 'session' }): JSX.Eleme
   if (paused.length === 0) return null;
   const now = Date.now();
   return (
-    <div className="mt-4 md:mt-16 px-1" data-testid="paused-list">
+    <div className="mt-4 md:mt-6 px-1" data-testid="paused-list">
       <div className="px-3 pb-2 text-[13px] font-medium text-fg-2">Paused</div>
       {paused.map((conversation, i) => (
         <button

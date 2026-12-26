@@ -3,6 +3,8 @@ import { deriveStatus, deriveActivity, deriveProcessAlive, deriveUsage } from '.
 import type { Status, Activity, TurnUsage } from '../protocol/derive.js'
 import type { SessionEvent } from '../protocol/events.js'
 import { SSEClient } from './sse-client.js'
+import type { DisconnectCause } from './sse-client.js'
+import { refusal } from './refusal.js'
 
 /** How many of the newest events a session opens with; older ones load on scroll-up. */
 const INITIAL_HISTORY_LIMIT = 100
@@ -32,12 +34,57 @@ const sessionCache = new Map<string, CachedSessionState>()
  */
 const HISTORY_PAGE_MAX = 200
 
+/**
+ * How long a history request may go without a byte before it is given up.
+ * A phone waking or changing network can leave one that never settles, and
+ * every later request waits on it. The server's longest recorded stall is
+ * about 3 s; a slow connection that is still delivering is left to finish.
+ */
+const HISTORY_STALL_MS = 8000
+
+/** Newest events first: a cursor past any seq. */
+const FROM_NEWEST = Number.MAX_SAFE_INTEGER
+
+async function requestHistory(url: string): Promise<HistoryPage> {
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const heard = () => {
+    clearTimeout(timer)
+    timer = setTimeout(() => controller.abort(new Error('History request stalled')), HISTORY_STALL_MS)
+  }
+  heard()
+  try {
+    const resp = await fetch(url, { signal: controller.signal })
+    if (!resp.ok) throw new Error(`History request failed (${resp.status})`)
+    if (!resp.body) return await resp.json() as HistoryPage
+    const reader = resp.body.getReader()
+    const decoder = new TextDecoder()
+    let text = ''
+    for (;;) {
+      heard()
+      const { done, value } = await reader.read()
+      if (done) break
+      text += decoder.decode(value, { stream: true })
+    }
+    return JSON.parse(text + decoder.decode()) as HistoryPage
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 function trimEvents(events: SessionEvent[], keepOlder = false): SessionEvent[] {
   // Once the reader has paged back, the older events are what they are reading:
   // evicting them on the next live event would pull the page out from under them.
-  return !keepOlder && events.length > MAX_CLIENT_EVENTS
-    ? events.slice(events.length - MAX_CLIENT_EVENTS)
-    : events
+  if (keepOlder || events.length <= MAX_CLIENT_EVENTS) return events
+  // A reply can be thousands of fragments. One the cut lands in is kept whole,
+  // or it would start partway through a word.
+  const cut = events.length - MAX_CLIENT_EVENTS
+  const { runId, data } = events[cut]
+  const messageId = (data as { messageId?: string } | undefined)?.messageId
+  const start = messageId === undefined
+    ? cut
+    : events.findIndex((e) => e.runId === runId && (e.data as { messageId?: string } | undefined)?.messageId === messageId)
+  return start === 0 ? events : events.slice(start)
 }
 
 function readCachedSession(sessionId: string | null): CachedSessionState | null {
@@ -77,6 +124,7 @@ function initialStateForSession(sessionId: string | null): SessionReducerState {
     events: cached.events,
     lastSeq: cached.lastSeq,
     connected: false,
+    lost: null,
     error: null,
     sessionId,
   }
@@ -108,6 +156,9 @@ class ActionTrace {
         break
       case 'PREPEND_HISTORY':
         detail = `count=${action.events.length} seqRange=${action.events[0]?.seq ?? '-'}..${action.events.at(-1)?.seq ?? '-'}`
+        break
+      case 'DISCONNECTED':
+        detail = action.cause
         break
       case 'ERROR':
         detail = action.message
@@ -162,10 +213,16 @@ export interface SessionHandle {
   error: string | null
   events: SessionEvent[]
   connected: boolean
+  /** Why there is no connection, once one was lost or could not be opened. Null while the first is still opening. */
+  lost: DisconnectCause | null
   /** See {@link HydrationPhase}. Transitions `hydrating` → `ready` once after
    *  initial SSE replay and any scoped backfill resolve. Does not flip back
    *  on reconnect — a brief drop doesn't reset "catch-up" semantics. */
   hydrationPhase: HydrationPhase
+  /** Whether everything the server had when this page connected is in `events`.
+   *  A session opened from this page's cache is `ready` before that. Stays true
+   *  once it is, and is never true for a session the server doesn't have. */
+  caughtUp: boolean
   /** Whether the CLI process is alive, derived from the event log.
    *  Distinct from `connected` (SSE transport) — the process can die
    *  while the SSE stays connected to the EventLog. */
@@ -207,6 +264,7 @@ export interface SessionReducerState {
   events: SessionEvent[]
   lastSeq: number
   connected: boolean
+  lost: DisconnectCause | null
   error: string | null
   /** Which session `events` belong to. Set by RESET, carried by every other
    *  action. The cache-write effect compares this to the current sessionId so
@@ -220,7 +278,7 @@ export interface SessionReducerState {
 export type SessionReducerAction =
   | { type: 'EVENT'; event: SessionEvent }
   | { type: 'CONNECTED' }
-  | { type: 'DISCONNECTED' }
+  | { type: 'DISCONNECTED'; cause: DisconnectCause }
   | { type: 'ERROR'; message: string }
   | { type: 'RESET'; events: SessionEvent[]; sessionId: string | null }
   /** `requested`: the reader asked for these (scroll-up or a jump), not the cold-load backfill. */
@@ -259,9 +317,9 @@ export function sessionReducer(state: SessionReducerState, action: SessionReduce
       }
     }
     case 'CONNECTED':
-      return { ...state, connected: true, error: null }
+      return { ...state, connected: true, lost: null, error: null }
     case 'DISCONNECTED':
-      return { ...state, connected: false }
+      return { ...state, connected: false, lost: action.cause }
     case 'ERROR':
       return { ...state, error: action.message }
     case 'RELEASE_HISTORY':
@@ -273,6 +331,8 @@ export function sessionReducer(state: SessionReducerState, action: SessionReduce
         events: action.events,
         lastSeq: action.events.at(-1)?.seq ?? 0,
         sessionId: action.sessionId,
+        // Another session has its own connection, which has not been tried yet.
+        lost: action.sessionId === state.sessionId ? state.lost : null,
         keepOlder: false,
       }
     case 'PREPEND_HISTORY':
@@ -298,6 +358,7 @@ const initialState: SessionReducerState = {
   events: [],
   lastSeq: 0,
   connected: false,
+  lost: null,
   error: null,
   sessionId: null,
 }
@@ -353,6 +414,7 @@ export function useSession(
   const [hydrationPhase, setHydrationPhase] = useState<HydrationPhase>(
     initialCachedState?.hydrationPhase ?? 'hydrating',
   )
+  const [caughtUp, setCaughtUp] = useState(false)
   const pendingHydrationTasksRef = useRef(0)
   // Latched signal: we've seen enough of the connect sequence that an empty
   // pendingTasks counter means hydration is genuinely done (rather than just
@@ -381,6 +443,7 @@ export function useSession(
     prevSessionIdRef.current = sessionId
 
     if (isNewSession) {
+      setCaughtUp(false)
       pendingHydrationTasksRef.current = 0
       const cached = readCachedSession(sessionId)
       if (cached) {
@@ -399,11 +462,23 @@ export function useSession(
       }
     }
 
+    // Events replayed after a server reset, kept back until the history they
+    // continue has arrived: the two replace what is on screen together.
+    let rebuilding: SessionEvent[] | null = null
+    // How much of the replay is still to come, once the server has said how much there is.
+    let toReplay: number | null = null
+    const checkCaughtUp = () => { if (toReplay === 0 && !rebuilding) setCaughtUp(true) }
+
     const client = new SSEClient({
       url: `${options.baseUrl}/${sessionId}/events`,
       onEvent: (event) => {
         lastSeqRef.current = Math.max(lastSeqRef.current, event.seq)
-        tracedDispatch({ type: 'EVENT', event })
+        if (rebuilding) rebuilding.push(event)
+        else tracedDispatch({ type: 'EVENT', event })
+        if (toReplay) {
+          toReplay--
+          checkCaughtUp()
+        }
         optionsRef.current.onEvent?.(event)
       },
       onConnected: () => {
@@ -434,18 +509,15 @@ export function useSession(
 
               attemptedBackfill = true
               try {
-                const resp = await fetch(`${optionsRef.current.baseUrl}/${sessionId}/history?before=${Number.MAX_SAFE_INTEGER}&limit=${INITIAL_HISTORY_LIMIT}`)
-                if (resp.ok) {
-                  const data = await resp.json() as { events: SessionEvent[]; hasMore: boolean }
-                  if (data.events.length > 0) {
-                    // Re-check after await: if SSE events arrived during the
-                    // fetch, don't RESET — that would wipe the live events.
-                    if (lastSeqRef.current === 0) {
-                      lastSeqRef.current = data.events.at(-1)?.seq ?? 0
-                      tracedDispatch({ type: 'RESET', events: data.events, sessionId })
-                    } else {
-                      tracedDispatch({ type: 'PREPEND_HISTORY', events: data.events })
-                    }
+                const data = await requestHistory(`${optionsRef.current.baseUrl}/${sessionId}/history?before=${FROM_NEWEST}&limit=${INITIAL_HISTORY_LIMIT}`)
+                if (data.events.length > 0) {
+                  // Re-check after await: if SSE events arrived during the
+                  // fetch, don't RESET — that would wipe the live events.
+                  if (lastSeqRef.current === 0) {
+                    lastSeqRef.current = data.events.at(-1)?.seq ?? 0
+                    tracedDispatch({ type: 'RESET', events: data.events, sessionId })
+                  } else {
+                    tracedDispatch({ type: 'PREPEND_HISTORY', events: data.events })
                   }
                 }
               } catch {
@@ -478,8 +550,8 @@ export function useSession(
           })()
         }
       },
-      onDisconnected: () => {
-        tracedDispatch({ type: 'DISCONNECTED' })
+      onDisconnected: (cause) => {
+        tracedDispatch({ type: 'DISCONNECTED', cause })
       },
       onReset: async () => {
         // First try the consumer's custom reset handler
@@ -493,14 +565,11 @@ export function useSession(
         // This handles server restart (no_session) when storage has events.
         // Use before=MAX_SAFE_INTEGER to get the newest events (tail).
         try {
-          const resp = await fetch(`${optionsRef.current.baseUrl}/${sessionId}/history?before=${Number.MAX_SAFE_INTEGER}&limit=${INITIAL_HISTORY_LIMIT}`)
-          if (resp.ok) {
-            const data = await resp.json() as { events: SessionEvent[]; hasMore: boolean }
-            if (data.events.length > 0) {
-              lastSeqRef.current = data.events.at(-1)?.seq ?? 0
-              tracedDispatch({ type: 'RESET', events: data.events, sessionId })
-              return
-            }
+          const data = await requestHistory(`${optionsRef.current.baseUrl}/${sessionId}/history?before=${FROM_NEWEST}&limit=${INITIAL_HISTORY_LIMIT}`)
+          if (data.events.length > 0) {
+            lastSeqRef.current = data.events.at(-1)?.seq ?? 0
+            tracedDispatch({ type: 'RESET', events: data.events, sessionId })
+            return
           }
         } catch {
           // History endpoint unavailable — fall through to empty reset
@@ -519,13 +588,17 @@ export function useSession(
         // and this replay is a fresh tail-window rebuild. Clear existing event
         // state and drop the stale cache entry so the replayed tail + history
         // fetch rebuild the list instead of merging into a gapped one. The
-        // reset arrives before the replay events, so clearing here means the
-        // subsequent EVENT actions land in a fresh, empty list.
+        // reset arrives before the replay events. When older turns were left
+        // out, the old rows stay up until the history fetch below returns:
+        // emptying the list first showed the reader two rows, then all of them.
         if (meta.reset) {
           lastSeqRef.current = 0
           if (sessionId) sessionCache.delete(sessionId)
-          tracedDispatch({ type: 'RESET', events: [], sessionId })
+          if (meta.scoped) rebuilding = []
+          else tracedDispatch({ type: 'RESET', events: [], sessionId })
         }
+        toReplay = meta.replayedCount
+        checkCaughtUp()
 
         // Server scoped SSE replay to the most recent turn — older turns
         // weren't delivered. Proactively fetch them from the history endpoint
@@ -536,19 +609,25 @@ export function useSession(
           return
         }
         pendingHydrationTasksRef.current++
+        const finishRebuild = (history: SessionEvent[]) => {
+          const replayed = rebuilding
+          if (!replayed) return
+          rebuilding = null
+          if (clientRef.current !== client) return
+          tracedDispatch({ type: 'RESET', events: history, sessionId })
+          for (const event of replayed) tracedDispatch({ type: 'EVENT', event })
+          checkCaughtUp()
+        }
         void (async () => {
           try {
-            const resp = await fetch(
-              `${optionsRef.current.baseUrl}/${sessionId}/history?before=${Number.MAX_SAFE_INTEGER}&limit=${INITIAL_HISTORY_LIMIT}`,
-            )
-            if (resp.ok) {
-              const data = await resp.json() as { events: SessionEvent[]; hasMore: boolean }
-              if (data.events.length > 0) {
-                tracedDispatch({ type: 'PREPEND_HISTORY', events: data.events })
-              }
+            const data = await requestHistory(`${optionsRef.current.baseUrl}/${sessionId}/history?before=${FROM_NEWEST}&limit=${INITIAL_HISTORY_LIMIT}`)
+            if (rebuilding) finishRebuild(data.events)
+            else if (data.events.length > 0) {
+              tracedDispatch({ type: 'PREPEND_HISTORY', events: data.events })
             }
           } catch {
             // History unavailable — scroll-up pagination still works as fallback
+            finishRebuild([])
           } finally {
             pendingHydrationTasksRef.current--
             maybeFinishHydration()
@@ -609,8 +688,7 @@ export function useSession(
         body: JSON.stringify({ input, ...extra }),
       })
       if (!resp.ok) {
-        const body = await resp.json().catch(() => ({ error: 'Send failed' })) as { error?: string }
-        throw new Error(body.error || `Send failed (${resp.status})`)
+        throw await refusal(resp, 'Send failed')
       }
     },
     [sessionId],
@@ -629,8 +707,7 @@ export function useSession(
       method: 'POST',
     })
     if (!resp.ok) {
-      const body = await resp.json().catch(() => ({ error: 'Compaction failed' })) as { error?: string }
-      throw new Error(body.error || `Compaction failed (${resp.status})`)
+      throw await refusal(resp, 'Compaction failed')
     }
   }, [sessionId])
 
@@ -666,13 +743,14 @@ export function useSession(
         if (untilSeq !== undefined && cursor > 0 && cursor <= untilSeq) return { hasMore: cursor > 1 }
         for (;;) {
           const earliestSeq = cursor
-          if (earliestSeq <= 1) { hasMore = false; break }
+          if (earliestSeq === 1) { hasMore = false; break }
 
-          const url = `${optionsRef.current.baseUrl}/${requestSessionId}/history?before=${earliestSeq}&limit=${limit}`
-          const resp = await fetch(url)
-          if (!resp.ok) { hasMore = false; break }
-
-          const data = await resp.json() as HistoryPage
+          // Scrollback can finish a reply split across many tiny text events.
+          // Cold loads and jumps retain their fixed event windows.
+          const scrollback = untilSeq === undefined ? '&completeText=1' : ''
+          const url = `${optionsRef.current.baseUrl}/${requestSessionId}/history?before=${earliestSeq || FROM_NEWEST}&limit=${limit}${scrollback}`
+          // A failure says nothing about what is older, so it is the caller's to retry.
+          const data = await requestHistory(url)
 
           // Discard responses that arrive after a session change.
           if (requestSessionId !== fetchHistorySessionRef.current) {
@@ -685,7 +763,7 @@ export function useSession(
           // React renders the prepended page still asks for the next-older page.
           const pageEarliestSeq = data.events.reduce(
             (min, event) => Math.min(min, event.seq),
-            earliestSeq,
+            earliestSeq || FROM_NEWEST,
           )
           cursor = pageEarliestSeq
           if (earliestSeqRef.current === 0 || pageEarliestSeq < earliestSeqRef.current) {
@@ -729,7 +807,9 @@ export function useSession(
     error: state.error,
     events: state.events,
     connected: state.connected,
+    lost: state.lost,
     hydrationPhase,
+    caughtUp,
     processAlive,
     usage,
     actionTrace,

@@ -42,16 +42,15 @@ export function SwipeRow({ right, left, held, resetKey, compact = false, classNa
 }): JSX.Element {
   const wrap = useRef<HTMLDivElement | null>(null);
   const row = useRef<HTMLDivElement | null>(null);
+  const under = useRef<HTMLDivElement | null>(null);
   const armed = useRef(false);
   const [away, setAway] = useState<Direction | null>(null);
   const [pending, setPending] = useState(false);
 
   const place = (x: number, side: Direction | null) => {
-    const node = wrap.current;
-    if (!node) return;
-    node.style.setProperty('--tac-x', `${x}px`);
-    node.style.setProperty('--tac-p', String(Math.min(1, Math.abs(x) / SWIPE_DETENT)));
-    if (side) node.dataset.side = side;
+    row.current?.style.setProperty('--tac-x', `${x}px`);
+    under.current?.style.setProperty('--tac-p', String(Math.min(1, Math.abs(x) / SWIPE_DETENT)));
+    if (side && wrap.current) wrap.current.dataset.side = side;
   };
 
   useDrag(row, {
@@ -115,8 +114,8 @@ export function SwipeRow({ right, left, held, resetKey, compact = false, classNa
     const node = wrap.current;
     if (away !== null || !node) return;
     delete node.dataset.armed;
-    node.style.setProperty('--tac-x', '0px');
-    node.style.setProperty('--tac-p', '0');
+    row.current?.style.setProperty('--tac-x', '0px');
+    under.current?.style.setProperty('--tac-p', '0');
   }, [away]);
 
   return (
@@ -129,10 +128,10 @@ export function SwipeRow({ right, left, held, resetKey, compact = false, classNa
       onTransitionEnd={(event) => {
         // Home again: the actions behind the row are put away until the next drag.
         const node = wrap.current;
-        if (node && event.target === row.current && node.style.getPropertyValue('--tac-x') === '0px') delete node.dataset.side;
+        if (node && event.target === row.current && row.current.style.getPropertyValue('--tac-x') === '0px') delete node.dataset.side;
       }}
     >
-      <div className="tac-swipe-under" aria-hidden={!(away && showsHeld)}>
+      <div ref={under} className="tac-swipe-under" aria-hidden={!(away && showsHeld)}>
         {away && showsHeld ? held : (
           <>
             {right ? <SideLabel side={right} at="right" compact={compact} /> : <span />}

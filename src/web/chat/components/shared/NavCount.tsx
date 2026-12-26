@@ -1,4 +1,5 @@
 import type { CSSProperties, JSX, ReactNode } from 'react';
+import type { LucideIcon } from 'lucide-react';
 import './carve/carve.css';
 
 /** What a sidebar count means: something waits on you, or work is running. */
@@ -72,16 +73,17 @@ export function NavIcon({ n, tone, children }: { n: number; tone: NavBadgeTone; 
   );
 }
 
-/** A count on an Inbox tab: a compact coral pill after the tab's label. */
-export function NavTabCount({ n }: { n: number }): JSX.Element | null {
+/** A count after a label: an Inbox tab's in coral, and in the sidebar the running jobs inside More, with the icon of what is counted. */
+export function NavTabCount({ n, tone = 'attention', icon: Icon }: { n: number; tone?: NavBadgeTone; icon?: LucideIcon }): JSX.Element | null {
   if (n <= 0) return null;
   return (
     <span
       aria-hidden="true"
       data-testid="nav-tab-count"
-      className="inline-flex h-[15px] min-w-[15px] shrink-0 items-center justify-center rounded-full px-[4.5px] text-[10px] font-bold leading-none tabular-nums"
-      style={BADGE.attention}
+      className="inline-flex h-[15px] min-w-[15px] shrink-0 items-center justify-center gap-[3px] rounded-full px-[4.5px] text-[10px] font-bold leading-none tabular-nums"
+      style={BADGE[tone]}
     >
+      {Icon && <Icon size={9} strokeWidth={2.75} />}
       {formatNavCount(n)}
     </span>
   );

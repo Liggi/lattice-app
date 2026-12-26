@@ -113,10 +113,11 @@ function renderSpans(
 }
 
 async function pointerMove(point: { clientX: number; clientY: number }): Promise<void> {
+  const target = point === ON_SPAN ? document.querySelector('[data-testid="assistant-message"] p')! : document.body;
   await act(async () => {
     const event = new MouseEvent('pointermove', { bubbles: true, ...point });
     Object.defineProperty(event, 'pointerType', { value: 'mouse' });
-    document.body.dispatchEvent(event);
+    target.dispatchEvent(event);
   });
   await flush();
 }
@@ -276,6 +277,29 @@ describe('AnnotationSpanIcons', () => {
     await flush();
 
     expect(registry.get(ANNOTATION_HIGHLIGHT_NAME)?.ranges).toHaveLength(2);
+  });
+
+  it('marks the copy over a scene, not the chat left inert under it', async () => {
+    const registry = stubHighlightApi();
+    mountTranscript();
+    (document.body.lastElementChild as HTMLElement).toggleAttribute('inert', true);
+    renderSpans();
+    await flush();
+    expect(registry.has(ANNOTATION_HIGHLIGHT_NAME)).toBe(false);
+
+    // Opened by itself, with nothing rendering the notes again.
+    mountTranscript();
+    const over = document.body.lastElementChild!;
+    await flush();
+    expect(over.contains(registry.get(ANNOTATION_HIGHLIGHT_NAME)!.ranges[0].startContainer)).toBe(true);
+  });
+
+  it('ignores a press where a noted span would be if it were not scrolled out of its list', async () => {
+    mountTranscript();
+    renderSpans();
+    await flush();
+    await act(async () => { document.body.dispatchEvent(new MouseEvent('click', { bubbles: true, ...ON_SPAN })); });
+    expect(screen.queryByTestId('annotation-edit-popover')).toBeNull();
   });
 
   it('still opens the editor when the Custom Highlight API is unavailable', async () => {

@@ -21,6 +21,7 @@ import type { WorkerCardState } from '../../src/types/worker-events';
 
 let served: JobRecord[] = [];
 const asked: Array<string | null> = [];
+vi.mock('../../src/web/chat/navigation/useWayBack', () => ({ useVisited: () => [] }));
 vi.mock('../../src/web/chat/hooks/useJobsFeed', () => ({
   useJobsFeed: (opts: { keepId?: string | null }) => {
     asked.push(opts.keepId ?? null);
@@ -192,6 +193,23 @@ describe('A job in the project panel and the chat', () => {
     render(<JobsStrip conversationId="conv-p" jobs={[progress('conv-p', 'Own sweep')]} onOpenJob={onOpenJob} />);
     fireEvent.click(screen.getByTestId('running-job'));
     expect(onOpenJob).toHaveBeenCalledWith(encodeLocalJobId('conv-p', 'Own sweep'));
+  });
+
+  it('folds several jobs into one line over a scene, and opens any of them from its list', () => {
+    const onOpenJob = vi.fn();
+    const jobs = [progress('conv-p', 'Own sweep'), progress('conv-w', 'Test server up')];
+    const { rerender } = render(<JobsStrip conversationId="conv-p" jobs={jobs} overScene onOpenJob={onOpenJob} />);
+    expect(screen.queryAllByTestId('running-job')).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: '2 jobs: Own sweep, Test server up' }));
+    fireEvent.click(screen.getAllByTestId('running-job')[1]);
+    expect(onOpenJob).toHaveBeenCalledWith(encodeLocalJobId('conv-w', 'Test server up'));
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(screen.queryAllByTestId('running-job')).toHaveLength(0);
+    // One left over keeps its name in view, and the chat keeps a row for each.
+    rerender(<JobsStrip conversationId="conv-p" jobs={jobs.slice(0, 1)} overScene onOpenJob={onOpenJob} />);
+    expect(screen.getByTestId('running-job').textContent).toContain('Own sweep');
+    rerender(<JobsStrip conversationId="conv-p" jobs={jobs} onOpenJob={onOpenJob} />);
+    expect(screen.getAllByTestId('running-job')).toHaveLength(2);
   });
 });
 

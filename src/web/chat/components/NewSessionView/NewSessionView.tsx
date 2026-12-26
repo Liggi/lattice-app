@@ -9,6 +9,7 @@
  * (set by the sidebar "New Session" button) or fall back to defaults.
  */
 
+import { captureNavigationOrigin } from '../../utils/navigation-origin';
 import type { PastedSpan } from '@liggi/agent-ui-harness/protocol';
 import React, { type JSX, useState, useCallback, useEffect } from 'react';
 import { useSearchParams, useNavigate, useLocation } from 'react-router-dom';
@@ -27,6 +28,7 @@ import { runUndo, usePendingUndo } from '../ConversationHeader/pending-undo';
 import { UndoButton } from '../ConversationHeader/UndoButton';
 import { PlanUsageControl, PlanUsageMenuRow, usePlanUsageAlert } from '../ConversationHeader/PlanUsageControl';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
+import { BackTo, SearchButton } from '../../navigation/WayAround';
 import { useCommandPalette } from '../CommandPalette/CommandPalette';
 import { Contained } from '../ErrorBoundary';
 import { useToast } from '../Toast/Toast';
@@ -36,8 +38,10 @@ import { useProviderSignIn } from '../../hooks/useProviderSignIn';
 import { useInklingStatus } from '../../hooks/useInklingStatus';
 import { ProviderSignInStatus } from './ProviderSignInStatus';
 import { PausedList } from './PausedList';
+import { StartStrip } from '../Landscape/strips/StartStrip';
 import { startKindSearch } from './start-screen';
 import { reportMilestone } from '../../utils/timeline-reporter';
+import { refusalReason } from '../../utils/send-refusal';
 import { originOnlyMessage, type SessionOrigin } from '@/types/session-origin';
 import { SessionOriginStrip } from './SessionOriginStrip';
 import { sessionOriginFrom } from './session-origin-state';
@@ -278,7 +282,7 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
     const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
     // With an origin attached, sending nothing typed is a request too: the
     // server makes the first message say what was opened.
-    if ((!message.trim() && !hasAttachments && !origin) || isCreating || (coordinator && preferencesLoading)) return;
+    if ((!message.trim() && !hasAttachments && !origin) || isCreating || preferencesLoading) return false;
 
     setIsCreating(true);
 
@@ -297,6 +301,7 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
     // not the Composer's internal selectedPermissionMode.
     const effectiveMode = permissionMode;
     const pendingLaunchId = createPendingLaunchId();
+    let accepted = false;
 
     addPendingLaunch({
       tempId: pendingLaunchId,
@@ -310,6 +315,7 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
     });
 
     try {
+      const stillHere = captureNavigationOrigin('create');
       const response = await api.createConversation({
         provider: requestProvider,
         ...(requestModel ? { model: requestModel } : {}),
@@ -329,6 +335,8 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
         ...(origin ? { origin } : {}),
       });
 
+      accepted = true;
+
       // Persist last provider
       try {
         localStorage.setItem(`lattice:last-provider:${response.conversationId}`, response.provider);
@@ -346,19 +354,22 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
         provider: response.provider,
       });
 
-      // Navigate to the new conversation
-      reportMilestone(response.conversationId, 'client.navigate_to_conversation');
-      void navigate(`/c/${response.conversationId}`);
+      if (stillHere()) {
+        reportMilestone(response.conversationId, 'client.navigate_to_conversation');
+        void navigate(`/c/${response.conversationId}`);
+      }
 
       // Refresh sidebar in background
       void invalidateConversations();
     } catch (error) {
       console.error('Failed to create session:', error);
-      alert(`Failed to create session: ${error instanceof Error ? error.message : 'Unknown error'}`);
+      const reason = refusalReason(error);
+      alert(reason ? `Failed to create session: ${reason}` : "Lattice didn't answer, so the session may have started. Check your sessions before sending this again.");
     } finally {
       removePendingLaunch(pendingLaunchId);
       setIsCreating(false);
     }
+    return accepted; // If not, the composer puts the draft back.
   }, [
     isCreating,
     preferencesLoading,
@@ -412,12 +423,7 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
       {/* Phone: the same quiet band as a conversation — sidebar, title, Search,
           and a menu holding usage and Settings. */}
       <div className="sm:hidden flex items-center gap-1 h-[52px] px-1.5 bg-bg border-b border-line flex-shrink-0">
-        <button
-          type="button"
-          onClick={onToggleSidebar}
-          aria-label="Open sessions sidebar"
-          className="flex items-center justify-center w-10 h-10 ui-icon-btn touch-manipulation"
-        >
+        <button type="button" onClick={onToggleSidebar} aria-label="Open sessions sidebar" className="flex items-center justify-center w-10 h-10 ui-icon-btn touch-manipulation">
           <MenuIcon size={20} />
         </button>
         <h1 data-testid="new-session-title" className="min-w-0 flex-1 truncate text-[14.5px] font-medium leading-[1.25] text-fg">New</h1>
@@ -430,7 +436,7 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
         )}
         <button
           type="button"
-          onClick={palette.open}
+          onClick={() => palette.open()}
           aria-label="Search"
           className="flex items-center justify-center w-10 h-10 ui-icon-btn touch-manipulation"
         >
@@ -471,8 +477,8 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
       </div>
 
       {/* Desktop: sidebar toggle and brand on the left, usage and Settings on the right. */}
-      <div className="hidden sm:flex relative justify-between items-center gap-3 h-[52px] pl-4 pr-4 bg-bg">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <div className="@container/header hidden sm:flex relative justify-between items-center gap-3 h-[52px] pl-4 pr-4 bg-bg">
+        <div className="flex items-center gap-2.5 shrink-0">
           {!sidebarOpen && (
             <>
               <button
@@ -482,17 +488,17 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
               >
                 <PanelLeft size={18} />
               </button>
-              <span className="flex items-center gap-2" aria-label="Lattice">
+              <span className="hidden items-center gap-2 @min-[1040px]/header:flex" aria-label="Lattice">
                 <LatticeLogo size={24} interactive={true} colorScheme="gradient" />
                 <span className="wordmark text-[15px] text-white">lattice</span>
               </span>
+              <SearchButton />
             </>
           )}
         </div>
 
-        <div className="flex-1 min-w-0" />
-
-        <div className="flex items-center gap-2 flex-shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <BackTo />
           {/* Archiving the last open session lands here, so its Undo does too. */}
           {pendingArchive && (
             <UndoButton
@@ -517,9 +523,10 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
         </div>
       </div>
 
-      {/* A quiet start: Project or Session, the composer, and what was left
-          paused. On a phone the composer sits at the bottom, in thumb reach,
-          and Paused scrolls above it; on desktop all three stack, centred. */}
+      {/* A quiet start: Project or Session, the composer, a view of the village
+          or the camp, and what was left paused. On a phone the composer sits at
+          the bottom, in thumb reach, and Paused scrolls above it; on desktop
+          they all stack, centred. */}
       <div className="flex-1 min-h-0 flex justify-center md:overflow-y-auto">
         <div className="flex w-full max-w-[640px] min-h-0 flex-col px-4 pt-4 md:self-start md:pt-[18vh] md:pb-10">
           <div className="mb-3 flex shrink-0 justify-center">
@@ -590,6 +597,7 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar }: NewSessionViewP
             />
           </div>
           </div>
+          <StartStrip kind={coordinator ? 'project' : 'session'} />
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain md:flex-none md:overflow-visible">
             <PausedList kind={coordinator ? 'project' : 'session'} />
           </div>

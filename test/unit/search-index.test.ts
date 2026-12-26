@@ -9,6 +9,8 @@ import {
   ensureSearchSchema,
   indexConversationSlice,
   invisibleIndexedConversations,
+  messagesBeforeNotes,
+  messagesBeforeNotesUnindexed,
   purgeConversation,
   readSearchNote,
   searchIndex,
@@ -62,6 +64,20 @@ describe('search index', () => {
     indexAll('c1');
     const [hit] = searchIndex(db, 'ledger rounds half-cent');
     expect(hit).toMatchObject({ conversationId: 'c1', messageId: 'h-codex-1', seq: first, kind: 'reply' });
+  });
+
+  it('finds the row a note was written after, with an index or without one', () => {
+    conversation('c1');
+    const early = event('c1', 'project:noted', { kind: 'open', text: 'Before anything was said' });
+    event('c1', 'input:sent', { text: 'The ferry times look wrong' });
+    reply('c1', 'm1', [{ type: 'text', text: 'I will compare the tables.' }]);
+    reply('c1', 'm2', [{ type: 'tool_use', id: 't1', name: 'Read', input: {} }]);
+    const note = event('c1', 'project:noted', { kind: 'open', text: 'Compare the tables' });
+    reply('c1', 'm3', [{ type: 'text', text: 'Done.' }]);
+    indexAll('c1');
+    const places = new Map([[note, 'h-m1']]);
+    expect(messagesBeforeNotes(db, 'c1', [early, note])).toEqual(places);
+    expect(messagesBeforeNotesUnindexed(db, 'c1', [early, note])).toEqual(places);
   });
 
   it('matches a screenshot caption and says which', () => {

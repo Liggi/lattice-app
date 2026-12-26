@@ -1,0 +1,134 @@
+/* Home's landscape fills the pane. --home-px is one row of the drawing, 506 rows
+   by 600: 56 of sky above the 394-row picture and 56 of foreground below it.
+   The picture is enlarged evenly until it covers the pane, then moved so the rows
+   from Today's label to the Jobs label (18 to 332) stay in view; spare height is
+   shared by sky and wood. */
+.home-frame {
+  --home-px: max(100cqw / 600, 100cqh / 506);
+  --home-lift: clamp(0px,
+      var(--home-px) * 56 + max(var(--home-px) * 18 - (100cqh - var(--home-px) * 312) * 0.38, var(--home-px) * 332 - 100cqh),
+      var(--home-px) * 506 - 100cqh);
+  position: absolute;
+  inset: 0;
+  container-type: size;
+  overflow: hidden;
+  background: #3b4560;
+}
+
+.home-pan {
+  height: 100%;
+  overflow: auto hidden;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+
+.home-pan::-webkit-scrollbar { display: none; }
+
+.home-land {
+  position: relative;
+  isolation: isolate;
+  width: calc(var(--home-px) * 600);
+  height: calc(var(--home-px) * 506);
+  margin-top: calc(-1 * var(--home-lift));
+}
+
+/* On the Moon, a wide pane keeps the traveller and the robot whole, from helmet to
+   boots. Where there is no room for them below the railway, it ends on the water. */
+@container (1.43 <= aspect-ratio < 1.6) {
+  .home-land[data-scene='moon'] { --home-lift: calc(var(--home-px) * 452 - 100cqh); }
+}
+@container (1.6 <= aspect-ratio < 1.8) {
+  .home-land[data-scene='moon'] { --home-lift: calc(var(--home-px) * 401 - 100cqh); }
+}
+
+/* One look for everything that rests on the picture. */
+.home-chip {
+  --chip: #151525;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border-radius: 10px;
+  background: var(--chip);
+  box-shadow: 0 3px 10px #06081166, inset 0 0 0 1px #ffffff29;
+  color: #fff4dc;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.22s ease-out, box-shadow 0.22s ease-out, color 0.22s ease-out;
+}
+
+.home-chip svg { flex: none; color: #ffc687; transition: color 0.22s ease-out; }
+.home-chip:focus-visible { outline: 2px solid #ffd79c; outline-offset: 2px; }
+.home-chip:active,
+.home-chip[data-lit] { --chip: #3b2822; color: #fff8ea; box-shadow: 0 3px 10px #06081166, inset 0 0 0 1px #ffcb8a80; }
+.home-chip[data-lit] svg { color: #ffe0ab; }
+
+.home-label {
+  position: absolute;
+  top: clamp(var(--home-lift) + 54px, var(--home-px) * (56 + var(--y)), var(--home-lift) + 100cqh - 46px);
+  padding: 8px 13px;
+  transform: translate(-50%, -100%);
+}
+
+.home-label::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  left: calc(50% - 5px + var(--tip, 0px));
+  border: 5px solid transparent;
+  border-top-color: var(--chip);
+  transition: border-color 0.22s ease-out;
+}
+
+.home-label[data-below] { transform: translate(-50%, 0); }
+.home-label[data-below]::after { top: auto; bottom: 100%; border-top-color: transparent; border-bottom-color: var(--chip); }
+
+/* A place out of view waits at the edge as its name and an arrow towards it. It
+   is as slim as a label, and its touch area is 44 pixels high. The controls open
+   over the same edge, so the names step aside while they are up. */
+.home-edges { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.home-edge { position: absolute; right: 0; height: 34px; gap: 4px; padding: 0 7px 0 11px; border-radius: 10px 0 0 10px; font-size: 13px; pointer-events: auto; }
+.home-edge[data-west] { right: auto; left: 0; flex-direction: row-reverse; padding: 0 11px 0 7px; border-radius: 0 10px 10px 0; }
+.home-edge[data-west] svg { transform: scaleX(-1); }
+.home-edge::before { content: ''; position: absolute; inset: -5px 0; }
+.home-edge:focus-visible { outline-offset: -3px; }
+
+.home-away,
+.home-frame:has(~ * .home-corner[aria-expanded='true']) .home-edges > * { visibility: hidden; pointer-events: none; }
+
+@media (hover: hover) {
+  .home-corner:hover,
+  .home-back:hover { --chip: #3b2822; }
+}
+
+.home-corner { height: 44px; min-width: 44px; justify-content: center; border-radius: 12px; }
+.home-corner[aria-expanded='true'] { --chip: #3b2822; }
+/* The way back from the strips on New. As slim as a waiting name, with the same 44 pixels to touch. */
+.home-back { position: absolute; top: 10px; left: 10px; height: 34px; gap: 6px; padding: 0 12px 0 10px; font-size: 13px; }
+.home-back::before { content: ''; position: absolute; inset: -5px; }
+.home-follow { --chip: #593426; padding: 0 16px; color: #ffe6c2; font-weight: 600; }
+
+@media (prefers-reduced-motion: reduce) {
+  .home-chip, .home-chip svg, .home-label::after { transition: none; }
+}
+
+.home-note {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  max-width: min(460px, 100% - 60px);
+  padding: 6px 8px 6px 14px;
+  border-radius: 12px;
+  background: #151525;
+  box-shadow: 0 3px 10px #06081166, inset 0 0 0 1px #ffcb8a66;
+  color: #fff4dc;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.home-note button { flex: none; min-height: 32px; padding: 0 11px; border-radius: 8px; background: #3b3040; cursor: pointer; }
+.home-note button:focus-visible { outline: 2px solid #ffd79c; }

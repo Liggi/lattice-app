@@ -107,6 +107,11 @@ function readDispatches(): NonNullable<typeof dispatchCache> {
  */
 export type WorkerTaskAt = (sessionId: string, at: number) => string | null;
 
+/** Everything each worker was sent to do, oldest first. The same task twice running is one: a move writes it again. */
+export function dispatchedTasksOf(worker: string): Array<{ at: number; task: string }> {
+  return (readDispatches().history.get(worker) ?? []).filter(({ task }, i, all) => task !== all[i - 1]?.task);
+}
+
 /** Reads the dispatch events once and answers `WorkerTaskAt` from them. */
 export function dispatchedTaskLookup(): WorkerTaskAt {
   const { history } = readDispatches();

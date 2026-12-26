@@ -94,7 +94,7 @@ export interface LatticeComposerProps {
   core?: {
     value?: string;
     onChange?: (value: string) => void;
-    /** Lattice submit signature (flat args for backward compatibility). */
+    /** Lattice submit signature (flat args for backward compatibility). Resolve false to have the draft put back. */
     onSubmit: (
       message: string,
       workingDirectory?: string,
@@ -103,7 +103,7 @@ export interface LatticeComposerProps {
       attachments?: ContentBlockParam[],
       effort?: string,
       pastes?: PastedSpan[],
-    ) => void | Promise<void>;
+    ) => void | Promise<boolean | void>;
     placeholder?: string;
     isLoading?: boolean;
     disabled?: boolean;

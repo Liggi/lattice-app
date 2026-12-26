@@ -46,18 +46,37 @@ test.describe('Scrolling up into a long reply whose paragraphs all open alike', 
     const list = page.getByTestId('message-list');
     await expect(list).toBeVisible();
     await expect(page.getByText(/w0259/)).toBeAttached();
-    expect(await list.evaluate((element) => element.scrollTop)).toBe(0);
+    expect(await list.evaluate((element) => element.scrollTop + element.clientHeight - element.scrollHeight)).toBe(0);
     await expect(page.getByText(/w0120\b/)).toHaveCount(0);
     let release: () => void = () => {};
     const held = new Promise<void>((resolve) => { release = resolve; });
     await page.route(/\/history\?/, async (route) => { await held; await route.continue(); });
+
+    // Still a full screen away from the edge, the trip for the next
+    // page should already be under way. Hold it until we reach the edge.
+    const started = page.waitForRequest(/\/history\?.*completeText=1/);
+    // Resize after the browser's scroll-event phase so layout observes
+    // the new position before the first scroll event reaches the list.
+    await list.evaluate(element => new Promise<void>(resolve => {
+      requestAnimationFrame(() => {
+        element.scrollTop = element.clientHeight;
+        element.style.height = `${element.clientHeight - 1}px`;
+        resolve();
+      });
+    }));
+    await list.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+    expect(await list.evaluate(element => element.scrollTop < 2 * element.clientHeight)).toBe(true);
+    await started;
+    expect(await list.evaluate(element =>
+      element.scrollTop,
+    )).toBeGreaterThan(200);
 
     const box = (await list.boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     for (let index = 0; index < 150; index++) {
       await page.mouse.wheel(0, -60);
       await page.waitForTimeout(16);
-      if (await list.evaluate((element) => element.scrollHeight - element.clientHeight + element.scrollTop < 2)) break;
+      if (await list.evaluate((element) => element.scrollTop < 2)) break;
     }
     await page.waitForTimeout(300);
     // Rest with a repeated paragraph a third of the way down, where the list

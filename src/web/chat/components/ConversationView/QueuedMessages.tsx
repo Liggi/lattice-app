@@ -1,4 +1,4 @@
-import React, { type JSX, type RefObject, useRef } from 'react';
+import React, { type JSX, type RefObject, useLayoutEffect, useRef } from 'react';
 import type { PendingInput } from '../../hooks/useHarnessSession';
 import { AgentMessage } from '../MessageList/AgentMessage';
 import { UserMessageBody, attachmentMedia, isAttachmentBlock } from '../MessageList/MessageItem';
@@ -31,6 +31,9 @@ export function QueuedMessages({ messages, peel = false }: QueuedMessagesProps):
 }
 
 function QueuedList({ messages, queue }: { messages: PendingInput[]; queue: RefObject<HTMLDivElement | null> }): JSX.Element {
+  // One the user has just sent is shown at its end, where they stopped writing.
+  const last = messages.at(-1), own = last?.attribution ? undefined : last?.inputEvent.seq;
+  useLayoutEffect(() => { if (own !== undefined && queue.current) queue.current.scrollTop = queue.current.scrollHeight; }, [own, queue]);
   return (
     <div ref={queue} data-testid="queued-messages" className="w-full max-w-3xl px-4 mb-2 max-h-[30vh] overflow-y-auto tk-scroll-fade">
       {messages.map((pm) => {
@@ -43,7 +46,7 @@ function QueuedList({ messages, queue }: { messages: PendingInput[]; queue: RefO
               <AgentMessage attribution={pm.attribution} text={pm.text} media={media} />
             ) : (
               <div className="flex justify-end w-full my-1">
-                <div data-peel className="max-w-[85%] min-w-[100px] rounded-lg bg-surface px-3.5 py-2.5 text-sm leading-[1.55] text-fg">
+                <div data-peel className="max-w-[85%] min-w-[100px] has-[[data-solo-emoji]]:min-w-0 rounded-lg bg-surface px-3.5 py-2.5 text-sm leading-[1.55] text-fg">
                   <UserMessageBody text={pm.text ?? ''} pastes={pm.pastes} media={media} />
                 </div>
               </div>

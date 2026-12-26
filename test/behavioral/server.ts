@@ -7,6 +7,10 @@
  * + claude-stub.mjs executable pair. The stub-equivalent process stays alive
  * across turns, enabling multi-turn behavioral contract testing via API +
  * Playwright.
+ *
+ * test/browser starts one of these for each of its workers, with:
+ *   TEST_AGENTS=puppets  agents that act only when told to (puppets.ts)
+ *   TEST_DIST=<folder>   the client build to serve, instead of dist/web
  */
 
 import * as fs from 'fs';
@@ -29,6 +33,8 @@ process.env.HOME = TEST_HOME;
 process.env.LATTICE_CONFIG_DIR = path.join(TEST_HOME, '.lattice');
 process.env.NODE_ENV = 'test';
 process.env.LOG_LEVEL = process.env.BEHAVIORAL_LOG_LEVEL ?? 'warn';
+// Scripted agents ask through the real route, whose check of a card would otherwise call a model with the developer's key.
+delete process.env.ANTHROPIC_API_KEY;
 
 // Isolate harness init from prod daemon socket.
 process.env.LATTICE_DAEMON_SOCKET = TEST_DAEMON_SOCKET;
@@ -56,8 +62,10 @@ fs.writeFileSync(
 // so staleness fails loudly instead of silently testing the wrong code.
 // =============================================================================
 
+const distWebPath = process.env.TEST_DIST ?? path.join(process.cwd(), 'dist', 'web');
+
 if (process.env.BEHAVIORAL_ALLOW_STALE_DIST !== '1') {
-  const distIndex = path.join(process.cwd(), 'dist', 'web', 'index.html');
+  const distIndex = path.join(distWebPath, 'index.html');
   const srcWebDir = path.join(process.cwd(), 'src', 'web');
   if (!fs.existsSync(distIndex)) {
     console.error(
@@ -98,8 +106,13 @@ const { ConversationService } = await import('../../src/services/sessions/conver
 const { SessionInfoService } = await import('../../src/services/sessions/session-info-service.js');
 const { InsightsEngine } = await import('../../src/services/insights/insights-engine.js');
 const { TurnRepository } = await import('../../src/services/sessions/turn-repository.js');
+const { claudePlanUsage } = await import('../../src/services/infrastructure/claude-plan-usage.js');
+const { geminiPlanUsage } = await import('../../src/services/infrastructure/gemini-plan-usage.js');
 const { CassetteAdapter } = await import('@liggi/agent-ui-harness/server');
 const { ScenarioProcessAdapter } = await import('./scenario-process-adapter.js');
+const { PuppetAdapter, puppets } = await import('./puppets.js');
+const { PACE } = await import('../../src/utils/worker-stations.js');
+const { getWorkerActivityService } = await import('../../src/services/sessions/worker-activity.js');
 const { ProcessDaemon } = await import('../../src/process-daemon/process-daemon.js');
 const { daemonIdentity, loadClaudeEnvOverrides } = await import('../../src/process-daemon/daemon-identity.js');
 
@@ -132,7 +145,6 @@ const express = await import('express');
 const app = server.getApp();
 
 // Serve built static files
-const distWebPath = path.join(process.cwd(), 'dist', 'web');
 const indexPath = path.join(distWebPath, 'index.html');
 
 if (!fs.existsSync(indexPath)) {
@@ -144,6 +156,11 @@ const distRouter = express.Router();
 distRouter.use(express.default.static(distWebPath));
 app.use(distRouter);
 
+// The header asks for each plan's usage, and reading Claude's runs the real CLI.
+for (const plan of [claudePlanUsage, geminiPlanUsage]) {
+  (plan as any).get = async () => ({ state: 'unavailable', reason: 'Not read in tests', checkedAt: Date.now() });
+}
+
 // Stub expensive polling endpoints
 app.get('/api/system/commands', (_req: any, res: any) => res.json({ commands: [] }));
 
@@ -153,6 +170,61 @@ app.get('/api/system/commands', (_req: any, res: any) => res.json({ commands: []
 
 const cassettesDir = path.join(process.cwd(), 'test', 'behavioral', 'cassettes');
 let originalAdapter: any = null; // Stashed when cassette is active
+
+// One step for the scripted agent in this session (TEST_AGENTS=puppets).
+app.post('/api/test/act/:sessionId', (req: any, res: any) => {
+  const puppet = puppets.get(req.params.sessionId);
+  if (!puppet) {
+    res.status(404).json({ error: `No scripted agent for ${req.params.sessionId}` });
+    return;
+  }
+  puppet.act(req.body);
+  res.json({ ok: true });
+});
+
+// A question of the agent's to the user, as `lattice ask` puts it.
+app.post('/api/test/ask/:sessionId', async (req: any, res: any) => {
+  try {
+    const { question, options } = req.body as { question: string; options: string[] };
+    const { recordCodexQuestion } = await import('../../src/services/sessions/decisions.js');
+    await recordCodexQuestion(req.params.sessionId, { id: `asked-${Date.now()}`, shownAtOnce: true, question, options: options.map((label) => ({ label })) });
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('[behavioral] Ask error:', error);
+    res.status(500).json({ error: String(error) });
+  }
+});
+
+// How long new work goes on before a worker walks to a place for it. Without a number, the app's own.
+const realPace = { ...PACE };
+app.post('/api/test/walks-after', (req: any, res: any) => {
+  const { ms } = req.body as { ms?: number };
+  Object.assign(PACE, ms === undefined ? realPace : { lasts: ms, stays: ms });
+  res.json({ ok: true });
+});
+
+// What a model writes in the real app: a conversation's name, and the line on a worker's card.
+app.post('/api/test/describe/:sessionId', async (req: any, res: any) => {
+  try {
+    const { sessionId } = req.params;
+    const { name, line, coordinator } = req.body as { name?: string; line?: string; coordinator?: string };
+    const sessionInfo = SessionInfoService.getInstance();
+    if (name) await sessionInfo.updateSessionInfo(sessionId, { custom_name: name });
+    if (line) {
+      if (!coordinator) throw new Error('A line on a worker\'s card needs its coordinator');
+      const db = (sessionInfo as any).db;
+      const { seq } = db.prepare("SELECT MAX(seq) seq FROM harness_events WHERE session_id = ? AND type = 'input:sent'").get(sessionId);
+      if (seq === null) throw new Error(`${sessionId} has not been sent anything yet`);
+      db.prepare('INSERT OR REPLACE INTO worker_activity (worker, coordinator, text, turn_seq, evidence_seq, model, at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(sessionId, coordinator, line, seq, seq, 'test', new Date().toISOString());
+      getWorkerActivityService().emit('changed', { coordinator, worker: sessionId });
+    }
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('[behavioral] Describe error:', error);
+    res.status(500).json({ error: String(error) });
+  }
+});
 
 // Set cassette for next spawn — replaces the ProcessAdapter with CassetteAdapter
 app.post('/api/test/set-cassette', (req: any, res: any) => {
@@ -256,9 +328,10 @@ app.post('/api/test/reset', async (_req: any, res: any) => {
 // Seed a conversation (creates conv record + segment so harness /start can resolve it)
 app.post('/api/test/seed-conversation', async (req: any, res: any) => {
   try {
-    const { provider, workingDirectory } = req.body as {
+    const { provider, workingDirectory, coordinator } = req.body as {
       provider?: string;
       workingDirectory?: string;
+      coordinator?: boolean;
     };
 
     const convService = ConversationService.getInstance();
@@ -279,6 +352,7 @@ app.post('/api/test/seed-conversation', async (req: any, res: any) => {
       workingDirectory: cwd,
       providerSessionId,
       initialPrompt: '[test] seeded conversation',
+      coordinator,
     });
 
     // The sidebar query JOINs conversations with sessions — without a sessions row
@@ -296,10 +370,12 @@ app.post('/api/test/seed-conversation', async (req: any, res: any) => {
 // Inject a message directly into harness event storage
 app.post('/api/test/inject-message', (req: any, res: any) => {
   try {
-    const { sessionId, role, content } = req.body as {
+    // `extra` adds to the event's data, such as a question's options.
+    const { sessionId, role, content, extra } = req.body as {
       sessionId: string;
       role: string;
       content: string;
+      extra?: Record<string, unknown>;
       timestamp?: string;
     };
 
@@ -321,9 +397,14 @@ app.post('/api/test/inject-message', (req: any, res: any) => {
     // back to a direct storage write only when there's no in-memory session
     // (e.g. post-destroy / post-restart fixtures).
     const log = sm.getLog(sessionId);
-    const type = role === 'user' ? 'input:sent' : 'content';
-    const data =
-      role === 'user'
+    const type = role === 'question' ? 'decision:asked' : role === 'user' ? 'input:sent' : role === 'worker' ? 'worker:reported' : role === 'agent' ? 'input:queued' : 'content';
+    const data = role === 'question'
+      ? { id: `question-${storage.count(sessionId)}`, question: content, requestKind: 'info', options: [], ...extra }
+      : role === 'worker'
+        ? { model: null, text: content, ...extra }
+      : role === 'agent'
+        ? { id: `agent-${storage.count(sessionId)}`, source: 'agent', text: content, ...extra }
+      : role === 'user'
         ? { text: content }
         : { blocks: [{ type: 'text', text: content }] };
 
@@ -471,7 +552,7 @@ app.post('/api/test/kill-session/:sessionId', (req: any, res: any) => {
 app.post('/api/test/inject-events/:sessionId', async (req: any, res: any) => {
   try {
     const { sessionId } = req.params;
-    const { count } = req.body as { count: number };
+    const { count, reply } = req.body as { count: number; reply?: boolean };
     if (!count || count < 1) {
       res.status(400).json({ error: 'count required (positive integer)' });
       return;
@@ -505,8 +586,11 @@ app.post('/api/test/inject-events/:sessionId', async (req: any, res: any) => {
             nextSeq + i,
             'padding-run',
             now + i,
-            'turn:end',
-            JSON.stringify({ reason: 'padding' }),
+            reply ? 'content' : 'turn:end',
+            JSON.stringify(reply ? {
+              messageId: 'codex-long-reply',
+              blocks: [{ type: 'text', text: `w${String(i).padStart(4, '0')}${i % 80 === 79 ? '\n\n' : ' '}` }],
+            } : { reason: 'padding' }),
             null,
           );
         }
@@ -562,8 +646,9 @@ if (!harnessRuntime) {
 }
 
 // Pin adapter — replaces daemon/SDK routing; cassette-swap stashes/restores this.
-(harnessRuntime.sessionManager as any).adapter = new ScenarioProcessAdapter();
-console.log('[behavioral] ScenarioProcessAdapter installed as session manager adapter');
+const adapter = process.env.TEST_AGENTS === 'puppets' ? new PuppetAdapter() : new ScenarioProcessAdapter();
+(harnessRuntime.sessionManager as any).adapter = adapter;
+console.log(`[behavioral] ${adapter.constructor.name} installed as session manager adapter`);
 
 // SPA catch-all
 const routerStack = (app as any)._router?.stack;
@@ -591,3 +676,5 @@ const shutdown = async () => {
 
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
+// Started by a check with a channel to it: stop when that process ends, even if it was killed.
+process.on('disconnect', shutdown);

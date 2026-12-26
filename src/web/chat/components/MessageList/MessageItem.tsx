@@ -6,7 +6,7 @@ import { Code, Lightbulb, AlertTriangle, Copy, Check, FileText, Image, Loader2, 
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { mathRehypePlugins, remarkMathSafe } from '../../utils/markdown-math';
-import { remarkSlackBullets } from '../../utils/slack-bullets';
+import { remarkChatBreaks } from '../../utils/markdown-breaks';
 import { AgentMessage } from './AgentMessage';
 import { JsonViewer } from '../JsonViewer/JsonViewer';
 import { MarkdownTable, ToolUseRenderer, type BackgroundTaskState } from '@liggi/agent-ui-toolkit';
@@ -14,6 +14,7 @@ import { LazyCodeHighlight } from '../CodeHighlight';
 import { CodeCopyButton } from './CodeCopyButton';
 import { cn } from '@/web/chat/lib/utils';
 import { ViewableImage } from './ImageViewer';
+import { useReservedSize } from './use-reserved-size';
 import { MissingImage } from './MissingImage';
 import { DiagramBlock, DiagramStreamingContext } from './DiagramBlock';
 import type { ChatMessage, ToolResult, QuestionRequest, DisplayContentBlock } from '../../types';
@@ -24,12 +25,13 @@ import { parseAnnotatedMessage } from '../../utils/annotations-format';
 import { parseScreenshotQuote } from '../../utils/image-note-crop';
 import { GalleryBlock } from './GalleryBlock';
 import { hasVisibleText } from '../../utils/blank-text';
+import { isSoloEmoji, SOLO_EMOJI_SIZE } from '../../utils/solo-emoji';
 import { AnnotatedUserMessage } from './AnnotatedUserMessage';
 import { UserText } from './UserText';
 import type { PastedSpan } from '@liggi/agent-ui-harness/protocol';
 import { AttachedText } from './AttachedText';
 import { isAttachedTextFileBlock, parseAttachedTextFile } from '@/constants/attached-text-file';
-import { isSavedImageNoteBlock } from '@/constants/saved-image-note';
+import { typedText } from '../../utils/typed-text';
 // import type { ContentBlockParam } from '@anthropic-ai/sdk/resources/messages/messages';
 
 interface MessageItemProps {
@@ -41,6 +43,8 @@ interface MessageItemProps {
   isFirstInGroup?: boolean;
   isLastInGroup?: boolean;
   isStreaming?: boolean;
+  /** The agent may still be adding to this message: it is the thread's newest, and the turn is running. */
+  isBeingWritten?: boolean;
   currentQuestionRequest?: QuestionRequest | null;
   onAnswerQuestion?: (questionId: string, answers: Record<string, string>) => void;
   onPlanApprove?: () => void | Promise<void>;
@@ -64,7 +68,7 @@ export function isAttachmentBlock(block: { type: string; text?: string }): boole
  * block shown as passage and note. The thread and the queue above the composer
  * both draw it, so a message looks the same before and after it is taken in.
  */
-export function UserMessageBody({ text, pastes, media }: { text: string; pastes?: readonly PastedSpan[]; media?: React.ReactNode[] }): JSX.Element {
+export function UserMessageBody({ text, pastes, media, fold }: { text: string; pastes?: readonly PastedSpan[]; media?: React.ReactNode[]; fold?: boolean }): JSX.Element {
   const content = text.trim();
   // Pasted stretches count back from the end of the text, so trimming its end moves them.
   const trimmedFromEnd = text.length - text.trimEnd().length;
@@ -87,8 +91,10 @@ export function UserMessageBody({ text, pastes, media }: { text: string; pastes?
       )}
       {annotated ? (
         <AnnotatedUserMessage parsed={annotated} images={images} />
+      ) : isSoloEmoji(content) && !media?.length && !pastes?.length ? (
+        <div data-solo-emoji className={SOLO_EMOJI_SIZE}>{content}</div>
       ) : content ? (
-        <UserText text={content} pastes={trimmedPastes} />
+        <UserText text={content} pastes={trimmedPastes} fold={fold} />
       ) : null}
     </>
   );
@@ -354,9 +360,11 @@ function MessageActions({ messageId, text, reaction }: { messageId: string; text
   );
 }
 
-const ContentWithInsights = React.memo(function ContentWithInsights({ text, markdownComponents }: {
+const ContentWithInsights = React.memo(function ContentWithInsights({ text, markdownComponents, soloEmoji = false }: {
   text: string;
   markdownComponents: Record<string, React.ComponentType<MarkdownComponentProps>>;
+  /** The text is one emoji, drawn large. */
+  soloEmoji?: boolean;
 }): JSX.Element {
   const blocks = parseInsightBlocks(text);
 
@@ -365,7 +373,10 @@ const ContentWithInsights = React.memo(function ContentWithInsights({ text, mark
   // 68ch reading measure; tables span the message column, like worker reports.
   return (
     <div>
-      <div className="prose max-w-none text-sm leading-[1.55] dark:prose-invert [&>*]:max-w-[68ch] [&>[data-md-table]]:max-w-none [&>.katex-display]:max-w-full">
+      <div
+        data-solo-emoji={soloEmoji || undefined}
+        className={`prose max-w-none ${soloEmoji ? SOLO_EMOJI_SIZE : 'text-sm leading-[1.55]'} dark:prose-invert [&>*]:max-w-[68ch] [&>[data-md-table]]:max-w-none [&>.katex-display]:max-w-full`}
+      >
         {blocks.map((block, idx) => {
           if (block.type === 'insight') {
             return (
@@ -375,13 +386,13 @@ const ContentWithInsights = React.memo(function ContentWithInsights({ text, mark
                   Insight
                 </div>
                 <div className="prose max-w-none text-sm leading-[1.55] dark:prose-invert">
-                  <ReactMarkdown remarkPlugins={[remarkGfm, remarkMathSafe, remarkSlackBullets]} rehypePlugins={mathRehypePlugins} components={markdownComponents}>{block.content}</ReactMarkdown>
+                  <ReactMarkdown remarkPlugins={[remarkGfm, remarkMathSafe, remarkChatBreaks]} rehypePlugins={mathRehypePlugins} components={markdownComponents}>{block.content}</ReactMarkdown>
                 </div>
               </div>
             );
           }
           return (
-            <ReactMarkdown key={idx} remarkPlugins={[remarkGfm, remarkMathSafe, remarkSlackBullets]} rehypePlugins={mathRehypePlugins} components={markdownComponents}>{block.content}</ReactMarkdown>
+            <ReactMarkdown key={idx} remarkPlugins={[remarkGfm, remarkMathSafe, remarkChatBreaks]} rehypePlugins={mathRehypePlugins} components={markdownComponents}>{block.content}</ReactMarkdown>
           );
         })}
       </div>
@@ -608,10 +619,11 @@ export const markdownComponents: Record<string, React.ComponentType<MarkdownComp
 function MarkdownImage({ src, alt }: { src?: string; alt?: string }): JSX.Element {
   const url = localImageUrl(src, React.useContext(ImageVersionContext));
   const [failed, setFailed] = useState(false);
+  const reserved = useReservedSize(url);
   if (failed) return <MissingImage alt={alt} />;
   return (
     <ViewableImage src={url} alt={alt ?? ''} className="not-prose inline-block my-1 max-w-full cursor-zoom-in">
-      <picture>
+      <picture data-loading={!reserved.loaded || undefined}>
         {url?.startsWith('/api/images?') && /\.png$/i.test(src ?? '') && (
           <source media="(max-width: 639px)" srcSet={`${url}&variant=phone`} />
         )}
@@ -619,6 +631,8 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }): JSX.Elemen
           src={url}
           alt={alt ?? ''}
           loading="lazy"
+          style={reserved.style}
+          onLoad={reserved.onLoad}
           onError={() => setFailed(true)}
           className="block max-w-full h-auto max-h-[70vh] rounded-md border border-line"
         />
@@ -662,6 +676,7 @@ export function MessageItem({
   isFirstInGroup: _isFirstInGroup = true,
   isLastInGroup: _isLastInGroup = true,
   isStreaming = false,
+  isBeingWritten = false,
   currentQuestionRequest,
   onAnswerQuestion,
   onPlanApprove,
@@ -674,6 +689,10 @@ export function MessageItem({
   // Only blocks that first appear while streaming should animate in;
   // blocks that existed before streaming starts (previous turns) must not.
   const mountedWhileStreaming = useRef(isStreaming);
+  // A reply can open with an emoji and go on, so one is drawn large only once
+  // the message is finished, and it stays large when the next turn starts.
+  const [isFinished, setIsFinished] = useState(!isBeingWritten);
+  if (!isFinished && !isBeingWritten) setIsFinished(true);
 
   const _inlineToolResults = useMemo<Record<string, ToolResult>>(() => {
     if (!Array.isArray(message.content)) {
@@ -699,13 +718,7 @@ export function MessageItem({
 
   // Handle user messages
   if (message.type === 'user') {
-    // Extract the typed text: not attached files, nor the note telling a
-    // coordinator where its images were saved.
-    const rawContent = typeof message.content === 'string'
-      ? message.content
-      : Array.isArray(message.content)
-        ? message.content.filter((block: { type: string; text?: string }) => block.type === 'text' && !isAttachedTextFileBlock(block) && !isSavedImageNoteBlock(block)).map((block: { type: string; text?: string }) => block.text || '').join('\n')
-        : '';
+    const rawContent = typedText(message.content);
 
     const content = rawContent.trim();
 
@@ -762,7 +775,7 @@ export function MessageItem({
 
     return (
       <div className="flex justify-end w-full my-1" data-testid="user-message">
-        <div className="max-w-[85%] min-w-[100px]">
+        <div className="max-w-[85%] min-w-[100px] has-[[data-solo-emoji]]:min-w-0">
           {/* The agent's reactions sit in the bubble's bottom-right corner, which is cut away around them. */}
           <AgentReactedBubble messageId={message.messageId} className="group/user w-full">
             <UserMessageBody text={rawContent} pastes={message.pastes} media={mediaNodes} />
@@ -783,13 +796,14 @@ export function MessageItem({
     const reaction: ReactionTarget | undefined = reactable && messageText.trim()
       ? { messageId: message.messageId, excerpt: firstLine(messageText) }
       : undefined;
+    const soloEmoji = isFinished && isSoloEmoji(messageText);
 
     const renderContent = () => {
       if (typeof message.content === 'string') {
         return (
           <div>
             <ImageVersionContext.Provider value={message.messageId}>
-              <ContentWithInsights text={message.content} markdownComponents={markdownComponents} />
+              <ContentWithInsights text={message.content} markdownComponents={markdownComponents} soloEmoji={soloEmoji} />
             </ImageVersionContext.Provider>
           </div>
         );
@@ -830,7 +844,7 @@ export function MessageItem({
             elements.push(
               <div key={blockId}>
                 <ImageVersionContext.Provider value={message.messageId}>
-                  <ContentWithInsights text={displayText} markdownComponents={markdownComponents} />
+                  <ContentWithInsights text={displayText} markdownComponents={markdownComponents} soloEmoji={soloEmoji} />
                 </ImageVersionContext.Provider>
               </div>
             );

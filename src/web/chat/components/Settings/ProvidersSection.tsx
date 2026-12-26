@@ -1,15 +1,18 @@
 /* oxlint-disable react-doctor/no-cascading-set-state, react-doctor/no-giant-component, react-doctor/prefer-useReducer, react-doctor/no-render-in-render, react-doctor/no-effect-event-handler */
-import React, { type JSX, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { type JSX, lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, ExternalLink, Loader2, LogIn } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { parseJson } from '../../../../utils/json.js';
 import { PROVIDER_SIGN_IN_QUERY_KEY } from '../../hooks/useProviderSignIn';
 import { api } from '../../services/api';
-import { ClaudeLoginTerminal, type LoginAttemptState } from './ClaudeLoginTerminal';
+import type { LoginAttemptState } from './ClaudeLoginTerminal';
 import { SecretKeyRow } from './SecretKeyRow';
 import { useInklingStatus } from '../../hooks/useInklingStatus';
 import { ModelMark } from '../Composer/ModelMark';
 import { BTN, ErrorText, INPUT, MoreMenu, Segmented, SettingsGroup, SettingsRow, StatusLine, type StatusTone } from './settings-ui';
+
+/** Fetched when sign-in opens: it brings a terminal emulator with it. */
+const ClaudeLoginTerminal = lazy(() => import('./ClaudeLoginTerminal').then((module) => ({ default: module.ClaudeLoginTerminal })));
 
 /** What `GET /api/provider-auth/antigravity/status` answers. */
 interface GoogleStatus {
@@ -452,7 +455,11 @@ export function ProvidersSection(): JSX.Element {
               Signed in
             </p>
           )}
-          {claudeSignInOpen && <ClaudeLoginTerminal onFinished={onClaudeSignInFinished} onCancelled={onClaudeSignInCancelled} />}
+          {claudeSignInOpen && (
+            <Suspense fallback={null}>
+              <ClaudeLoginTerminal onFinished={onClaudeSignInFinished} onCancelled={onClaudeSignInCancelled} />
+            </Suspense>
+          )}
         </SettingsRow>
 
         <SettingsRow

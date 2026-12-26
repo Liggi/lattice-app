@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import type { Logger } from '../infrastructure/logger.js';
 import { ensureHarnessEventsSchema } from '../../harness/sqlite-event-storage.js';
+import { nameNew } from './people-names.js';
 
 export function runSessionInfoSchemaBootstrap(
   db: Database.Database,
@@ -34,6 +35,9 @@ class SessionInfoSchemaBootstrapRunner {
     this.createAnalysisAndEventsSchema();
     this.createContextTransfersAndQueueSchema();
     this.createKnowledgeMapSchema();
+    this.createProjectPlacesSchema();
+    this.createCharactersSchema();
+    this.createPeopleSchema();
   }
 
   private createSessionsAndMetadataSchema(): void {
@@ -398,6 +402,27 @@ class SessionInfoSchemaBootstrapRunner {
       );
       CREATE INDEX IF NOT EXISTS idx_worker_wait_phrase_coordinator
         ON worker_wait_phrase(coordinator);
+
+      -- Where each worker is in the harbour and on the Moon, so that every
+      -- device finds it at the same place; see services/sessions/worker-stations.ts.
+      -- look is who it is drawn as and place where its work has put it, each
+      -- 1 to 12. The rest is how far that has been worked out: seq is the last
+      -- event of the worker's taken in. Times are milliseconds. One row per
+      -- worker, replaced in place.
+      CREATE TABLE IF NOT EXISTS worker_stations (
+        worker TEXT PRIMARY KEY,
+        coordinator TEXT NOT NULL,
+        look INTEGER NOT NULL,
+        place INTEGER NOT NULL,
+        here INTEGER NOT NULL,
+        since INTEGER NOT NULL,
+        step TEXT,
+        doing TEXT,
+        doing_since INTEGER NOT NULL,
+        seq INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_worker_stations_coordinator
+        ON worker_stations(coordinator);
     `);
   }
 
@@ -483,6 +508,177 @@ class SessionInfoSchemaBootstrapRunner {
       );
       CREATE INDEX IF NOT EXISTS idx_km_exchanges_article ON km_exchanges(article_id, created_at);
     `);
+  }
+
+  /**
+   * The land, the animal and the crew each conversation has in the harbour and
+   * on the Moon; see services/sessions/project-places.ts. A row is written once
+   * and never changed. A worker has none: its chat is a corner of its project's
+   * place. On its own, because the scenes do without places and nothing else
+   * uses them: the server starts even if this can't be made.
+   */
+  private createProjectPlacesSchema(): void {
+    try {
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS project_places (
+          conversation_id TEXT PRIMARY KEY,
+          country TEXT NOT NULL,
+          dweller TEXT NOT NULL,
+          crew INTEGER NOT NULL,
+          given_at INTEGER NOT NULL
+        );
+      `);
+    } catch (error) {
+      this.logger.warn('Could not make the table of project places', { error });
+    }
+  }
+
+  /**
+   * Each character's habit, and the exchange their keepsake is from; see
+   * services/sessions/characters.ts. `read_to` is how much of the log has been
+   * looked through for one. On its own for the same reason as the places.
+   */
+  private createCharactersSchema(): void {
+    try {
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS characters (
+          conversation_id TEXT PRIMARY KEY,
+          habit TEXT NOT NULL,
+          kept_because TEXT,
+          kept_seq INTEGER,
+          kept_at INTEGER,
+          read_to INTEGER NOT NULL
+        );
+      `);
+    } catch (error) {
+      this.logger.warn('Could not make the table of characters', { error });
+    }
+  }
+
+  /**
+   * Who each character is, whichever conversations they have been in, and what
+   * they know; see services/sessions/people.ts and knowledge.ts. A sitting is
+   * one conversation with somebody. `character_forgotten` holds hashes of what
+   * the user had forgotten, so that it isn't learned again, and none of the
+   * words. On its own for the same reason as the places.
+   */
+  private createPeopleSchema(): void {
+    try {
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS character_people (
+          character_id TEXT PRIMARY KEY,
+          habit TEXT NOT NULL,
+          look INTEGER,
+          met_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_character_people_habit ON character_people(habit);
+        CREATE TABLE IF NOT EXISTS character_sittings (
+          conversation_id TEXT PRIMARY KEY,
+          character_id TEXT NOT NULL,
+          began_at INTEGER NOT NULL,
+          away_since INTEGER,
+          because TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_character_sittings_character ON character_sittings(character_id, began_at);
+        CREATE TABLE IF NOT EXISTS character_items (
+          item_id TEXT PRIMARY KEY,
+          character_id TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          text TEXT NOT NULL,
+          because TEXT,
+          scope TEXT NOT NULL,
+          widened INTEGER NOT NULL DEFAULT 0,
+          project_id TEXT NOT NULL,
+          repo TEXT,
+          hidden INTEGER NOT NULL DEFAULT 0,
+          ref_path TEXT,
+          ref_url TEXT,
+          ref_repo TEXT,
+          ref_within TEXT,
+          ref_title TEXT,
+          seen TEXT,
+          corrected INTEGER NOT NULL DEFAULT 0,
+          retired_at INTEGER,
+          retired_because TEXT,
+          replaced_by TEXT,
+          forgotten_at INTEGER,
+          learned_at INTEGER NOT NULL,
+          learned_in TEXT NOT NULL,
+          learned_seq INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          used_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_character_items_project ON character_items(project_id, character_id);
+        CREATE INDEX IF NOT EXISTS idx_character_items_scope ON character_items(scope, repo);
+        CREATE INDEX IF NOT EXISTS idx_character_items_character ON character_items(character_id);
+        CREATE INDEX IF NOT EXISTS idx_character_items_replaced ON character_items(replaced_by) WHERE replaced_by IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_character_items_forgotten ON character_items(forgotten_at) WHERE forgotten_at IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS character_item_sources (
+          item_id TEXT NOT NULL,
+          conversation_id TEXT NOT NULL,
+          seq INTEGER NOT NULL,
+          by_user INTEGER NOT NULL,
+          PRIMARY KEY (item_id, conversation_id, seq)
+        );
+        CREATE INDEX IF NOT EXISTS idx_character_item_sources_event ON character_item_sources(conversation_id, seq);
+        CREATE TABLE IF NOT EXISTS character_item_uses (
+          item_id TEXT NOT NULL,
+          conversation_id TEXT NOT NULL,
+          how TEXT NOT NULL,
+          seq INTEGER NOT NULL,
+          later INTEGER NOT NULL,
+          changed INTEGER NOT NULL,
+          at INTEGER NOT NULL,
+          PRIMARY KEY (item_id, conversation_id, how)
+        );
+        CREATE TABLE IF NOT EXISTS character_forgotten (
+          item_id TEXT NOT NULL,
+          key TEXT NOT NULL,
+          PRIMARY KEY (key, item_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_character_forgotten_item ON character_forgotten(item_id);
+        CREATE TABLE IF NOT EXISTS character_dropped (
+          character_id TEXT NOT NULL,
+          id TEXT NOT NULL,
+          PRIMARY KEY (character_id, id)
+        );
+        CREATE TABLE IF NOT EXISTS character_turns (
+          conversation_id TEXT NOT NULL,
+          seq INTEGER NOT NULL,
+          role TEXT NOT NULL,
+          ways TEXT NOT NULL,
+          at INTEGER NOT NULL,
+          PRIMARY KEY (conversation_id, seq)
+        );
+        CREATE INDEX IF NOT EXISTS idx_character_turns_role ON character_turns(role, at);
+        CREATE TABLE IF NOT EXISTS character_turns_read (
+          conversation_id TEXT PRIMARY KEY,
+          read_to INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS character_traits (
+          character_id TEXT NOT NULL,
+          trait TEXT NOT NULL,
+          place INTEGER NOT NULL,
+          seen INTEGER NOT NULL,
+          of INTEGER NOT NULL,
+          since INTEGER NOT NULL,
+          PRIMARY KEY (character_id, trait)
+        );
+      `);
+      const add = (table: string, column: string, type: string): void => {
+        if (!(this.db.pragma(`table_info(${table})`) as { name: string }[]).some(({ name }) => name === column)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+      };
+      add('character_people', 'name', 'TEXT');
+      add('character_items', 'said', 'TEXT');
+      add('character_items', 'lasting', 'INTEGER NOT NULL DEFAULT 0');
+      // NULLs are all different to a unique index, so whoever has no name yet is no trouble.
+      this.db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_character_people_name ON character_people(name COLLATE NOCASE)`);
+      nameNew(this.db);
+      // Checks are preferences now. One that was shared was the user's very words, and stays in its project unless they shared it themselves.
+      this.db.exec(`UPDATE character_items SET kind = 'preference', said = CASE WHEN scope = 'repo' AND widened = 0 AND corrected = 0 THEN text END, scope = CASE WHEN widened = 1 THEN scope ELSE 'project' END WHERE kind = 'check'`);
+    } catch (error) {
+      this.logger.warn('Could not make the tables of people and what they know', { error });
+    }
   }
 
   private runSchemaMigrations(): void {

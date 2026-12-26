@@ -46,4 +46,16 @@ describe('requested history and the client event cap', () => {
     state = live(state, 5001)
     expect(state.events).toHaveLength(MAX_CLIENT_EVENTS)
   })
+
+  it('keeps a reply whole when the cut lands in it, and lets it go once it is all past the cap', () => {
+    const reply = (from: number, to: number) => events(from, to).map((e) => ({ ...e, runId: 'r1', data: { messageId: 'long' } }) as SessionEvent)
+    let state: SessionReducerState = { events: [], lastSeq: 0, connected: true, lost: null, error: null, sessionId: 's1' }
+    state = sessionReducer(state, { type: 'RESET', events: [...events(1, 500), ...reply(501, 3500)], sessionId: 's1' })
+    state = live(state, 3501)
+    expect(state.events[0].seq).toBe(501)
+    expect(state.events.at(-1)!.seq).toBe(3501)
+    for (let seq = 3502; seq <= 3500 + MAX_CLIENT_EVENTS; seq++) state = live(state, seq)
+    expect(state.events[0].seq).toBe(3501)
+    expect(state.events).toHaveLength(MAX_CLIENT_EVENTS)
+  })
 })

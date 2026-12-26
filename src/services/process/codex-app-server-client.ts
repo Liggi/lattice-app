@@ -131,6 +131,8 @@ function modelProviderParam(model: string): { modelProvider?: string } {
 }
 
 export class CodexAppServerClient extends EventEmitter {
+  /** The threads opened here. They are its own for as long as it runs. */
+  readonly threads = new Set<string>();
   private child: ChildProcessWithoutNullStreams | null = null;
   private nextId = 1;
   private pending = new Map<number, PendingRpc>();
@@ -158,7 +160,7 @@ export class CodexAppServerClient extends EventEmitter {
   async startThread(options: CodexThreadStartOptions): Promise<CodexThreadStartResponse> {
     const provider = modelProviderParam(options.model);
     await this.ensureStarted();
-    return this.rpc<CodexThreadStartResponse>('thread/start', {
+    const started = await this.rpc<CodexThreadStartResponse>('thread/start', {
       model: options.model,
       ...provider,
       cwd: options.cwd,
@@ -169,12 +171,14 @@ export class CodexAppServerClient extends EventEmitter {
       config: { model_reasoning_effort: options.reasoningEffort },
       ...(options.serviceTier ? { serviceTier: options.serviceTier } : {}),
     });
+    this.threads.add(started.thread.id);
+    return started;
   }
 
   async resumeThread(threadId: string, options: CodexThreadStartOptions): Promise<CodexThreadResumeResponse> {
     const provider = modelProviderParam(options.model);
     await this.ensureStarted();
-    return this.rpc<CodexThreadResumeResponse>('thread/resume', {
+    const resumed = await this.rpc<CodexThreadResumeResponse>('thread/resume', {
       threadId,
       model: options.model,
       ...provider,
@@ -185,6 +189,8 @@ export class CodexAppServerClient extends EventEmitter {
       config: { model_reasoning_effort: options.reasoningEffort },
       ...(options.serviceTier ? { serviceTier: options.serviceTier } : {}),
     });
+    this.threads.add(threadId);
+    return resumed;
   }
 
   async startTurn(options: CodexTurnStartOptions): Promise<CodexTurnStartResponse> {
@@ -562,7 +568,14 @@ const clients = new Map<string, CodexAppServerClient>();
  */
 const COORDINATOR_LAUNCH_CONFIG = ['-c', 'agents.max_depth=0'];
 
-export function getCodexAppServerClient(workspaceKey: string, cwd: string, options: { coordinator?: boolean } = {}): CodexAppServerClient {
+/**
+ * The app-server for a thread. One that has the thread open already is the
+ * only one that can use it: Codex refuses it to any other ("already has an
+ * active writer") until that one exits, or a minute after `thread/unsubscribe`,
+ * which nothing here sends (0.177.1). This matters for a session made a project after its thread was opened.
+ */
+export function getCodexAppServerClient(workspaceKey: string, cwd: string, options: { coordinator?: boolean; threadId?: string } = {}): CodexAppServerClient {
+  for (const client of clients.values()) if (options.threadId && client.threads.has(options.threadId)) return client;
   const key = options.coordinator ? `coordinator:${workspaceKey}` : workspaceKey;
   const existing = clients.get(key);
   if (existing) return existing;

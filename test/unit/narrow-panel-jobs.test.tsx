@@ -23,7 +23,7 @@ vi.mock('../../src/web/chat/contexts/ActivityStreamContext.js', () => ({
 
 const { NarrowPanel } = await import('../../src/web/chat/components/InsightsPanel/NarrowPanel.js');
 const { StateOfPlaySection } = await import('../../src/web/chat/components/InsightsPanel/StateOfPlaySection.js');
-const { jobStatus } = await import('../../src/web/chat/components/ConversationView/RunningJobsStrip.js');
+const { sheetNote, sheetStateOf } = await import('../../src/web/chat/components/shared/JobSheets.js');
 
 const MIN = 60_000;
 const now = Date.now();
@@ -107,8 +107,9 @@ describe('Running, for a lattice run job with no count', () => {
   });
 
   it('says the same above the composer', () => {
-    expect(jobStatus(sweep({ lastOutputAt: now - MIN }), now)).toEqual({ kind: 'plain', text: 'running, 24\u00a0min' });
-    expect(jobStatus(sweep({ lastOutputAt: now - 22 * MIN }), now)).toEqual({ kind: 'caution', text: 'no output for 22\u00a0min' });
+    const note = (job: JobProgress) => sheetNote(job, sheetStateOf(job, now), now, true);
+    expect(note(sweep({ lastOutputAt: now - MIN }))).toEqual({ tone: 'plain', text: 'Running' });
+    expect(note(sweep({ lastOutputAt: now - 22 * MIN }))).toEqual({ tone: 'caution', text: 'No output for 22\u00a0min' });
   });
 });
 

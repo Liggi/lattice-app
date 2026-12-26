@@ -7,6 +7,7 @@ import '@liggi/agent-ui-toolkit/tactile.css'
 import './chat/styles/tactile.css'
 import App from './App'
 import { installBrowserConsoleCapture, installBrowserIncidentCapture, sendBrowserIncident } from './chat/services/browser-incidents'
+import { installSendIds } from './sends-once'
 import { installStaleBuildReload } from './stale-build-reload'
 
 // Auto-reload on stale chunk errors (after builds swap dist/, old chunk hashes 404).
@@ -30,6 +31,7 @@ window.addEventListener('unhandledrejection', (e) => {
 });
 installBrowserIncidentCapture();
 installBrowserConsoleCapture();
+installSendIds();
 installStaleBuildReload();
 
 // Force dark mode - light mode not supported

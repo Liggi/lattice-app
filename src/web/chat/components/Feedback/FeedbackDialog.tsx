@@ -191,6 +191,9 @@ export function FeedbackDialog({ isOpen, onClose, conversationId, screen, draftI
         paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 1rem)',
         paddingLeft: 'calc(env(safe-area-inset-left, 0px) + 1rem)',
       }}
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
       data-testid="feedback-dialog"
     >
       <button type="button" className="absolute inset-0 bg-black/50" onClick={close} aria-label="Close feedback" />

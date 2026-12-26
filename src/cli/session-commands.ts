@@ -34,6 +34,7 @@ import { claudeEndpoints } from '../constants/claude-endpoint.js';
 import { deriveSessionStatusFromEvents } from '../harness/derive-session-status.js';
 import { workerResumedAfterReport, workerRuntimeWord, workerWaitingOn, type ProjectStateResponse, type WorkersResponse } from '../types/worker-events.js';
 import type { UnreadInboxSummary } from '../types/inbox.js';
+import { ITEM_KINDS, type CharacterItem, type ItemKind, type ItemMaterial } from '../types/character.js';
 import {
   conversationExists,
   getEvent,
@@ -1041,6 +1042,8 @@ async function cmdNew(cmd: ParsedCommand): Promise<void> {
     ...(from && task ? { task } : {}),
     ...(from && thread !== undefined ? { thread } : {}),
     ...(coordinator ? { coordinator: true } : {}),
+    ...(bool(cmd, 'somebody-new') ? { somebodyNew: true } : {}),
+    ...(str(cmd, 'like') ? { like: str(cmd, 'like') } : {}),
     ...(profile ? { profile } : {}),
     ...(bool(cmd, 'archived') ? { archived: true } : {}),
     ...(model ? { model } : {}),
@@ -1096,6 +1099,11 @@ async function cmdNew(cmd: ParsedCommand): Promise<void> {
     process.stdout.write(`  model:   ${model ?? '(server default)'}\n`);
     process.stdout.write(`  cwd:     ${workingDirectory ?? `(inherited from ${from})`}\n`);
     process.stdout.write(`  open:    http://${host}:${port}/c/${conversationId}\n`);
+    const { familiar, likeCouldNotCome } = payload as { likeCouldNotCome?: boolean; familiar?: { because: { kind: ItemKind; text: string }[] } };
+    if (familiar) {
+      process.stdout.write(`  who:     somebody who has done related work, in a new session. They already have:\n${familiar.because.map(({ kind, text: what }) => `           - ${kind}: ${what}\n`).join('')}`);
+    }
+    if (likeCouldNotCome) process.stdout.write(`  like:    whoever kept ${str(cmd, 'like')} is out on other work, so what they know is not in the brief unless you put it there\n`);
   } else {
     emitJson(payload);
   }
@@ -1351,6 +1359,76 @@ async function cmdMoveThread(cmd: ParsedCommand): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
+// learn / recall — what somebody keeps for their later sessions
+
+async function practiceRequest<T>(cmd: ParsedCommand, path: string, body?: unknown): Promise<T> {
+  const address = readServerAddress();
+  const host = str(cmd, 'host') ?? address.host, port = int(cmd, 'port') ?? address.port;
+  const response = await fetch(`http://${host}:${port}/api/practice/${encodeURIComponent(cmd.named.conv)}${path}`, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { 'content-type': 'application/json', ...serverAuthHeaders() },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  }).catch((err: unknown) => fail(`could not reach the Lattice server at ${host}:${port} (${err instanceof Error ? err.message : String(err)})`));
+  const text = await response.text();
+  if (!response.ok) {
+    let reason = text;
+    try { reason = (parseJson(text) as { error?: string }).error ?? text; } catch { /* not JSON: the text says it */ }
+    fail(reason);
+  }
+  return parseJson(text) as T;
+}
+
+const itemState = ({ state }: CharacterItem): string =>
+  state === 'missing' ? ' (its file is gone)' : state === 'changed' ? ' (its file has changed since you last looked)' : '';
+const describeItem = (item: CharacterItem): string =>
+  `[${item.id}] ${item.kind}${item.kind === 'preference' ? (item.lasting ? ' (lasting)' : ' (that once)') : ''}: ${item.text}${item.said && item.said !== item.text ? `\n    their words: ${item.said}` : ''}${item.on?.title ? `\n    on: ${item.on.title}` : ''}${item.reference ? `\n    ${item.reference.path ?? item.reference.url}` : ''}${itemState(item)}`;
+
+/** `check` and `memory` are what sessions started before 2026-12-26 were told of. */
+const KEPT: readonly string[] = [...ITEM_KINDS, 'check'];
+
+async function cmdLearn(cmd: ParsedCommand): Promise<void> {
+  const { kind, text } = cmd.named, because = str(cmd, 'because');
+  const changes = (['used', 'again', 'retire'] as const).filter((name) => str(cmd, name));
+  if (changes.length > 1 || (changes.length === 1 && kind)) fail('learn does one thing at a time: keep something new, or one of --used, --again and --retire');
+  if (changes.length === 1) {
+    const [change] = changes;
+    if (change === 'retire' && !because) fail('--retire needs --because "<why it no longer holds>"');
+    const { item } = await practiceRequest<{ item: CharacterItem }>(cmd, `/items/${encodeURIComponent(str(cmd, change)!)}`, { do: change, because, messageId: str(cmd, 'message'), replacedBy: str(cmd, 'replaced-by') });
+    if (isJson(cmd)) emitJson({ item });
+    else process.stdout.write(`${change === 'retire' ? 'Retired' : 'Noted'}: ${describeItem(item)}\n`);
+    return;
+  }
+  if (!KEPT.includes(kind ?? '') || !text?.trim()) fail('learn needs a kind (preference, finding, ruled-out, reference) and a sentence');
+  const file = str(cmd, 'file');
+  const { item, status, replaced } = await practiceRequest<{ item: CharacterItem; status: string; replaced: boolean }>(cmd, '/items', {
+    kind, text, because, scope: str(cmd, 'scope'), messageId: str(cmd, 'message'), said: str(cmd, 'said'), lasting: bool(cmd, 'lasting'), replaces: str(cmd, 'replaces'),
+    reference: file && !/^https?:\/\//.test(file) ? path.resolve(file) : file,
+  });
+  if (isJson(cmd)) { emitJson({ status, item, replaced }); return; }
+  process.stdout.write(`${status === 'known' ? 'You already had this' : 'Kept'}: ${describeItem(item)}\n`);
+  if (str(cmd, 'replaces') && !replaced) process.stdout.write('    What you had before stays beside it: the user put that right, or said it and has not said otherwise since, or it is another kind of thing or another project\'s.\n');
+  if (str(cmd, 'said') && item.said === null) process.stdout.write('    Kept as your understanding, not as their words: no single recent message of theirs has those whole sentences. If you know which it was, `session inputs` has its number for --message.\n');
+}
+
+async function cmdRecall(cmd: ParsedCommand): Promise<void> {
+  const { id } = cmd.named;
+  if (!id) {
+    const { items } = await practiceRequest<{ items: CharacterItem[] }>(cmd, bool(cmd, 'everyone') ? '/items?everyone=1' : '/items');
+    if (isJson(cmd)) emitJson({ items });
+    else process.stdout.write(items.length ? `${items.map(describeItem).join('\n')}\n` : `${bool(cmd, 'everyone') ? 'Nobody has' : 'You have not'} kept anything yet that can be read from here.\n`);
+    return;
+  }
+  const { item, material } = await practiceRequest<{ item: CharacterItem; material: ItemMaterial | null }>(cmd, `/items/${encodeURIComponent(id)}/open`, {});
+  if (isJson(cmd)) { emitJson({ item, material }); return; }
+  const lines = [describeItem(item)];
+  if (item.because) lines.push(`    because ${item.because}`);
+  if (material?.text !== undefined) lines.push('', material.text.trimEnd());
+  else if (material?.names) lines.push('', ...material.names);
+  else if (item.reference?.image && item.state !== 'missing') lines.push('', 'It is a picture: open that path with your file reader.');
+  process.stdout.write(`${lines.join('\n')}\n`);
+}
+
+// ---------------------------------------------------------------------------
 // Dispatch
 
 const HANDLERS = new Map<string, (cmd: ParsedCommand) => void | Promise<void>>([
@@ -1376,11 +1454,13 @@ const HANDLERS = new Map<string, (cmd: ParsedCommand) => void | Promise<void>>([
   ['move-thread', cmdMoveThread],
   ['compact', cmdCompact],
   ['react', cmdReact],
+  ['learn', cmdLearn],
+  ['recall', cmdRecall],
   ['permission', cmdPermission],
 ]);
 
 /** Verbs that are pure HTTP clients to the running server and open no SQLite connection. */
-const HTTP_VERBS = new Set(['new', 'consult', 'note', 'state', 'workers', 'switch', 'profile', 'move-worker', 'move-thread', 'compact', 'react', 'permission']);
+const HTTP_VERBS = new Set(['new', 'consult', 'note', 'state', 'workers', 'switch', 'profile', 'move-worker', 'move-thread', 'compact', 'react', 'learn', 'recall', 'permission']);
 
 /** Verbs that only read, and so can open SQLite read-only. */
 const MUTATING_VERBS = new Set(['archive', 'unarchive']);

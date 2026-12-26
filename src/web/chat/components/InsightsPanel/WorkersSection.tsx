@@ -101,7 +101,7 @@ import { SessionStateIcon, type StateIconState } from '@/web/chat/components/sha
 import { contextUsed, workerGlyph } from '@/web/chat/components/shared/session-state-icon/worker-glyph';
 import type { WorkerJobs } from './NarrowPanel';
 import { markMorphOrigin } from '@/web/chat/utils/depth-morph';
-import { stripWorkerQuestionMarker, workerPendingState, workerResumedAfterReport, workerRuntimeWord, workerWaitingOn, type WorkerCardState } from '@/types/worker-events';
+import { stripWorkerQuestionMarker, workerIsWorking, workerResumedAfterReport, workerRuntimeWord, workerWaitingOn, type WorkerCardState } from '@/types/worker-events';
 
 /** The state line: one word for where the worker stands, or what a reported worker is waiting on. */
 export function workerStateLine(worker: WorkerCardState, coordinatorRunning: boolean): { state: string; needsYou: boolean; waiting: boolean } {
@@ -160,10 +160,7 @@ export function WorkerRow({
 }): JSX.Element {
   const { state, needsYou, waiting } = workerStateLine(worker, coordinatorRunning);
   const waitingOn = waiting ? workerWaitingOn(worker) : state === 'Reported' ? hold ?? null : null;
-  // The cube and the activity phrase both claim work is happening now, so
-  // they follow the runtime rather than the assignment phase.
-  const working = workerPendingState(worker) === 'working' || ((worker.phase === 'working' || workerResumedAfterReport(worker))
-    && worker.runtime !== 'idle' && worker.runtime !== 'exited' && worker.runtime !== 'stopping');
+  const working = workerIsWorking(worker);
   const jobMoving = jobs !== undefined && !jobs.stalled;
   const icon: StateIconState = jobs?.stalled ? { kind: 'idle' }
     : working ? { kind: 'working', level: 1 }

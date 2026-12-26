@@ -1,13 +1,15 @@
 /* oxlint-disable react-doctor/no-cascading-set-state, react-doctor/no-giant-component, react-doctor/prefer-useReducer, react-doctor/no-render-in-render, react-doctor/no-effect-event-handler */
+import { captureNavigationOrigin } from '../../utils/navigation-origin';
 import React, { type JSX, useState, useEffect, useCallback } from 'react';
-import { Circle, Loader2, X, GitBranch, Check, RefreshCw, AlertTriangle, LocateFixed } from 'lucide-react';
-import type { SessionInsights, Turn } from '../../types';
+import { Loader2, X, GitBranch, Check, RefreshCw, AlertTriangle, LocateFixed } from 'lucide-react';
+import type { JobProgress } from '@/services/sessions/job-progress';
+import type { Turn } from '../../types';
 import { api } from '../../services/api';
 import { useActivityStreamSubscription } from '../../contexts/ActivityStreamContext';
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from '../ui/tooltip';
 import { useToast } from '../Toast/Toast';
 import { JobRow } from './NarrowPanel';
-import { useLiveJobs, useNow } from '../ConversationView/RunningJobsStrip';
+import { useNow } from '../ConversationView/RunningJobsStrip';
 
 /** Sync state for insights freshness */
 export interface SyncState {
@@ -65,8 +67,7 @@ const mobileSafeAreaInsetsStyle: React.CSSProperties = {
  * Running list draws, with the count, a progress strip and when each will end
  * or that it is stuck. Nothing when no job is running.
  */
-function RunningJobs({ conversationId, onOpenJob }: { conversationId?: string; onOpenJob?: (jobId: string) => void }) {
-  const jobs = useLiveJobs(conversationId);
+function RunningJobs({ jobs, onOpenJob }: { jobs: JobProgress[]; onOpenJob?: (jobId: string) => void }) {
   const now = useNow(30_000);
   if (jobs.length === 0) return null;
   return (
@@ -78,25 +79,24 @@ function RunningJobs({ conversationId, onOpenJob }: { conversationId?: string; o
 }
 
 interface InsightsPanelProps {
-  insights: SessionInsights | null;
-  isLoading?: boolean;
+  mission?: string;
+  turns: Turn[];
+  jobs: JobProgress[];
   isOpen?: boolean;
   onClose?: () => void;
   syncState?: SyncState;
   isPendingInsightsUpdate?: boolean;  // Show subtle indicator while waiting for insights patch
-  sessionId?: string;  // For fetching turns
-  onBranch?: (newSessionId: string) => void;  // Callback when user branches from a turn
+  sessionId?: string;
+  onBranch?: (newSessionId: string, stillHere: () => boolean) => void;  // Callback when user branches from a turn
   canBranch?: boolean;  // Provider contract may hide branching until history can be preserved
   onJumpToTurn?: (turn: Turn) => void | Promise<void>;  // Navigate to matching turn in message timeline
   /** A running job opens its detail in Jobs (`job-links.ts`). */
   onOpenJob?: (jobId: string) => void;
 }
 
-export function InsightsPanel({ insights, isLoading, isOpen, onClose, syncState, isPendingInsightsUpdate: _isPendingInsightsUpdate = false, sessionId, onBranch, canBranch = true, onJumpToTurn, onOpenJob }: InsightsPanelProps): JSX.Element | null {
+export function InsightsPanel({ mission, turns, jobs, isOpen, onClose, syncState, isPendingInsightsUpdate: _isPendingInsightsUpdate = false, sessionId, onBranch, canBranch = true, onJumpToTurn, onOpenJob }: InsightsPanelProps): JSX.Element | null {
   const { showToast } = useToast();
   const [, setTick] = useState(0); // Force re-render for relative time updates
-  const [turns, setTurns] = useState<Turn[]>([]);
-  const [turnsLoading, setTurnsLoading] = useState(false);
   const [expandedTurns, setExpandedTurns] = useState<Set<string>>(new Set());
   const [branchingTurn, setBranchingTurn] = useState<number | null>(null);
   const [branchSuccess, setBranchSuccess] = useState<number | null>(null);
@@ -121,20 +121,6 @@ export function InsightsPanel({ insights, isLoading, isOpen, onClose, syncState,
       setCreditCheckLoading(false);
     }
   }, [showToast]);
-
-  // Fetch turns when sessionId changes
-  useEffect(() => {
-    if (!sessionId) {
-      setTurns([]);
-      return;
-    }
-
-    setTurnsLoading(true);
-    api.getSessionTurns(sessionId)
-      .then(data => setTurns(data.turns || []))
-      .catch(() => setTurns([]))
-      .finally(() => setTurnsLoading(false));
-  }, [sessionId]);
 
   // Subscribe to API health events (credit exhaustion / recovery)
   const handleApiHealth = useCallback((event: unknown) => {
@@ -171,6 +157,7 @@ export function InsightsPanel({ insights, isLoading, isOpen, onClose, syncState,
     e.stopPropagation(); // Don't trigger row expansion
     if (!sessionId || branchingTurn !== null || branchSuccess !== null) return;
 
+    const stillHere = captureNavigationOrigin('branch');
     setBranchingTurn(turnNumber);
     try {
       // Pass timestamp to correctly locate the turn in JSONL (handles DB/JSONL turn count mismatch)
@@ -180,7 +167,7 @@ export function InsightsPanel({ insights, isLoading, isOpen, onClose, syncState,
         setBranchingTurn(null);
         setBranchSuccess(turnNumber);
         setTimeout(() => {
-          onBranch(result.conversationId ?? result.newSessionId);
+          onBranch(result.conversationId ?? result.newSessionId, stillHere);
         }, 500);
       }
     } catch (error) {
@@ -224,135 +211,10 @@ export function InsightsPanel({ insights, isLoading, isOpen, onClose, syncState,
     return null;
   }
 
-  // Loading state
-  if (isLoading && !insights) {
-    return (
-      <>
-        {/* Mobile: Full-screen overlay */}
-        <div
-          className="md:hidden fixed inset-0 z-50 bg-bg overflow-y-auto"
-          style={mobileSafeAreaInsetsStyle}
-        >
-          <div className="p-5">
-            <div className="flex items-center gap-2 text-sm text-fg-3">
-              <Loader2 size={14} className="animate-spin" />
-              <span>Loading history...</span>
-            </div>
-          </div>
-        </div>
-        {/* Desktop: Sidebar */}
-        <aside className="hidden md:block w-[360px] border-l border-line bg-bg flex-shrink-0 overflow-y-auto">
-          <div className="p-5">
-            <div className="flex items-center gap-2 text-sm text-fg-3">
-              <Loader2 size={14} className="animate-spin" />
-              <span>Loading history...</span>
-            </div>
-          </div>
-        </aside>
-      </>
-    );
-  }
-
-  // No insights yet — if credits are exhausted, explain why
-  if (!insights) {
-    if (creditsExhausted) {
-      return (
-        <>
-          {/* Mobile */}
-          <div
-            className="md:hidden fixed inset-0 z-50 bg-bg overflow-y-auto"
-            style={mobileSafeAreaInsetsStyle}
-          >
-            <div className="p-5">
-              <div className="flex items-center justify-between mb-4">
-                <span className="text-xs font-medium text-fg-2">Insights</span>
-                <button onClick={onClose} className="p-1 ui-icon-btn">
-                  <X size={16} />
-                </button>
-              </div>
-              <div className="flex items-start gap-3 p-3 rounded-lg bg-[rgb(var(--color-amber-rgb)/0.1)]">
-                <AlertTriangle size={16} className="text-amber-400 mt-0.5 flex-shrink-0" />
-                <div className="text-[13px]">
-                  <div className="font-medium text-amber-400">Anthropic API credits exhausted</div>
-                  <div className="text-fg-2 mt-1">Insights and analysis are paused.</div>
-                  <a href="https://console.anthropic.com/settings/billing" target="_blank" rel="noopener noreferrer"
-                    className="text-accent mt-2 inline-block text-xs">
-                    Add credits →
-                  </a>
-                </div>
-              </div>
-            </div>
-          </div>
-          {/* Desktop */}
-          <aside className="hidden md:block w-[360px] border-l border-line bg-bg overflow-y-auto">
-            <div className="p-5">
-              <div className="flex items-center justify-between mb-4">
-                <span className="text-xs font-medium text-fg-2">Insights</span>
-                <button onClick={onClose} className="p-1 ui-icon-btn">
-                  <X size={16} />
-                </button>
-              </div>
-              <div className="flex items-start gap-3 p-3 rounded-lg bg-[rgb(var(--color-amber-rgb)/0.1)]">
-                <AlertTriangle size={16} className="text-amber-400 mt-0.5 flex-shrink-0" />
-                <div className="text-[13px]">
-                  <div className="font-medium text-amber-400">Anthropic API credits exhausted</div>
-                  <div className="text-fg-2 mt-1">Insights and analysis are paused.</div>
-                  <a href="https://console.anthropic.com/settings/billing" target="_blank" rel="noopener noreferrer"
-                    className="text-accent mt-2 inline-block text-xs">
-                    Add credits →
-                  </a>
-                </div>
-              </div>
-            </div>
-          </aside>
-        </>
-      );
-    }
-
-    return (
-      <>
-        {/* Mobile */}
-        <div
-          className="md:hidden fixed inset-0 z-50 bg-bg overflow-y-auto"
-          style={mobileSafeAreaInsetsStyle}
-        >
-          <div className="p-5">
-            <div className="flex items-center justify-between mb-4">
-              <span className="text-xs font-medium text-fg-2">History</span>
-              <button onClick={onClose} className="p-1 ui-icon-btn">
-                <X size={16} />
-              </button>
-            </div>
-            <RunningJobs conversationId={sessionId} onOpenJob={onOpenJob} />
-            <div className="flex items-center gap-2 text-[13px] text-fg-3 mt-8">
-              <Circle size={6} className="text-fg-3 animate-pulse" />
-              <span>History will appear as the session progresses.</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Desktop */}
-        <aside className="hidden md:block w-[360px] border-l border-line bg-bg flex-shrink-0 overflow-y-auto">
-          <div className="p-5">
-            <RunningJobs conversationId={sessionId} onOpenJob={onOpenJob} />
-            <div className="flex items-center gap-2 text-[13px] text-fg-3 mt-8">
-              <Circle size={6} className="text-fg-3 animate-pulse" />
-              <span>History will appear as the session progresses.</span>
-            </div>
-          </div>
-        </aside>
-      </>
-    );
-  }
-
-  // Check what content we have available
-  const hasHistory = turns.length > 0;
-  const hasMission = !!insights?.context?.mission;
-
   // Shared panel content
   const panelContent = (
       <div className="p-5 space-y-6">
-        <RunningJobs conversationId={sessionId} onOpenJob={onOpenJob} />
+        <RunningJobs jobs={jobs} onOpenJob={onOpenJob} />
         {/* Credit exhaustion warning — visible at top when updates are paused */}
         {creditsExhausted && (
           <div className="flex items-start gap-2 p-2.5 rounded-md bg-[rgb(var(--color-amber-rgb)/0.1)] mb-3">
@@ -385,7 +247,6 @@ export function InsightsPanel({ insights, isLoading, isOpen, onClose, syncState,
           <div className="flex flex-col min-h-0 flex-1">
             <div className="text-xs font-medium text-fg-2 mb-3">
               History
-              {turnsLoading && <Loader2 size={10} className="inline ml-2 animate-spin" />}
             </div>
 
             <div className="space-y-0 overflow-y-auto flex-1 min-h-0">
@@ -510,17 +371,13 @@ export function InsightsPanel({ insights, isLoading, isOpen, onClose, syncState,
         )}
 
         {/* Empty state: insights exist but no history yet */}
-        {!hasHistory && hasMission && (
+        {!turns.length && mission && (
           <div className="flex flex-col gap-4">
             <div className="text-xs font-medium text-fg-2">
               Mission
             </div>
             <div className="text-sm text-fg leading-relaxed">
-              {insights.context?.mission}
-            </div>
-            <div className="flex items-center gap-2 text-xs text-fg-3 mt-2">
-              <Circle size={6} className="text-fg-3 animate-pulse" />
-              <span>History will appear as the session progresses</span>
+              {mission}
             </div>
           </div>
         )}

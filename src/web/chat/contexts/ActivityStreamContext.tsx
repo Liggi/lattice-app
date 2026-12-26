@@ -158,13 +158,14 @@ export function ActivityStreamProvider({ children }: { children: ReactNode }): J
     source.onopen = () => {
       reconnectAttemptRef.current = 0;
       lastMessageAtRef.current = Date.now();
-      setConnectionState({
+      setConnectionState(prev => ({
+        ...prev,
         status: 'connected',
         error: null,
         reconnectAttempt: 0,
         lastConnectedAt: new Date(),
         lastDisconnectedAt: null,
-      });
+      }));
     };
 
     source.onmessage = (event: MessageEvent<string>) => {

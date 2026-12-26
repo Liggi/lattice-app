@@ -304,6 +304,13 @@ export class ConversationService {
       logger.debug('Conversations profile/worker_role migration check', { error });
     }
 
+    // When a solo session was made a project (promotion.ts). NULL is one that
+    // hasn't been, or that was a project from the start.
+    if (!(this.db.pragma('table_info(conversations)') as Array<{ name: string }>).some(col => col.name === 'promoted_at')) {
+      this.db.exec('ALTER TABLE conversations ADD COLUMN promoted_at INTEGER DEFAULT NULL');
+      logger.info('Added promoted_at column to conversations table');
+    }
+
     // Add reasoning_effort to segments if it doesn't exist. Nullable on
     // purpose: an existing segment's setting was never recorded, and NULL says
     // "unknown" rather than claiming a default was somebody's choice.
@@ -707,6 +714,19 @@ export class ConversationService {
   /** Record the profile a coordinator is on; null puts it back on the built-in one. */
   setProfile(conversationId: string, profile: string | null): void {
     this.db.prepare('UPDATE conversations SET profile = ? WHERE conversation_id = ?').run(profile, conversationId);
+  }
+
+  /** When a solo session was made a project, in milliseconds, or null. */
+  getPromotedAt(conversationId: string): number | null {
+    const row = this.db.prepare('SELECT promoted_at FROM conversations WHERE conversation_id = ?')
+      .get(conversationId) as { promoted_at: number | null } | undefined;
+    return row?.promoted_at ?? null;
+  }
+
+  /** Makes a solo session a project, on `profile` (promotion.ts). */
+  makeCoordinator(conversationId: string, profile: string | null): void {
+    this.db.prepare('UPDATE conversations SET coordinator = 1, promoted_at = ?, profile = ? WHERE conversation_id = ? AND coordinator = 0')
+      .run(Date.now(), profile, conversationId);
   }
 
   /** The role a worker was created for, or null for an ordinary worker. */

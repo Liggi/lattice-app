@@ -49,7 +49,7 @@
       "name": "New Session",
       "short_name": "New",
       "description": "Start a new Claude Code session",
-      "url": "/",
+      "url": "/new",
       "icons": [
         {
           "src": "/icon-192x192.png",

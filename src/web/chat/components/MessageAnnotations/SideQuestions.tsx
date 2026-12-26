@@ -8,6 +8,7 @@ import { computeKeyboardInset, shouldDockAnnotationUi } from '../../utils/annota
 import { isInsideAnnotationUi, type AssistantSelectionTarget } from '../../utils/annotation-selection';
 import { NoteMarkdown } from '../LearningMap/article/ArticleMarkdown';
 import { hitTestPlacements } from './AnnotationSpanIcons';
+import { visibleBandOf } from './AnnotationSelectionLayer';
 import { ANNOTATION_PANEL_HEADER, ANNOTATION_PANEL_LABEL } from './annotation-styles';
 import {
   SIDE_QUESTION_ACTIVE_HIGHLIGHT_NAME,
@@ -62,6 +63,12 @@ function blockOf(range: Range): Element | null {
 
 function transcript(): HTMLElement | null {
   return document.querySelector('[data-testid="message-list"]');
+}
+
+/** The thread, when a passage in it can be scrolled into the open. Under a scene it keeps its place for when it is gone back to. */
+function scrollableTranscript(): HTMLElement | null {
+  const list = transcript();
+  return list?.inert ? null : list;
 }
 
 /**
@@ -126,7 +133,7 @@ export function SideQuestions({ api, draft, onDraftHandled, expanded, onExpanded
     const update = () => {
       frame = 0;
       if (!last || isInsideAnnotationUi(last.target as Node)) return;
-      const hit = hitTestPlacements(placementsRef.current.filter((p) => p.annotationId !== DRAFT_ID), last.clientX, last.clientY);
+      const hit = hitTestPlacements(placementsRef.current.filter((p) => p.annotationId !== DRAFT_ID), last);
       setHovered(hit?.annotationId ?? null);
       document.body.style.cursor = hit ? 'pointer' : '';
     };
@@ -149,7 +156,7 @@ export function SideQuestions({ api, draft, onDraftHandled, expanded, onExpanded
       if (target?.closest?.('a, button, input, textarea, [role="button"]')) return;
       const selection = window.getSelection();
       if (selection && !selection.isCollapsed) return;
-      const hit = hitTestPlacements(placementsRef.current.filter((p) => p.annotationId !== DRAFT_ID), event.clientX, event.clientY);
+      const hit = hitTestPlacements(placementsRef.current.filter((p) => p.annotationId !== DRAFT_ID), event);
       if (hit) openChatRef.current(hit.annotationId);
     };
     document.addEventListener('click', onClick);
@@ -169,9 +176,8 @@ export function SideQuestions({ api, draft, onDraftHandled, expanded, onExpanded
       const target = event.target as Element | null;
       // Only the thread: the side chat's own menus are portalled outside it, and must not close it.
       if (!target?.closest?.('[role="main"]') || isInsideAnnotationUi(target)) return;
-      const pointer = event as PointerEvent;
       // A press on a marked passage reopens that one rather than closing.
-      if (hitTestPlacements(placementsRef.current, pointer.clientX, pointer.clientY)) return;
+      if (hitTestPlacements(placementsRef.current, event as PointerEvent)) return;
       close();
     };
     document.addEventListener('keydown', onKey);
@@ -240,8 +246,8 @@ function MarginMarker({ placement, onOpen }: { placement: AnnotationSpanPlacemen
       const host = placement.host.getBoundingClientRect();
       // Just right of the text column: the paragraph's edge, not the message's, which runs wider.
       const textRight = blockOf(placement.range)?.getBoundingClientRect().right ?? host.right;
-      // On a phone the text runs to the margin, so the icon sits in the margin's last 15px.
-      const left = Math.min(textRight - host.left + 6, window.innerWidth - host.left - 16);
+      // Where the text runs to the margin, as on a phone, the icon sits in the margin's last 15px.
+      const left = Math.min(textRight - host.left + 6, visibleBandOf(placement.host).right - host.left - 16);
       const next = { top: lastLine.top - host.top + (lastLine.height - 16) / 2, left };
       setPosition((current) => current && current.top === next.top && current.left === next.left ? current : next);
     };
@@ -332,7 +338,7 @@ function SidePopover({ range, host, expanded, onClose, children }: { range: Rang
     const below = floor - (block.bottom + GAP);
     if (below < POPOVER_MIN_HEIGHT && !scrolledRef.current) {
       scrolledRef.current = true;
-      const list = transcript();
+      const list = scrollableTranscript();
       // As far as the room needs, but never so far that the passage leaves the top.
       const scroll = Math.min(Math.min(POPOVER_HEIGHT, POPOVER_MIN_HEIGHT * 1.4) - below, first.top - ceiling - EDGE);
       if (list && scroll > 0) {
@@ -388,7 +394,7 @@ function SideSheet({ range, full, onClose, children }: { range: Range | null; fu
   const shown = full ? viewport.height - 2 * EDGE : Math.min(height, viewport.height - 2 * EDGE);
 
   useLayoutEffect(() => {
-    const list = transcript();
+    const list = scrollableTranscript();
     if (!list) return;
     const previous = list.style.paddingBottom;
     list.style.paddingBottom = `${height}px`;

@@ -32,13 +32,17 @@ interface Editing {
   rect: { top: number; bottom: number; left: number; right: number };
 }
 
-/** The noted span, if any, whose line boxes contain the viewport point. */
+/**
+ * The noted span, if any, under the pointer. Its line boxes are where the text
+ * would be even when it is scrolled out of its list, so the pointer has to be
+ * on the message as well.
+ */
 export function hitTestPlacements(
   placements: AnnotationSpanPlacement[],
-  x: number,
-  y: number,
+  { target, clientX: x, clientY: y }: MouseEvent,
 ): AnnotationSpanPlacement | null {
   for (const placement of placements) {
+    if (!placement.host.contains(target as Node | null)) continue;
     for (const rect of Array.from(placement.range.getClientRects())) {
       if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) return placement;
     }
@@ -153,7 +157,7 @@ export function AnnotationSpanIcons({
       if (!event || editingRef.current) return;
       const target = event.target as Node | null;
       if (isInsideAnnotationUi(target)) return;
-      const hit = hitTestPlacements(placementsRef.current, event.clientX, event.clientY);
+      const hit = hitTestPlacements(placementsRef.current, event);
       setCursorHost(hit?.host ?? null);
       if (hoveredRef.current?.annotationId !== hit?.annotationId) setHovered(hit);
     };
@@ -179,7 +183,7 @@ export function AnnotationSpanIcons({
       if (target?.closest?.('a, button, input, textarea, [role="button"]')) return;
       const selection = window.getSelection();
       if (selection && !selection.isCollapsed) return;
-      const hit = hitTestPlacements(placementsRef.current, event.clientX, event.clientY);
+      const hit = hitTestPlacements(placementsRef.current, event);
       if (hit) openEditorRef.current(hit);
     };
     document.addEventListener('click', onClick);

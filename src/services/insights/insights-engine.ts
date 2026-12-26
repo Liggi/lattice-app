@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import type Database from 'better-sqlite3';
 import { createLogger, type Logger } from '../infrastructure/logger.js';
 import { DatabaseProvider } from '../infrastructure/database-provider.js';
-import { isQuietTurnMarker } from '../../constants/quiet-turn.js';
+import { withoutQuietTurnMarker } from '../../constants/quiet-turn.js';
 import { anthropicService } from '../insights/anthropic-service.js';
 import { SessionInfoService } from '../sessions/session-info-service.js';
 import { resolveCanonicalId } from '../sessions/resolve-canonical-id.js';
@@ -449,7 +449,7 @@ export class InsightsEngine {
       }
     }
     // A coordinator's quiet-turn marker is not something it said.
-    return { assistantTexts: assistantTexts.map((t) => t.trim()).filter((t) => t && !isQuietTurnMarker(t)), todoState, contentCount };
+    return { assistantTexts: assistantTexts.map((t) => withoutQuietTurnMarker(t).trim()).filter(Boolean), todoState, contentCount };
   }
 
   /** Read conversation content from harness events, for insight generation. */

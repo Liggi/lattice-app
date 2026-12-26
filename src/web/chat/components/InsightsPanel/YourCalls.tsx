@@ -25,7 +25,7 @@ import { Archive, BookOpen, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { mathRehypePlugins, remarkMathSafe } from '../../utils/markdown-math';
-import { remarkSlackBullets } from '../../utils/slack-bullets';
+import { remarkChatBreaks } from '../../utils/markdown-breaks';
 import { markdownComponents } from '../MessageList/MessageItem';
 import { SessionStateIcon } from '@/web/chat/components/shared/session-state-icon/SessionStateIcon';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/web/chat/components/ui/tooltip';
@@ -35,6 +35,7 @@ import { AskAnswers, AskWords } from './AskAnswers';
 import { CALL_LEAVE_MS, type Call, type CallStage } from '@/types/your-calls';
 import { formatAgo } from '@/types/project-state';
 import type { ReplyTarget } from '@/types/held-replies';
+import { useKept } from '../../navigation/useKept';
 import { SwipeRow } from '../shared/SwipeRow';
 
 const HOUR = 60 * 60 * 1000;
@@ -380,8 +381,8 @@ function OpenCall({ call, actions, onPark, onDismiss }: {
   const [pressed, setPressed] = useState<string | null>(null);
   // A card with no options (`--kind info` or `access`) is answered in words from the start.
   const openEnded = !call.decision || call.decision.options.length === 0;
-  const [writing, setWriting] = useState(openEnded);
-  const [words, setWords] = useState('');
+  const [words, setWords] = useKept(`call:${call.decision?.id ?? call.key}`, () => '');
+  const [writing, setWriting] = useState(openEnded || words !== '');
   const [error, setError] = useState<string | null>(null);
   const [briefOpen, setBriefOpen] = useState(false);
 
@@ -400,7 +401,7 @@ function OpenCall({ call, actions, onPark, onDismiss }: {
     <div className="pb-2 pl-[46px] pr-2 pt-1.5">
       {call.askText && (
         <div data-testid="call-ask" className="prose prose-sm mb-3 max-w-none text-[13.5px] leading-[1.55] text-fg dark:prose-invert break-words">
-          <ReactMarkdown remarkPlugins={[remarkGfm, remarkMathSafe, remarkSlackBullets]} rehypePlugins={mathRehypePlugins} components={markdownComponents}>{call.askText}</ReactMarkdown>
+          <ReactMarkdown remarkPlugins={[remarkGfm, remarkMathSafe, remarkChatBreaks]} rehypePlugins={mathRehypePlugins} components={markdownComponents}>{call.askText}</ReactMarkdown>
         </div>
       )}
       {briefOpen && call.brief && <Brief brief={call.brief} />}
@@ -438,7 +439,7 @@ function OpenCall({ call, actions, onPark, onDismiss }: {
             onChange={(event) => setWords(event.target.value)}
             onKeyDown={(event) => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) event.currentTarget.form?.requestSubmit(); }}
             rows={2}
-            autoFocus={!openEnded}
+            autoFocus={!openEnded && !words}
             disabled={pressed !== null}
             aria-label="Your answer"
             placeholder="Your answer"

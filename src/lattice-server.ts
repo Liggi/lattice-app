@@ -38,6 +38,8 @@ import { createLogger, type Logger } from './services/infrastructure/logger.js';
 import { getTeamWatcherService } from './services/teams/team-watcher-service.js';
 import { requestLogger } from './middleware/request-logger.js';
 import { createCorsMiddleware } from './middleware/cors-setup.js';
+import { createCompressionMiddleware } from './middleware/compression.js';
+import { createSendOnce } from './middleware/send-once.js';
 import { queryParser } from './middleware/query-parser.js';
 import { describePortInUse, isPortServed } from './utils/port-in-use.js';
 import { createAuthMiddleware } from './middleware/auth-token.js';
@@ -918,6 +920,7 @@ export class LatticeServer {
 
   private setupMiddleware(): void {
     this.app.use(createCorsMiddleware());
+    this.app.use(createCompressionMiddleware());
     // Harness start/send carry composer attachments as base64 inside the JSON
     // body. The toolkit composer caps a message at 20 files x 5MB, which is
     // ~134MB once base64-encoded, so anything the client can legitimately
@@ -957,6 +960,8 @@ export class LatticeServer {
     // Bearer token auth — only active when server.authToken is set in config.
     // Cloud deployments inject a token; local users are unaffected.
     this.app.use(createAuthMiddleware());
+    // Ahead of the harness routes, which are mounted before the others.
+    this.app.use(createSendOnce());
 
   }
 

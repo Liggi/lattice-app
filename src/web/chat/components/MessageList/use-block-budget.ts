@@ -1,8 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import { sliceByBlockBudget } from './block-budget';
-import { BLOCK_BUDGET_BASE, BLOCK_BUDGET_STEP } from './message-list-constants';
+import { AUTO_SCROLL_THRESHOLD_PX, BLOCK_BUDGET_BASE, BLOCK_BUDGET_STEP } from './message-list-constants';
 import type { ChatMessage } from '../../types';
 import type { HydrationPhase } from '@liggi/agent-ui-harness/client';
+
+/** Screens of earlier rows kept ready above the reader. */
+const LOOKAHEAD_SCREENS = 2;
 
 /** Group rows get a new message object on every render, so rows are matched by id. */
 const rowKey = (message: ChatMessage | undefined) => message?.messageId || message?.id;
@@ -12,6 +15,7 @@ interface ReversedItemLike {
 }
 
 export function useBlockBudget<T extends ReversedItemLike>(params: {
+  listMounted: boolean;
   sessionId?: string;
   reversedItems: T[];
   hasMore: boolean;
@@ -41,6 +45,7 @@ export function useBlockBudget<T extends ReversedItemLike>(params: {
   hasInternalMore: boolean;
 } {
   const {
+    listMounted,
     sessionId,
     reversedItems,
     hasMore,
@@ -62,30 +67,26 @@ export function useBlockBudget<T extends ReversedItemLike>(params: {
 
   // Track whether the user has genuinely scrolled since this session loaded.
   // Without this gate, short last turns leave the top sentinel naturally
-  // within the IntersectionObserver's 200px root margin, triggering immediate
+  // within the IntersectionObserver's root margin, triggering immediate
   // backward pagination — the "pop-in" bug. We only want the observer to
   // fire in response to user intent, not accidents of viewport geometry.
   const [hasUserScrolled, setHasUserScrolled] = useState(false);
-  const lastScrollTopRef = useRef<number | null>(null);
-
   useEffect(() => {
     setHasUserScrolled(false);
-    lastScrollTopRef.current = null;
   }, [sessionId]);
 
+  // The empty state replaces the scroller. Its ref object survives, but
+  // listeners on the previous element do not follow it to the new one.
   useEffect(() => {
+    if (!listMounted) return;
     const container = scrollContainerRef.current;
     if (!container) return;
     if (hasUserScrolled) return;
 
-    // Seed the baseline when the listener attaches, not on the first scroll
-    // event. Single-event scrolls (PageUp, scrollbar drag-and-release) would
-    // otherwise overwrite the baseline and never set hasUserScrolled.
-    lastScrollTopRef.current = container.scrollTop;
-
     const onScroll = () => {
-      if (container.scrollTop === lastScrollTopRef.current) return;
-      lastScrollTopRef.current = container.scrollTop;
+      // The first user scroll can be coalesced with the initial jump to
+      // the end. Only the resulting distance from the end is reliable.
+      if (container.scrollTop + container.clientHeight >= container.scrollHeight - AUTO_SCROLL_THRESHOLD_PX) return;
       setHasUserScrolled(true);
     };
 
@@ -126,7 +127,7 @@ export function useBlockBudget<T extends ReversedItemLike>(params: {
       container.removeEventListener('touchstart', onTouchStart);
       container.removeEventListener('touchmove', onTouchMove);
     };
-  }, [scrollContainerRef, hasUserScrolled]);
+  }, [listMounted, scrollContainerRef, hasUserScrolled]);
 
   // The oldest row on screen after the last render.
   const oldestShownRef = useRef<string | undefined>(undefined);
@@ -150,20 +151,26 @@ export function useBlockBudget<T extends ReversedItemLike>(params: {
   );
   const hasInternalMore = hasMore || truncatedOlderCount > 0;
 
-  // A last turn made only of tool calls collapses into one row, leaving an
-  // empty screen with nothing to scroll and no way up. Once caught up, a
-  // view that does not fill the screen loads older history until it does.
+  const hasLocallyTruncatedItems = visibleCount < reversedItems.length;
+  const showOlder = useCallback(() => {
+    if (hasLocallyTruncatedItems) setBlockBudget((prev) => prev + budgetStep);
+    else onLoadMore?.();
+  }, [hasLocallyTruncatedItems, budgetStep, onLoadMore]);
+
+  // Before the first swipe, load the same two screens above the reader that
+  // the lookahead below keeps there. One swipe on a phone crosses more than
+  // half a screen, and stopped at the top waiting for a load.
   useEffect(() => {
-    if (hasUserScrolled || !hasInternalMore || hydrationPhase === 'hydrating') return;
+    if (!listMounted || hasUserScrolled || !hasInternalMore || isLoadingMore || hydrationPhase === 'hydrating') return;
     const frame = requestAnimationFrame(() => {
       const container = scrollContainerRef.current;
-      if (container && container.scrollHeight <= container.clientHeight) setHasUserScrolled(true);
+      if (container && container.clientWidth > 0 && container.scrollHeight < (1 + LOOKAHEAD_SCREENS) * container.clientHeight) showOlder();
     });
     return () => cancelAnimationFrame(frame);
-  }, [hasUserScrolled, hasInternalMore, hydrationPhase, visibleCount, scrollContainerRef]);
+  }, [listMounted, hasUserScrolled, hasInternalMore, isLoadingMore, hydrationPhase, visibleCount, scrollContainerRef, showOlder, blockBudget]);
 
   useEffect(() => {
-    if (!topSentinelRef.current || isLoadingMore) return;
+    if (!listMounted || !topSentinelRef.current || isLoadingMore) return;
     if (!hasInternalMore) return;
     // Don't arm the observer until the session is caught up AND the user
     // has expressed intent to see older content by actually scrolling.
@@ -171,19 +178,16 @@ export function useBlockBudget<T extends ReversedItemLike>(params: {
     if (hydrationPhase === 'hydrating') return;
     if (!hasUserScrolled) return;
 
-    const hasLocallyTruncatedItems = visibleCount < reversedItems.length;
+    // Start the round trip while the reader still has two screens to
+    // read. Filling a short view above does not opt into this lookahead.
+    const root = scrollContainerRef.current;
     const observer = new IntersectionObserver(
       (entries) => {
-        if (!entries[0].isIntersecting) return;
-        if (hasLocallyTruncatedItems) {
-          setBlockBudget((prev) => prev + budgetStep);
-          return;
-        }
-        onLoadMore?.();
+        if (entries[0].isIntersecting) showOlder();
       },
       {
-        root: scrollContainerRef.current,
-        rootMargin: '200px 0px 0px 0px',
+        root,
+        rootMargin: `${LOOKAHEAD_SCREENS * (root?.clientHeight ?? 0)}px 0px 0px 0px`,
         threshold: 0,
       }
     );
@@ -191,12 +195,13 @@ export function useBlockBudget<T extends ReversedItemLike>(params: {
     observer.observe(topSentinelRef.current);
     return () => observer.disconnect();
   }, [
-    budgetStep,
+    listMounted,
+    showOlder,
+    blockBudget,
     visibleCount,
     reversedItems.length,
     hasInternalMore,
     isLoadingMore,
-    onLoadMore,
     scrollContainerRef,
     topSentinelRef,
     hydrationPhase,

@@ -16,6 +16,7 @@ import { ArrowLeft, ArrowUpRight, Clock3, GitPullRequest, PanelLeft, Undo2, X } 
 import { rubberBand, tick, useDrag, usePress } from '@liggi/agent-ui-toolkit';
 import type { InboxFeedResponse, InboxItem } from '@/types/inbox-feed';
 import { REPLY_HOLD_MS } from '@/types/held-replies';
+import { BackTo, SearchButton } from '../../navigation/WayAround';
 import { LatticeLogo } from '../shared/LatticeLogo';
 import { ProjectMark } from '../shared/ProjectMark';
 import { SessionStateIcon } from '../shared/session-state-icon/SessionStateIcon';
@@ -553,6 +554,11 @@ export function InboxView({ feed, onChanged }: { feed: InboxFeedResponse; onChan
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isTyping(event.target) || !isDesktop()) return;
+      // Enter on a button or link presses it: only from the list, or from nowhere, does it answer.
+      // A held one is still opening this page.
+      if (event.key === 'Enter' && event.repeat) return;
+      const pressing = event.target instanceof Element ? event.target.closest('button, a[href], [role="dialog"]') : null;
+      if (event.key === 'Enter' && pressing && !pressing.closest('[data-inbox-row]')) return;
       if (!rows.length) return;
       const at = Math.max(0, rows.findIndex((item) => item.id === current?.id));
       if (event.key === 'j' || event.key === 'ArrowDown') {
@@ -710,7 +716,7 @@ export function InboxPage({ sidebarOpen, onToggleSidebar }: { sidebarOpen: boole
 
   return (
     <div className={`relative flex h-full min-w-0 flex-1 flex-col overflow-hidden ${sidebarOpen ? 'hidden md:flex' : ''}`} data-testid="inbox-page" data-morph-part="view">
-      <div className="flex h-[52px] flex-shrink-0 items-center gap-1 border-b border-line bg-bg px-4 sm:gap-2.5">
+      <div className="@container/header flex h-[52px] flex-shrink-0 items-center gap-1 border-b border-line bg-bg px-2 sm:gap-2.5 sm:px-4">
         {!sidebarOpen && (
           <>
             <button type="button" onClick={onToggleSidebar} aria-label="Open sessions sidebar" className="flex h-10 w-10 items-center justify-center ui-icon-btn touch-manipulation sm:hidden">
@@ -719,10 +725,11 @@ export function InboxPage({ sidebarOpen, onToggleSidebar }: { sidebarOpen: boole
             <button type="button" onClick={onToggleSidebar} aria-label="Open sessions sidebar" className="hidden p-1.5 ui-icon-btn sm:block">
               <PanelLeft size={18} />
             </button>
-            <span className="hidden items-center gap-2 sm:flex" aria-label="Lattice">
+            <span className="hidden items-center gap-2 @min-[1040px]/header:flex" aria-label="Lattice">
               <LatticeLogo size={24} interactive={true} colorScheme="gradient" />
               <span className="wordmark text-[15px] text-white">lattice</span>
             </span>
+            <SearchButton />
           </>
         )}
         <div className="flex items-center gap-1" role="tablist" aria-label="Inbox sections">
@@ -777,6 +784,7 @@ export function InboxPage({ sidebarOpen, onToggleSidebar }: { sidebarOpen: boole
               </button>
             )}
           </div>
+          <BackTo />
       </div>
       {activeSection === 'work' ? (
         data && !unavailable

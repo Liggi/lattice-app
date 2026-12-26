@@ -30,6 +30,11 @@
   overflow: visible;
   flex-shrink: 0;
 }
+/* The icon's square: its svg, and the window its working loop plays in. */
+.ssi-box { position: relative; display: block; flex-shrink: 0; }
+.ssi-loop { position: absolute; overflow: hidden; pointer-events: none; }
+.ssi-loop > span { position: absolute; top: 0; left: 0; }
+.ssi-loop canvas { display: block; max-width: none; }
 .ssi * { transform-box: fill-box; transform-origin: center; }
 .ssi .whole, .ssi .ssi-body { transform-box: view-box; transform-origin: 12px 12px; }
 
@@ -214,6 +219,15 @@
 .ssi-lattice[data-kind='working'] .ssi-lat-node { transform: scale(1.15); }
 .ssi-lattice[data-kind='working']:not([data-level='1']) .ssi-lat-node[data-layer='0'] { fill: var(--v); }
 .ssi-lattice[data-kind='working'][data-level='3'] .ssi-lat-node[data-layer='-1'] { fill: var(--a); }
+
+/* While the loop plays (`data-loop`, working-loop.ts) it stands in for what it draws: a project's
+   whole lattice, or a solid's trace. An icon that turns to work crosses over to it as its colours turn. */
+.ssi-box[data-loop] .ssi-lattice { opacity: 0; }
+.ssi-box[data-loop] .ssi-trace { opacity: 0; transition: none; }
+.ssi-box[data-loop] :is(.ssi-lat-node, .ssi-lat-body, .ssi-trace) { animation: none !important; }
+.ssi-box[data-loop='turning'] .ssi-lattice { transition: opacity 320ms ease; }
+.ssi-box[data-loop='turning'] .ssi-loop { animation: ssi-loop-in 320ms ease; }
+@keyframes ssi-loop-in { from { opacity: 0; } }
 
 @media (prefers-reduced-motion: reduce) {
   .ssi, .ssi * { animation: none !important; transition: none !important; }

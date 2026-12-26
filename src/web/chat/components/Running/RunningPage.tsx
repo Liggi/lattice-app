@@ -17,6 +17,7 @@ import { CountBar } from '../shared/CountBar';
 import { JobCubeMark } from '../shared/JobCubeMark';
 import { ProjectMark } from '../shared/ProjectMark';
 import { StageBar } from '../shared/StageBar';
+import { BackTo, SearchButton } from '../../navigation/WayAround';
 import { LatticeLogo } from '../shared/LatticeLogo';
 import '../shared/stepped-list.css';
 import { useNow } from '../ConversationView/RunningJobsStrip';
@@ -311,7 +312,7 @@ export function RunningHeader({
   onSelectProvider: (id: string) => void;
 }): JSX.Element {
   return (
-    <div className="flex h-[52px] flex-shrink-0 items-center gap-1 border-b border-line bg-bg px-4 sm:gap-2.5">
+    <div className="@container/header flex h-[52px] flex-shrink-0 items-center gap-1 border-b border-line bg-bg px-4 sm:gap-2.5">
       {!sidebarOpen && (
         <>
           <button type="button" onClick={onToggleSidebar} aria-label="Open sessions sidebar" className="flex h-10 w-10 items-center justify-center ui-icon-btn touch-manipulation sm:hidden">
@@ -320,10 +321,11 @@ export function RunningHeader({
           <button type="button" onClick={onToggleSidebar} aria-label="Open sessions sidebar" className="hidden p-1.5 ui-icon-btn sm:block">
             <PanelLeft size={18} />
           </button>
-          <span className="hidden items-center gap-2 sm:flex" aria-label="Lattice">
+          <span className="hidden items-center gap-2 @min-[1040px]/header:flex" aria-label="Lattice">
             <LatticeLogo size={24} interactive={true} colorScheme="gradient" />
             <span className="wordmark text-[15px] text-white">lattice</span>
           </span>
+          <SearchButton />
         </>
       )}
       <h1 className="text-[15px] text-fg">Jobs</h1>
@@ -332,6 +334,7 @@ export function RunningHeader({
           <SourceFilter providers={providers} providerFilter={providerFilter} onSelectProvider={onSelectProvider} />
         </div>
       )}
+      <BackTo />
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import { type JSX, useEffect, useRef, useState } from 'react';
 import { api } from '../../services/api';
+import { AppearanceSettings } from './AppearanceSettings';
 import { usePreferencesContext } from '../../contexts/PreferencesContext';
 import type { ClaudeEndpointSetting } from '../../services/api/types';
 import { NotificationsSettingsSection } from './NotificationsSettingsSection';
@@ -131,6 +132,8 @@ export function GeneralSection(): JSX.Element {
           {folderError && <ErrorText>{folderError}</ErrorText>}
         </SettingsRow>
       </SettingsGroup>
+
+      <div className="pt-7"><AppearanceSettings /></div>
 
       <div className="pt-7"><FeaturesGroup /></div>
 

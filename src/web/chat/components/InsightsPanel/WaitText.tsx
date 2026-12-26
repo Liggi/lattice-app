@@ -41,7 +41,7 @@ const MAX_PHRASE_WORDS = 5;
 const FUNCTION_WORD = /^(from|to|on|of|for|by|with|and|or|in|at|than|after|before|until|is|are|was)$/i;
 
 /** The worker a token names: its whole id, or a prefix of exactly one worker's id. */
-function workerFor<W extends { worker: string }>(token: string, workers: W[]): W | undefined {
+export function workerFor<W extends { worker: string }>(token: string, workers: readonly W[]): W | undefined {
   const exact = workers.find((candidate) => candidate.worker === token);
   if (exact) return exact;
   const prefix = token.startsWith('conv-') ? token : `conv-${token}`;
@@ -63,7 +63,7 @@ interface Target {
  * a few words to a determiner, so "the playset worker" yields the start of
  * "the".
  */
-function phraseStart(before: string): number {
+export function phraseStart(before: string): number {
   const words = [...before.matchAll(/\S+/g)];
   if (words.length === 0 || FUNCTION_WORD.test(words[words.length - 1][0])) return -1;
   for (let back = 1; back <= Math.min(MAX_PHRASE_WORDS, words.length); back++) {

@@ -36,8 +36,12 @@ interface ReactionsValue {
   agentReactionsFor: (messageId: string) => readonly string[];
   /** Put the user's reaction on (`on`) or take it off. */
   setReaction: (target: ReactionTarget, emoji: string, on: boolean) => void;
-  /** Messages on screen, by the `data-message-id` a text selection resolves to. */
-  actions: Map<string, MessageActionsEntry>;
+  /**
+   * Messages on screen, by the `data-message-id` a text selection resolves to.
+   * A scene draws again over the chat what is still drawn under it, so a
+   * message can have several, and the last one drawn is the one in sight.
+   */
+  actions: Map<string, MessageActionsEntry[]>;
   /** Open the reaction sheet for a message (touch). */
   openSheet: (target: ReactionTarget) => void;
 }
@@ -119,7 +123,7 @@ export function ReactionsProvider({ sessionId, reactions = NO_MESSAGES, agentRea
     });
   }, [sessionId, showToast]);
 
-  const actions = useRef(new Map<string, MessageActionsEntry>()).current;
+  const actions = useRef(new Map<string, MessageActionsEntry[]>()).current;
   const [sheet, setSheet] = useState<ReactionTarget | null>(null);
   const openSheet = useCallback((target: ReactionTarget) => {
     // The selection it was opened from has done its job; leaving it up keeps
@@ -159,9 +163,11 @@ export function useRegisterMessageActions(messageId: string, text: string, react
       ? undefined
       : { messageId: targetId, excerpt, ...(worker ? { worker } : {}), ...(sender ? { sender } : {}) };
     const entry = { text, reaction: target };
-    actions.set(messageId, entry);
+    actions.set(messageId, [...(actions.get(messageId) ?? []), entry]);
     return () => {
-      if (actions.get(messageId) === entry) actions.delete(messageId);
+      const others = (actions.get(messageId) ?? []).filter((each) => each !== entry);
+      if (others.length > 0) actions.set(messageId, others);
+      else actions.delete(messageId);
     };
   }, [actions, messageId, text, targetId, excerpt, worker, sender]);
 }
@@ -224,7 +230,7 @@ function ReactionSheet({ target, onClose }: { target: ReactionTarget; onClose: (
 export function SelectionMessageActions({ messageId }: { messageId: string }): JSX.Element | null {
   const reactions = useReactions();
   const [copied, setCopied] = useState(false);
-  const entry = reactions?.actions.get(messageId);
+  const entry = reactions?.actions.get(messageId)?.at(-1);
   const copy = () => {
     if (!entry || !copyText(entry.text)) return;
     setCopied(true);

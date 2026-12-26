@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 
 const BASE_URL = `http://localhost:${process.env.TEST_PORT ?? '4200'}`;
 
@@ -17,9 +17,9 @@ test.describe('Scrolling up into older history of the reply being read', () => {
     await post('/api/test/reset');
   });
 
-  test('the words being read stay put when the start of the same reply loads above them', async ({ page }) => {
+  async function openPagedReply(page: Page, viewport: { width: number; height: number }) {
     test.setTimeout(45000);
-    await page.setViewportSize({ width: 1470, height: 817 });
+    await page.setViewportSize(viewport);
     await post('/api/test/set-scenario', { scenario: 'paged-long-reply' });
     const { conversationId } = await post('/api/test/seed-conversation', { provider: 'codex' });
 
@@ -31,23 +31,92 @@ test.describe('Scrolling up into older history of the reply being read', () => {
     await expect(page.getByText(/w0519/)).toBeVisible({ timeout: 20000 });
     await expect(page.getByTestId('stop-button')).toHaveCount(0, { timeout: 15000 });
 
+    // Older history is asked for as soon as the chat has opened, so it is held from before then.
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await page.route(/\/history\?.*completeText=1/, async (route) => { await held; await route.continue(); });
+    const requested = page.waitForRequest(/\/history\?.*completeText=1/);
     await page.reload();
     const list = page.getByTestId('message-list');
     await expect(list).toBeVisible();
     await expect(page.getByText(/w0519/)).toBeAttached();
-    expect(await list.evaluate((element) => element.scrollTop)).toBe(0);
+    expect(await list.evaluate((element) => element.scrollTop + element.clientHeight - element.scrollHeight)).toBe(0);
     await expect(page.getByText(/PAGED REPLY/)).toHaveCount(0);
-    let release: () => void = () => {};
-    const held = new Promise<void>((resolve) => { release = resolve; });
-    await page.route(/\/history\?/, async (route) => { await held; await route.continue(); });
+    return { list, release, requested };
+  }
 
+  test.describe('mobile momentum', () => {
+    test.use({ hasTouch: true });
+
+    test('scrolling resumes without another touch event before history arrives', async ({ page }) => {
+      const { list, release, requested } = await openPagedReply(page, { width: 430, height: 800 });
+      const height = await list.evaluate(el => el.scrollHeight);
+      await page.waitForTimeout(300);
+      await list.evaluate(el => { el.scrollTop = 875; });
+      await requested;
+      const received = page.waitForResponse(/\/history\?.*completeText=1/);
+      release();
+      await received;
+      const heights = await list.evaluate(async el => {
+        const samples = [];
+        for (const top of [811, 725, 657, 605, 570, 550, 538, 532]) {
+          el.scrollTop = top;
+          await new Promise(resolve => setTimeout(resolve, 40));
+          samples.push(el.scrollHeight);
+        }
+        return samples;
+      });
+      expect(new Set(heights)).toEqual(new Set([height]));
+      await expect(page.getByText(/PAGED REPLY/)).toBeAttached();
+      const offset = await list.evaluate(el => el.scrollHeight - el.scrollTop);
+      expect(Math.abs(offset - (height - 532))).toBeLessThan(2);
+    });
+  });
+
+  test('a history response waits for touch momentum to finish before moving the page', async ({ page }) => {
+    const { list, release, requested } = await openPagedReply(page, { width: 430, height: 800 });
+    await list.evaluate(el => {
+      el.dispatchEvent(new TouchEvent('touchstart', { bubbles: true }));
+      el.dispatchEvent(new TouchEvent('touchmove', { bubbles: true }));
+      el.scrollTop = 900;
+    });
+    await requested;
+    const height = await list.evaluate(el => el.scrollHeight);
+    const received = page.waitForResponse(/\/history\?.*completeText=1/);
+    release();
+    await received;
+    await page.waitForTimeout(250);
+    expect(await list.evaluate(el => el.scrollHeight)).toBe(height);
+    // The phone continues sending positions in the original coordinate
+    // system after the finger lifts. Replay a slowing swipe.
+    await list.evaluate(async el => {
+      el.dispatchEvent(new TouchEvent('touchend', { bubbles: true }));
+      for (const top of [875, 855, 840, 830, 825, 823]) {
+        el.scrollTop = top;
+        await new Promise(resolve => setTimeout(resolve, 45));
+      }
+    });
+    expect(await list.evaluate(el => el.scrollHeight)).toBe(height);
+    await expect(page.getByText(/PAGED REPLY/)).toBeAttached();
+    const offset = await list.evaluate(el => el.scrollHeight - el.scrollTop);
+    expect(Math.abs(offset - (height - 823))).toBeLessThan(2);
+  });
+
+  test('the words being read stay put when the start of the same reply loads above them', async ({ page }) => {
+    const { list, release, requested } = await openPagedReply(page, { width: 1470, height: 817 });
+    // The reading position must survive even if the browser's pointer
+    // hit test misses the message while older history arrives.
+    await page.addStyleTag({ content: '[data-testid="message-list"] * { pointer-events: none !important; }' });
+    const beforeRequest = await list.evaluate(el => el.scrollHeight);
     const box = (await list.boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     for (let index = 0; index < 150; index++) {
       await page.mouse.wheel(0, -60);
       await page.waitForTimeout(16);
-      if (await list.evaluate((element) => element.scrollHeight - element.clientHeight + element.scrollTop < 2)) break;
+      if (await list.evaluate((element) => element.scrollTop < 2)) break;
     }
+    await requested;
+    expect(await list.evaluate(el => el.scrollHeight)).toBe(beforeRequest);
     await page.waitForTimeout(300);
 
     const token = await list.evaluate((element) => {

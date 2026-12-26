@@ -1,5 +1,5 @@
 /* oxlint-disable react-doctor/no-giant-component, react-doctor/prefer-useReducer, react-doctor/no-render-in-render */
-import React, { type JSX, useRef, useMemo, useCallback, useState } from 'react';
+import React, { type JSX, useRef, useMemo, useCallback, useEffect, useState } from 'react';
 import { ArrowDown, ChevronRight, GitBranch, Loader2 } from 'lucide-react';
 import { MessageItem } from './MessageItem';
 import { ErrorBoundary } from '../ErrorBoundary';
@@ -11,8 +11,9 @@ import { DismissalLine } from '../WorkerEvents/DismissalLine';
 import { FeedbackProposalCard } from '../Feedback/FeedbackProposalCard';
 import { DecisionAskCard, useWithdrawnAnswers } from '../Decision/DecisionAskCard';
 import { ExplainCard } from '../Explain/ExplainCard';
-import { AUTO_SCROLL_THRESHOLD_PX, BLOCK_BUDGET_BASE, BLOCK_BUDGET_STEP } from './message-list-constants';
+import { BLOCK_BUDGET_BASE, BLOCK_BUDGET_STEP } from './message-list-constants';
 import { useMessageAnimation } from './use-message-animation';
+import type { LeftAt } from '../../navigation/visits';
 import { useScrollManagement } from './use-scroll-management';
 import { useBlockBudget } from './use-block-budget';
 import { useJumpToMessage } from './use-jump-to-message';
@@ -65,6 +66,8 @@ export interface MessageListProps {
   switchingToProvider?: MessageProvider;
   // Message ID to scroll to (used by history turn jump)
   jumpToMessageId?: string | null;
+  /** The place the reader left, while the jump is bringing them back to it. The list is not shown until they are there. */
+  returnTo?: LeftAt | null;
   // Called once the jump target has been handled
   onJumpHandled?: () => void;
   // Called when the jump target is not among the conversation's messages
@@ -73,6 +76,13 @@ export interface MessageListProps {
   onFollowLive?: () => void;
   /** Seq of the oldest event loaded; changes when history is added or dropped above the reader. */
   historyStart?: number | null;
+  /** See `useScrollManagement`. */
+  newest?: number;
+  covered?: boolean;
+  settled?: boolean;
+  sends?: number;
+  /** Told when the reader gets to the live end or leaves it. */
+  onFollowing?: (following: boolean) => void;
   inlinePermissionPrompt?: React.ReactNode;
   onPlanApprove?: () => void | Promise<void>;
   onPlanReject?: () => void | Promise<void>;
@@ -173,10 +183,16 @@ export const MessageList: React.FC<MessageListProps> = ({
   isSwitchingProvider = false,
   switchingToProvider = 'claude',
   jumpToMessageId = null,
+  returnTo = null,
   onJumpHandled,
   onJumpMissing,
   onFollowLive,
   historyStart,
+  newest,
+  covered,
+  settled,
+  sends,
+  onFollowing,
   inlinePermissionPrompt,
   onPlanApprove,
   onPlanReject,
@@ -200,6 +216,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   // this component.
   // See docs/MESSAGE_TESTING_INFRA.md for the normalization design.
   const displayMessages = messages;
+  const listMounted = displayMessages.length > 0 || !!isLoading;
 
   // Branch point message ID comes from the server (handles pagination correctly)
   const branchPointMessageId = branchLineage?.branchPointMessageId ?? null;
@@ -376,14 +393,21 @@ export const MessageList: React.FC<MessageListProps> = ({
     actionTrace,
   });
 
-  const { showJumpToLatest, unseenCount, handleJumpToLatest, following } = useScrollManagement({
+  const { showJumpToLatest, unseenCount, handleJumpToLatest, following, unpark, offerLatest } = useScrollManagement({
+    listMounted,
     sessionId,
     messages,
     isStreaming,
     scrollContainerRef,
     onFollowLive,
     historyStart,
+    newest,
+    covered,
+    settled,
+    sends,
+    jumping: jumpToMessageId !== null,
   });
+  useEffect(() => { onFollowing?.(following); }, [following, onFollowing]);
 
   const {
     visibleCount,
@@ -391,6 +415,7 @@ export const MessageList: React.FC<MessageListProps> = ({
     hasInternalMore,
     setBlockBudget,
   } = useBlockBudget({
+    listMounted,
     sessionId,
     reversedItems,
     hasMore,
@@ -413,6 +438,9 @@ export const MessageList: React.FC<MessageListProps> = ({
     onJumpHandled,
     onJumpMissing,
     blockBudgetStep: BLOCK_BUDGET_STEP,
+    unpark,
+    returnTo,
+    onReturned: offerLatest,
   });
 
   // One render item's body, without the thread's column wrapper: used for
@@ -529,6 +557,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                 isFirstInGroup={item.isFirstInGroup}
                 isLastInGroup={item.isLastInGroup}
                 isStreaming={isStreamingMessage}
+                isBeingWritten={isStreamingMessage && item === reversedItems[0]}
                 currentQuestionRequest={currentQuestionRequest}
                 onAnswerQuestion={onAnswerQuestion}
                 onPlanApprove={onPlanApprove}
@@ -561,9 +590,9 @@ export const MessageList: React.FC<MessageListProps> = ({
         </div>
       </div>
     );
-  }, [renderBody, toolResults, childrenMessages, expandedTasks, onToggleTaskExpanded, isStreaming, currentQuestionRequest, onAnswerQuestion, branchPointMessageId, branchLineage, onNavigateToSession, newMessageIds, onPlanApprove, onPlanReject, planOutcomes, backgroundTaskStates, withdrawnAnswers]);
+  }, [renderBody, toolResults, childrenMessages, expandedTasks, onToggleTaskExpanded, isStreaming, reversedItems, currentQuestionRequest, onAnswerQuestion, branchPointMessageId, branchLineage, onNavigateToSession, newMessageIds, onPlanApprove, onPlanReject, planOutcomes, backgroundTaskStates, withdrawnAnswers]);
 
-  if (displayMessages.length === 0 && !isLoading) {
+  if (!listMounted) {
     return (
       <div className="flex-1 flex flex-col justify-end relative bg-background scrollbar-auto-hide overflow-hidden">
         <div className="relative z-10 w-full flex justify-center p-8">
@@ -594,79 +623,79 @@ export const MessageList: React.FC<MessageListProps> = ({
       <div
         ref={scrollContainerRef}
         data-testid="message-list"
-        // While output streams, a disclosure opened at the live edge is not held in place: holding it would scroll the newest output away.
-        data-follows-live={isStreaming ? AUTO_SCROLL_THRESHOLD_PX : undefined}
-        className="h-full min-h-0 relative overflow-y-auto overflow-x-hidden [overflow-anchor:none] bg-background flex flex-col-reverse scrollbar-auto-hide"
+        className={`h-full min-h-0 relative overflow-y-auto overflow-x-hidden [overflow-anchor:none] bg-background scrollbar-auto-hide ${returnTo ? 'opacity-0' : ''}`}
       >
-        {/* Provider switching indicator - shows immediately when switch is in flight */}
-        {isSwitchingProvider && (
-          <div className="w-full flex justify-center py-3">
-            <div className="flex items-center gap-2 text-xs text-fg-3 animate-pulse">
-              <span>Switching to {switchingToProvider}...</span>
+        {/* Reverse only the rows. The viewport scrolls from the top, so output
+            below the reader cannot interfere with native touch scrolling. */}
+        <div className="flex flex-col-reverse min-h-full pb-[var(--lattice-dock-tab-h,0px)]">
+          {/* Provider switching indicator - shows immediately when switch is in flight */}
+          {isSwitchingProvider && (
+            <div className="w-full flex justify-center py-3">
+              <div className="flex items-center gap-2 text-xs text-fg-3 animate-pulse">
+                <span>Switching to {switchingToProvider}...</span>
+              </div>
             </div>
-          </div>
-        )}
-        {/* Thinking indicator - first child in flex-col-reverse = visual bottom, in flow after all messages.
-            Always rendered (when there are messages) so it can animate out smoothly instead of
-            being yanked from the DOM. Uses grid row transition for smooth height collapse. */}
+          )}
+          {/* Thinking indicator - first child in flex-col-reverse = visual bottom, in flow after all messages.
+              Always rendered (when there are messages) so it can animate out smoothly instead of
+              being yanked from the DOM. Uses grid row transition for smooth height collapse. */}
 
-        {/* Codex, and Claude Code asking its own question, stay active while waiting for an answer; other questions render after streaming stops. */}
-        {(!isStreaming || _streamingProvider === 'codex' || pendingQuestion?.id.startsWith(CLAUDE_QUESTION_ID_PREFIX)) && pendingQuestion && onAnswerPendingQuestion && (
-          <div className="w-full flex justify-center relative z-10">
-            <div className="w-full max-w-3xl px-4 py-2">
-              <ErrorBoundary name="PendingQuestion">
-                <AskUserQuestionTool
-                  input={{ questions: pendingQuestion.questions }}
-                  result=""
-                  questionId={pendingQuestion.id}
-                  onAnswer={onAnswerPendingQuestion}
-                  onDismiss={onDismissPendingQuestion}
-                />
-              </ErrorBoundary>
+          {/* Codex, and Claude Code asking its own question, stay active while waiting for an answer; other questions render after streaming stops. */}
+          {(!isStreaming || _streamingProvider === 'codex' || pendingQuestion?.id.startsWith(CLAUDE_QUESTION_ID_PREFIX)) && pendingQuestion && onAnswerPendingQuestion && (
+            <div className="w-full flex justify-center relative z-10">
+              <div className="w-full max-w-3xl px-4 py-2">
+                <ErrorBoundary name="PendingQuestion">
+                  <AskUserQuestionTool
+                    input={{ questions: pendingQuestion.questions }}
+                    result=""
+                    questionId={pendingQuestion.id}
+                    onAnswer={onAnswerPendingQuestion}
+                    onDismiss={onDismissPendingQuestion}
+                  />
+                </ErrorBoundary>
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {inlinePermissionPrompt && (
-          <div className="w-full flex justify-center relative z-10">
-            <div className="w-full max-w-3xl px-4 py-2">
-              {inlinePermissionPrompt}
+          {inlinePermissionPrompt && (
+            <div className="w-full flex justify-center relative z-10">
+              <div className="w-full max-w-3xl px-4 py-2">
+                {inlinePermissionPrompt}
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {/* Messages - rendered in reverse order, displayed bottom-to-top via column-reverse */}
-        {visibleReversedItems.map(item => renderItem(item))}
+          {/* Messages - rendered in reverse order, displayed bottom-to-top via column-reverse */}
+          {visibleReversedItems.map(item => renderItem(item))}
 
-        {/* Loading indicator for initial load */}
-        {isLoading && displayMessages.length === 0 && (
-          <div className="flex items-center justify-center p-8 relative z-10">
-            <div className="flex gap-1">
-              <span className="w-1 h-1 bg-fg-3 rounded-full animate-bounce [animation-delay:-0.32s]" />
-              <span className="w-1 h-1 bg-fg-3 rounded-full animate-bounce [animation-delay:-0.16s]" />
-              <span className="w-1 h-1 bg-fg-3 rounded-full animate-bounce" />
+          {/* Loading indicator for initial load */}
+          {isLoading && displayMessages.length === 0 && (
+            <div className="flex items-center justify-center p-8 relative z-10">
+              <div className="flex gap-1">
+                <span className="w-1 h-1 bg-fg-3 rounded-full animate-bounce [animation-delay:-0.32s]" />
+                <span className="w-1 h-1 bg-fg-3 rounded-full animate-bounce [animation-delay:-0.16s]" />
+                <span className="w-1 h-1 bg-fg-3 rounded-full animate-bounce" />
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {/* Loading more indicator - appears at the "top" (last in DOM due to column-reverse) */}
-        {isLoadingMore && (
-          <div className="flex items-center justify-center p-4 relative z-10">
-            <div className="flex gap-1">
-              <span className="w-1 h-1 bg-fg-3 rounded-full animate-bounce [animation-delay:-0.32s]" />
-              <span className="w-1 h-1 bg-fg-3 rounded-full animate-bounce [animation-delay:-0.16s]" />
-              <span className="w-1 h-1 bg-fg-3 rounded-full animate-bounce" />
+          {/* Keep the history sentinel the same height during a fetch. A taller
+              spinner would require a scroll correction during the first swipe. */}
+          {(hasInternalMore || isLoadingMore) && (
+            <div ref={isLoadingMore ? null : topSentinelRef} className="h-1 w-full shrink-0 relative">
+              {isLoadingMore && (
+                <div className="absolute inset-x-0 top-0 flex justify-center gap-1 pointer-events-none">
+                  <span className="w-1 h-1 bg-fg-3 rounded-full animate-bounce [animation-delay:-0.32s]" />
+                  <span className="w-1 h-1 bg-fg-3 rounded-full animate-bounce [animation-delay:-0.16s]" />
+                  <span className="w-1 h-1 bg-fg-3 rounded-full animate-bounce" />
+                </div>
+              )}
             </div>
-          </div>
-        )}
-
-        {/* Sentinel element for infinite scroll - triggers when scrolled to top */}
-        {hasInternalMore && !isLoadingMore && (
-          <div ref={topSentinelRef} className="h-1 w-full shrink-0" />
-        )}
+          )}
+        </div>
       </div>
       {showJumpToLatest && (
-        <div className="pointer-events-none absolute bottom-4 left-0 right-0 z-20 flex justify-center">
+        <div className="pointer-events-none absolute bottom-[calc(1rem+var(--lattice-dock-tab-h,0px))] left-0 right-0 z-20 flex justify-center">
           <div className="w-full max-w-3xl px-4 flex justify-end pointer-events-none">
             <button
               data-testid="jump-to-latest"

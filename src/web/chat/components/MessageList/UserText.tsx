@@ -1,5 +1,6 @@
 import React, { type JSX, useLayoutEffect, useRef, useState } from 'react';
 import type { PastedSpan } from '@liggi/agent-ui-harness/protocol';
+import { wasJustSent } from '../../utils/just-sent';
 import { AttachedText } from './AttachedText';
 
 /** How much of a long message shows before it is opened: 8 lines at the bubble's line height. */
@@ -31,9 +32,10 @@ export function splitPastes(text: string, pastes: readonly PastedSpan[] | undefi
 /**
  * A user message's own words. Pastes are closed rows in their place, with the
  * blank lines around them dropped; a message with none is clamped to its
- * first eight lines as they wrap, and opens in place.
+ * first eight lines as they wrap, and opens in place. One just sent from here
+ * starts open. `fold` is off where something round it does the folding.
  */
-export function UserText({ text, pastes }: { text: string; pastes?: readonly PastedSpan[] }): JSX.Element {
+export function UserText({ text, pastes, fold = true }: { text: string; pastes?: readonly PastedSpan[]; fold?: boolean }): JSX.Element {
   const segments = splitPastes(text, pastes);
   if (segments.some((segment) => segment.kind === 'paste')) {
     return (
@@ -48,28 +50,28 @@ export function UserText({ text, pastes }: { text: string; pastes?: readonly Pas
       </div>
     );
   }
-  return <ClampedText text={text} />;
+  return fold ? <ClampedText text={text} /> : <div className="whitespace-pre-wrap break-words">{text}</div>;
 }
 
 function ClampedText({ text }: { text: string }): JSX.Element {
   const ref = useRef<HTMLDivElement>(null);
-  const [isExpanded, setIsExpanded] = useState(false);
+  const [isExpanded, setIsExpanded] = useState(() => wasJustSent(text));
   const [hiddenLines, setHiddenLines] = useState(0);
 
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     const measure = (): void => {
-      if (isExpanded) return;
-      const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || 0;
-      const overflow = el.scrollHeight - el.clientHeight;
+      const { lineHeight: line, fontSize } = getComputedStyle(el);
+      const lineHeight = parseFloat(line) || 0;
+      const overflow = el.scrollHeight - CLAMP_LINES * LINE_HEIGHT_EM * parseFloat(fontSize);
       setHiddenLines(lineHeight > 0 && overflow > 1 ? Math.ceil(overflow / lineHeight) : 0);
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [text, isExpanded]);
+  }, [text]);
 
   return (
     <div>
@@ -80,7 +82,7 @@ function ClampedText({ text }: { text: string }): JSX.Element {
       >
         {text}
       </div>
-      {(hiddenLines > 0 || isExpanded) && (
+      {hiddenLines > 0 && (
         <button
           type="button"
           onClick={() => setIsExpanded(!isExpanded)}

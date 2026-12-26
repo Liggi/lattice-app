@@ -219,6 +219,8 @@ export async function moveWorker(input: {
       .run(to, new Date().toISOString(), worker);
     db().prepare('UPDATE worker_activity SET coordinator = ? WHERE worker = ?').run(to, worker);
     db().prepare('UPDATE worker_wait_phrase SET coordinator = ? WHERE worker = ?').run(to, worker);
+    // The new project gives it a place among its own workers.
+    db().prepare('DELETE FROM worker_stations WHERE worker = ?').run(worker);
   })();
   appendWorkerEvent(from, 'worker:moved', { worker, to, project: toProject, task: card.task });
 

@@ -296,17 +296,3 @@ export function PickerTrigger({ icon, label, detail, open, onClick, ariaLabel, t
     </button>
   );
 }
-
-/** Closes a popover on an outside press or Escape, without letting Escape leave Settings. */
-export function useDismiss(open: boolean, close: () => void): React.RefObject<HTMLDivElement | null> {
-  const root = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (event: MouseEvent): void => { if (!root.current?.contains(event.target as Node)) close(); };
-    const onKey = (event: KeyboardEvent): void => { if (event.key === 'Escape') { event.stopPropagation(); event.preventDefault(); close(); } };
-    document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey, true);
-    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey, true); };
-  }, [open, close]);
-  return root;
-}

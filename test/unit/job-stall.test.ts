@@ -5,7 +5,8 @@ import { describe, expect, it } from 'vitest';
 import { endedAt, HAND_REPORTED_REASON, isDealtWith, JobProgressStore, PROCESS_ENDED_REASON, ProgressError, type JobProgress, type JobStart } from '../../src/services/sessions/job-progress';
 import { JobCounter, countFiles, runCountCommand } from '../../src/services/sessions/job-count';
 import { JobWatch } from '../../src/services/sessions/job-watch';
-import { ABANDONED_REASON, abandonedJobs, jobAbandonedLine, jobFailedLine, jobStallLine, unhandledFailures } from '../../src/services/sessions/job-stall-watch';
+import { ABANDONED_REASON, abandonedJobs, jobAbandonedLine, jobStallLine, unhandledFailures } from '../../src/services/sessions/job-stall-watch';
+import { jobFailedLine, readJobFailedLine } from '../../src/types/job-failed-line';
 import type { WorkerState } from '../../src/types/worker-events';
 import { cannotRead, FIRST_ITEM_MS, isStalled, jobRate, MIN_STALL_MS, stallAfterMs } from '../../src/types/job-stall';
 
@@ -273,6 +274,23 @@ describe('telling the coordinator a job failed', () => {
       .toBe('A job in Running failed: "Snapshots judged" timed out at 118 of 128. It was started by conv-w (Judge snapshots). Its worker is still running and has the exit code.');
     expect(jobFailedLine({ ...failed, exitCode: 3, stopped: 'Exited with code 3' }, { kind: 'coordinator' }))
       .toBe('A job you started failed: "Snapshots judged" ended at 118 of 128: Exited with code 3. Find out why, then rerun it or mark it failed.');
+  });
+
+  it('reads back for a person as what failed and what was known of it then', () => {
+    const read = (over: Partial<JobProgress>, owner: Parameters<typeof jobFailedLine>[1]) => {
+      const { title, detail } = readJobFailedLine(jobFailedLine({ ...failed, total: 0, exitCode: 1, stopped: 'Exited with code 1', ...over }, owner))!;
+      return [title, detail];
+    };
+    const running = { kind: 'worker', worker: 'conv-w', task: 'Try replying (on paper)', stopped: false } as const;
+    expect(read({ label: 'Check the client types, code quality and archived scenes' }, running))
+      .toEqual(['Check failed · Client types, code quality and archived scenes', 'Worker was still running · Try replying (on paper)']);
+    expect(read({ label: 'Rebuild "Letter". Then film it' }, { ...running, stopped: true }))
+      .toEqual(['Job failed · Rebuild "Letter". Then film it', 'Worker had stopped · Try replying (on paper)']);
+    expect(read({ total: 1280, exitCode: 124 }, { kind: 'coordinator' })).toEqual(['Job timed out · Snapshots judged', 'Reached 118 of 1,280 · Started by the coordinator']);
+    expect(read({ label: 'Preview', exitCode: 143, stopped: 'Stopped by SIGTERM' }, running)[0]).toBe('Job stopped · Preview');
+    expect(read({ label: 'Check and capture the menus' }, running)[0]).toBe('Job failed · Check and capture the menus');
+    expect(read({ label: 'Check whether the ferry runs' }, running)[0]).toBe('Check failed · Check whether the ferry runs');
+    expect(readJobFailedLine('A job in Running failed: I had to stop it.')).toBeNull();
   });
 
   it('leaves out clean exits, Stops, abandoned jobs, old failures and failures already rerun', () => {

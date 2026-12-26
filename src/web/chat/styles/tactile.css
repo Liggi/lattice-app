@@ -5,15 +5,21 @@
  * `--tac-spring-soft`, `--tac-out` from `@liggi/agent-ui-toolkit/tactile.css`).
  *
  * Positions that follow a pointer are CSS variables written straight from the
- * pointer handlers. A surface being dragged carries `data-dragging`, which
- * switches its transition off so it tracks the finger exactly.
+ * pointer handlers. They are registered as not inheriting and written on the
+ * element that moves, so a move restyles that element and not its contents. A
+ * surface being dragged carries `data-dragging`, which switches its transition
+ * off so it tracks the finger exactly.
  */
+
+@property --tac-x { syntax: '<length>'; inherits: false; initial-value: 0px; }
+/* How far a swipe has got does inherit: it is written on the layer that holds a row's two actions and
+   nothing else. Safari doesn't redraw something that takes a non-inheriting one with `inherit`. */
+@property --tac-p { syntax: '<number>'; inherits: true; initial-value: 0; }
+@property --tac-edge-x { syntax: '<length>'; inherits: false; initial-value: 0px; }
 
 /* ── Swipe rows (Inbox, Your calls) ───────────────────────────────────────── */
 
 .tac-swipe {
-  --tac-x: 0px;
-  --tac-p: 0;
   position: relative;
   overflow: hidden;
 }
@@ -104,7 +110,6 @@
 /* ── The Inbox's phone detail, carried back by its left edge ──────────────── */
 
 .tac-edge {
-  --tac-edge-x: 0px;
   /* The horizontal axis is the drag-back's; vertical scrolling stays the browser's. */
   touch-action: pan-y;
 }
@@ -149,7 +154,6 @@
 /* ── Toasts: swiped off to the right ──────────────────────────────────────── */
 
 .tac-toast {
-  --tac-x: 0px;
   transform: translate3d(var(--tac-x), 0, 0);
   opacity: calc(1 - var(--tac-p, 0) * 0.7);
   transition: transform 380ms var(--tac-spring-soft), opacity 200ms linear;

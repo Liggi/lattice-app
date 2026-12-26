@@ -12,6 +12,8 @@ import type { Provider } from '@/types/unified-messages.js';
  * GET  /api/harness/:sessionId/status  → current status snapshot
  */
 
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { SessionManager, createSSEHandler } from '@liggi/agent-ui-harness/server';
 import { PASTES_EXTRA_KEY, parsePastedSpans } from '@liggi/agent-ui-harness/protocol';
@@ -27,7 +29,9 @@ import { parseAttachmentBlocks } from './attachment-blocks.js';
 import { ConversationService } from '../services/sessions/conversation-service.js';
 import { appendWorkerEvent, isWorkerQuestionSeq, openQuestion, readWorkerStates } from '../services/sessions/worker-events.js';
 import { getEvent, reopenArchivedWorker } from '../session-history/repository.js';
+import { completeHistoryText } from './history-page.js';
 import { externalizeEventImages, findEventImage } from './event-images.js';
+import { buildPracticeNote } from '../services/sessions/practice.js';
 import { buildContextResourceNote, buildCoordinatorRestore } from '../services/sessions/context-compaction.js';
 import { buildProjectOrientation } from '../services/sessions/project-orientation.js';
 import { buildWorkerDriftNote } from '../services/sessions/worker-drift.js';
@@ -51,7 +55,8 @@ import {
   type ImmediateDeliveryResult,
 } from '../services/sessions/immediate-delivery.js';
 import { agentReact, reactToMessage } from '../services/sessions/message-reactions.js';
-import { answerDecision, askAgentDecision, DecisionError, dismissDecision, settleOpenDecision, withdrawDecision } from '../services/sessions/decisions.js';
+import { answerDecision, askAgentDecision, DecisionError, dismissDecision, settleOpenDecision, stillAskingNote, withdrawDecision } from '../services/sessions/decisions.js';
+import { openDecision } from '../services/sessions/open-decision.js';
 import { askExplain, checkExplain, disputeIdea, ExplainError, explainTimeline, finishExplain, noteHintOpened, type ExplainRubric } from '../services/sessions/explain-back.js';
 import { isFromLatticePage } from '../middleware/trusted-origin.js';
 import { isSingleEmoji } from '../types/message-reactions.js';
@@ -59,10 +64,12 @@ import { INBOX_READ_EVENT, INBOX_UNDELIVERABLE_EVENT, type InboxReadData, type I
 import { persistCoordinatorImages } from '../services/sessions/coordinator-attachments.js';
 import { AttachedFileError, saveLargeAttachedFiles } from '../services/sessions/large-attached-files.js';
 import { appendCustomHarnessEvent } from './harness-custom-events.js';
+import { startedBeforePromotion } from '../services/sessions/promotion.js';
 import { noteUserSent } from '../services/sessions/project-needs-you.js';
 import type { WorkerAnsweredData, WorkerReassignedData } from '../types/worker-events.js';
 
 const logger = createLogger('HarnessRoutes');
+const compressHistory = promisify(gzip);
 
 /** Wrap async route handlers to forward rejections to Express error handling. */
 function asyncHandler(fn: (req: Request, res: Response, next: NextFunction) => Promise<void>) {
@@ -386,7 +393,9 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
   router.post('/:sessionId/send', asyncHandler(async (req, res) => {
     const { sessionId } = req.params;
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const input = typeof body.input === 'string' ? body.input : undefined;
+    /** What was typed. `input` is what goes to the agent, which can have the server's note in front. */
+    const typed = typeof body.input === 'string' ? body.input : undefined;
+    let input = typed;
     // Mid-session model switch: when present and different from the session's
     // current model, SessionManager.send() respawns with --resume instead of
     // writing to the live process.
@@ -579,9 +588,15 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
     // pauses the sidebar's Needs you for every ask waiting on them from before
     // now, until the coordinator's turn on it ends (project-needs-you.ts).
     // A drain's inbox batch is not a new send: its rows were counted when sent.
-    // It also answers an open question card in the thread (decisions.ts).
+    // It also answers an open question card in the thread (decisions.ts),
+    // unless it was sent as talk about that card. Talk about a card that has
+    // closed since is an ordinary message, and answers nothing else.
     if (!fromAgent && !inboxIds) {
-      settleOpenDecision(sessionManager, sessionId);
+      if (typeof body.discusses !== 'string') settleOpenDecision(sessionManager, sessionId);
+      else if (!typed?.startsWith('/')) {
+        const open = openDecision(sessionId);
+        if (open?.asked.id === body.discusses) input = `${stillAskingNote(open.asked.question)}${typed ?? ''}`;
+      }
       noteUserSent(sessionManager, sessionId);
       // The user writing again is a retry of whatever had stopped (retry-circuit-breaker.ts).
       resetRetryCircuit(sessionId, 'user-send');
@@ -839,7 +854,7 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
         return;
       }
 
-      // Three server-written blocks, in the order a reader needs them. A
+      // Server-written blocks, in the order a reader needs them. A
       // project session that compacted since its last input gets its preamble
       // and worker roster back; every project session gets the active project
       // state when the record has moved or its copy was compacted away; one
@@ -854,6 +869,7 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
       let nudge = '';
       let staleLine = '';
       let resourceNote = '';
+      let practice = '';
       if (input) {
         try {
           restore = buildCoordinatorRestore(sessionId);
@@ -870,10 +886,20 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
         }
       }
       if (restore) logger.info('Restoring coordinator context after compaction', { sessionId });
-      const outgoing = restore + orientation + drift + nudge + staleLine + resourceNote + (input ?? '');
-
-
-      const claudeEffortExtra = claudeEffortChange ? (claudeEffortChange.next ?? '') : undefined;
+      if (input) {
+        try {
+          practice = buildPracticeNote(sessionId, input);
+        } catch (err) {
+          logger.warn('What they have learned was left out of a message', { sessionId, error: err instanceof Error ? err.message : String(err) });
+        }
+      }
+      const outgoing = restore + orientation + drift + nudge + staleLine + resourceNote + practice + (input ?? '');
+      // Naming an effort starts an idle Claude process again, which is also how
+      // one from before its session was a project gets a coordinator's tools.
+      const claudeEffortExtra = claudeEffortChange ? (claudeEffortChange.next ?? '')
+        : provider === 'claude' && startedBeforePromotion(sessionId)
+          ? ConversationService.getInstance().getLatestSegment(sessionId)?.reasoningEffort ?? ''
+          : undefined;
       if (claudeEffortChange && !isMidTurn(diagnostics)) {
         ConversationService.getInstance().updateLatestSegmentReasoningEffort(sessionId, claudeEffortChange.next);
       }
@@ -1308,42 +1334,31 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
     const beforeSeq = Number(req.query.before ?? '0');
     const limit = Math.min(Number(req.query.limit ?? '50'), 200);
 
-    const readOpts = {
-      beforeSeq: beforeSeq > 0 ? beforeSeq : undefined,
-      limit: limit + 1, // fetch one extra to determine hasMore
-    };
-
-    const readEvents = () => {
-      const log = sessionManager.getLog(sessionId);
+    const log = sessionManager.getLog(sessionId);
+    const readEvents = (beforeSeq: number, limit: number) => {
+      const opts = { beforeSeq: beforeSeq > 0 ? beforeSeq : undefined, limit };
       return log?.hasStorage
-        ? log.readFromStorage(sessionId, readOpts)
-        : sessionManager.readFromStorage(sessionId, readOpts);
+        ? log.readFromStorage(sessionId, opts)
+        : sessionManager.readFromStorage(sessionId, opts);
     };
 
-    const events = readEvents();
-
-    if (events.length === 0) {
-      res.json({ events: [], hasMore: false });
-      return;
+    // A before-cursor read is reversed back into ascending order, so the
+    // surplus row is at the front. Forward reads have it at the end.
+    const events = readEvents(beforeSeq, limit + 1);
+    let hasMore = events.length > limit;
+    let page = events;
+    if (hasMore) {
+      if (beforeSeq > 0 && limit > 0 && Number(req.query.completeText) === 1) {
+        ({ events: page, hasMore } = completeHistoryText(events, readEvents));
+      } else {
+        page = beforeSeq > 0 ? events.slice(-limit) : events.slice(0, limit);
+      }
     }
-
-    const hasMore = events.length > limit;
-    // Trim the extra event from the end it was fetched at. A before-cursor read
-    // runs `seq < cursor ORDER BY seq DESC` and is reversed to ascending, so the
-    // surplus event is the OLDEST one, at the front. Slicing from the front
-    // instead dropped the NEWEST event of every page — and for the cold-load
-    // backfill (`before=MAX_SAFE_INTEGER`) the newest event is the `turn:end`
-    // that says the session finished, so the client hydrated one event short
-    // and rendered a completed session as still working. Forward reads order
-    // ascending already, so their surplus is genuinely at the back.
-    const page = hasMore
-      ? (readOpts.beforeSeq !== undefined ? events.slice(-limit) : events.slice(0, limit))
-      : events;
 
     logger.debug('[HISTORY] Served events', {
       sessionId: sessionId.slice(0, 12),
-      direction: readOpts.beforeSeq ? 'before-cursor' : 'forward-replay',
-      beforeSeq: readOpts.beforeSeq ?? null,
+      direction: beforeSeq > 0 ? 'before-cursor' : 'forward-replay',
+      beforeSeq: beforeSeq > 0 ? beforeSeq : null,
       count: page.length,
       seqRange: page.length > 0
         ? `${page[0].seq}..${page[page.length - 1].seq}`
@@ -1351,7 +1366,15 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
       hasMore,
     });
 
-    res.json({ events: page.map((event) => externalizeEventImages(sessionId, event)), hasMore });
+    const payload = { events: page.map((event) => externalizeEventImages(sessionId, event)), hasMore };
+    // The per-token envelope can dwarf the text on a slow connection.
+    res.vary('Accept-Encoding');
+    if (req.acceptsEncodings('gzip', 'identity') === 'gzip') {
+      const compressed = await compressHistory(JSON.stringify(payload));
+      res.type('json').set('Content-Encoding', 'gzip').send(compressed);
+    } else {
+      res.json(payload);
+    }
   }));
 
   // An image a served event names by URL (event-images.ts). An event never

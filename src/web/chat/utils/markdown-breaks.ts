@@ -21,15 +21,20 @@ function splitAtBullets(value: string): MdNode[] {
     i === 0 ? [{ type: 'text', value: part }] : [{ type: 'break' }, { type: 'text', value: part }]);
 }
 
-function walk(node: MdNode): void {
+function walk(node: MdNode, inCell = false): void {
   if (!node.children) return;
   node.children = node.children.flatMap((child) => {
     if (child.type === 'text' && child.value && BEFORE_BULLET.test(child.value)) return splitAtBullets(child.value);
-    walk(child);
+    // GFM table rows occupy one source line. Accept only bare break tags
+    // parsed as HTML, so escaped text and inline code stay literal.
+    if (inCell && child.type === 'html' && /^<br\s*\/?>$/i.test(child.value ?? '')) {
+      return [{ type: 'break' }];
+    }
+    walk(child, inCell || child.type === 'tableCell');
     return [child];
   });
 }
 
-export function remarkSlackBullets() {
+export function remarkChatBreaks() {
   return (tree: MdNode): void => walk(tree);
 }

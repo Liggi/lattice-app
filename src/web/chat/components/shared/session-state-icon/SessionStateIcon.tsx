@@ -1,5 +1,7 @@
 import { type CSSProperties, type JSX, useId } from 'react';
 import type { SessionActivityKind, WorkingLevel } from '../../../utils/session-activity';
+import { useWorkingLoop } from './working-loop';
+import { LATTICE, edgeOpacity, fromCore, nodeOpacity, nodeRadius, touchesCore } from './lattice';
 import { CUBE_CORE, SOLIDS, type SolidShape } from './solids';
 import './session-state-icon.css';
 
@@ -43,7 +45,8 @@ interface SessionStateIconProps {
  * A sidebar row's state: what it is doing, drawn in the icon slot. One tree
  * for every state, so a change of state plays once (see the stylesheet) and
  * the icon then rests. Work is the one thing that keeps moving: a trace round
- * a solid, a wave through a project's lattice.
+ * a solid, a wave through a project's lattice. That loop is drawn once and
+ * played over the svg (working-loop.ts).
  */
 export function SessionStateIcon({ state, variant, size = 22, glyph, context }: SessionStateIconProps): JSX.Element {
   const shared = {
@@ -56,10 +59,16 @@ export function SessionStateIcon({ state, variant, size = 22, glyph, context }: 
     'data-level': state.kind === 'working' ? state.level ?? 1 : undefined,
   } as const;
   const fresh = { ['--ssi-fresh' as string]: state.strength ?? 1 };
-  if (variant === 'project') {
-    return <svg className="ssi ssi-lattice" {...shared} style={fresh}><Lattice /></svg>;
-  }
-  return <Solid shared={shared} fresh={fresh} glyph={glyph} context={context} />;
+  const working = state.kind === 'working' ? state.level ?? 1 : null;
+  const loop = useWorkingLoop(working && { draws: variant === 'project' ? 'lattice' : glyph?.shape ?? 'cube', level: working }, size);
+  return (
+    <span className="ssi-box" style={{ width: size, height: size }}>
+      {variant === 'project'
+        ? <svg className="ssi ssi-lattice" {...shared} style={fresh}><Lattice /></svg>
+        : <Solid shared={shared} fresh={fresh} glyph={glyph} context={context} />}
+      <span className="ssi-loop" ref={loop} />
+    </span>
+  );
 }
 
 /** The level to draw for a context reading: nothing when there is none. */
@@ -126,60 +135,9 @@ function Solid({ shared, fresh, glyph, context }: {
 }
 
 // ---------------------------------------------------------------------------
-// Lattice: the logo's full 3×3×3 lattice, turned slightly off the isometric
-// axis so no node hides behind another. Nearer nodes are larger and brighter.
-// Work runs through it as a wave of nodes lighting from back to front; more
+// Lattice: the logo's full 3×3×3 lattice (lattice.ts). Work runs through it as a wave of nodes lighting from back to front; more
 // workers, more colours and a faster wave.
 // ---------------------------------------------------------------------------
-
-interface LatticeEdge { d: string; depth: number; key: string; outer: boolean; gone: boolean }
-interface LatticeNode { x: number; y: number; z: number; sx: number; sy: number; depth: number; key: string }
-
-const LATTICE: { nodes: LatticeNode[]; edges: LatticeEdge[] } = (() => {
-  const ry = (38 * Math.PI) / 180;
-  const rx = (26 * Math.PI) / 180;
-  const scale = 5.2;
-  const raw = [-1, 0, 1].flatMap(x => [-1, 0, 1].flatMap(y => [-1, 0, 1].map(z => {
-    const x1 = x * Math.cos(ry) + z * Math.sin(ry);
-    const z1 = -x * Math.sin(ry) + z * Math.cos(ry);
-    const y1 = y * Math.cos(rx) - z1 * Math.sin(rx);
-    const d = y * Math.sin(rx) + z1 * Math.cos(rx);
-    return { x, y, z, sx: 12 + x1 * scale, sy: 12 - y1 * scale, d, key: `${x}${y}${z}` };
-  })));
-  const min = Math.min(...raw.map(n => n.d));
-  const max = Math.max(...raw.map(n => n.d));
-  const nodes = raw
-    .map(({ d, ...n }) => ({ ...n, depth: (d - min) / (max - min) }))
-    .sort((a, b) => a.depth - b.depth);
-  const byKey = new Map(nodes.map(n => [n.key, n]));
-  const edges: LatticeEdge[] = [];
-  for (const n of nodes) {
-    for (const [dx, dy, dz] of [[1, 0, 0], [0, 1, 0], [0, 0, 1]]) {
-      const m = byKey.get(`${n.x + dx}${n.y + dy}${n.z + dz}`);
-      if (m) {
-        edges.push({
-          d: `M${n.sx.toFixed(2)} ${n.sy.toFixed(2)} L${m.sx.toFixed(2)} ${m.sy.toFixed(2)}`,
-          depth: (n.depth + m.depth) / 2,
-          key: `${n.key}-${m.key}`,
-          // On the lattice's outer frame: the two coordinates that do not
-          // change along the edge are both at the boundary.
-          outer: [n.x, n.y, n.z].filter((c, k) => [dx, dy, dz][k] === 0).every(c => Math.abs(c) === 1),
-          // The edges a failed lattice has lost.
-          gone: `${n.key}-${m.key}`.startsWith('1') || `${n.key}-${m.key}`.includes('-1'),
-        });
-      }
-    }
-  }
-  edges.sort((a, b) => a.depth - b.depth);
-  return { nodes, edges };
-})();
-
-// Node size and brightness by nearness, so the lattice reads as a solid.
-const nodeRadius = (n: LatticeNode) => 0.55 + 0.6 * n.depth;
-const nodeOpacity = (n: LatticeNode) => 0.35 + 0.65 * n.depth;
-const edgeOpacity = (e: LatticeEdge) => 0.3 + 0.7 * e.depth;
-const fromCore = (n: LatticeNode) => Math.abs(n.x) + Math.abs(n.y) + Math.abs(n.z);
-const touchesCore = (e: LatticeEdge) => e.key.includes('000');
 
 function Lattice(): JSX.Element {
   return (

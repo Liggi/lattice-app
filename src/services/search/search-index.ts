@@ -484,6 +484,7 @@ export function searchIndex(db: Database.Database, input: string, limit = 20, on
   return hits;
 }
 
+const DRAWN = `kind IN ('reply', 'message', 'report') AND body != ''`;
 /**
  * The thread row a project note was written beside: the last reply or message
  * at or before it, so opening a decision lands on the conversation where it was
@@ -492,9 +493,36 @@ export function searchIndex(db: Database.Database, input: string, limit = 20, on
 export function messageBeforeNote(db: Database.Database, conversationId: string, seq: number): { messageId: string; seq: number } | null {
   const row = db.prepare(`
     SELECT message_id, first_seq FROM search_docs
-    WHERE conversation_id = ? AND first_seq <= ? AND kind IN ('reply', 'message', 'report') AND body != ''
+    WHERE conversation_id = ? AND first_seq <= ? AND ${DRAWN}
     ORDER BY first_seq DESC LIMIT 1`).get(conversationId, seq) as { message_id: string; first_seq: number } | undefined;
   return row ? { messageId: row.message_id, seq: row.first_seq } : null;
+}
+
+/** The same for several notes of one conversation, in one reading of it: a long one takes 5 ms to go through. */
+export function messagesBeforeNotes(db: Database.Database, conversationId: string, seqs: readonly number[]): Map<number, string> {
+  const rows = db.prepare(`SELECT message_id, first_seq FROM search_docs WHERE conversation_id = ? AND first_seq <= ? AND ${DRAWN} ORDER BY first_seq`).all(conversationId, Math.max(...seqs)) as { message_id: string; first_seq: number }[];
+  const found = new Map<number, string>();
+  let i = 0;
+  for (const seq of [...seqs].sort((a, b) => a - b)) {
+    while (i < rows.length && rows[i].first_seq <= seq) i++;
+    if (i > 0) found.set(seq, rows[i - 1].message_id);
+  }
+  return found;
+}
+
+/** The same without an index, by going back through the stored conversation from each note to the first row it draws. */
+export function messagesBeforeNotesUnindexed(db: Database.Database, conversationId: string, seqs: readonly number[]): Map<number, string> {
+  const back = db.prepare(`SELECT seq, timestamp, type, data FROM harness_events WHERE session_id = ? AND seq <= ? ORDER BY seq DESC`);
+  const found = new Map<number, string>();
+  for (const seq of new Set(seqs)) {
+    for (const event of back.iterate(conversationId, seq) as IterableIterator<{ seq: number; timestamp: number; type: string; data: string }>) {
+      const drawn = event.type === PROJECT_NOTED_EVENT ? undefined : piecesOf(event).find((piece) => piece.text !== '');
+      if (!drawn) continue;
+      found.set(seq, drawn.messageId);
+      break;
+    }
+  }
+  return found;
 }
 
 export interface SearchNote {

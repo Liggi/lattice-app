@@ -1,0 +1,19 @@
+/* A job drawn as upright sheets (JobSheets.tsx). The ink is the job's state; the wire is an empty sheet. */
+.job-sheets {
+  --sheet-paper: var(--color-bg);
+  --sheet-wire: color-mix(in oklab, var(--color-fg) 29%, var(--sheet-paper));
+  --sheet-ink: #23c8e0;
+  --sheet-tip: #adeffd;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  color: var(--sheet-ink);
+}
+.job-sheets svg { overflow: visible; }
+.job-sheets[data-job-sheets='stalled'],
+.job-sheets[data-job-sheets='unreadable'] { --sheet-ink: #e7a845; --sheet-tip: #ffe5a9; }
+.job-sheets[data-job-sheets='waiting'],
+.job-sheets[data-job-sheets='cancelled'] { --sheet-ink: #ada19b; --sheet-tip: #e1d6cb; }
+.job-sheets[data-job-sheets='failed'] { --sheet-ink: #f17e94; --sheet-tip: #ffd6d7; }
+.job-sheets[data-job-sheets='completed'] { --sheet-ink: #72ad9e; --sheet-tip: #bce7d8; }

@@ -9,12 +9,15 @@ import type {
   UnifiedConversationSummary,
 } from '../../types';
 import type { CodexThreadGoal } from '@/services/process/codex-app-server-types';
+import type { MessageStretch } from '@/types/message-stretch';
 import type { WorkersResponse } from '@/types/worker-events';
+import type { CharacterBook, CharacterItem, Experience, ItemMaterial, ItemScope, PromotionResult } from '@/types/character';
 import { API_TIMEOUT_MS } from '../../config/connection';
 import { sendClientTelemetry } from '../client-telemetry';
 import { reportMilestone } from '../../utils/timeline-reporter';
 import {
   ApiCore,
+  ApiRequestError,
   generateTraceId,
   isApiTimeoutError,
   resolveConversationDetailsFallbackLimit,
@@ -22,6 +25,8 @@ import {
 
 const SESSION_STATUS_CACHE_KEY_PREFIX = 'conversation:session-status:';
 const SESSION_STATUS_CACHE_TTL_MS = 750;
+
+const characterUrl = (characterId: string, from: string, what = ''): string => `/api/characters/${encodeURIComponent(characterId)}${what}?from=${encodeURIComponent(from)}`;
 
 export class ConversationApi extends ApiCore {
   async getConversationDetails(
@@ -136,9 +141,64 @@ export class ConversationApi extends ApiCore {
   }
 
   /** Workers a coordinator has dispatched, folded from its event log (see `src/types/worker-events.ts`). */
-  async getWorkers(conversationId: string): Promise<WorkersResponse> {
+  async getWorkers(conversationId: string, signal?: AbortSignal): Promise<WorkersResponse> {
     this.assertUnifiedConversationId(conversationId);
-    return this.apiCall(`/api/conv/${encodeURIComponent(conversationId)}/workers`);
+    return this.apiCall(`/api/conv/${encodeURIComponent(conversationId)}/workers`, { signal });
+  }
+
+  /** Everything about somebody that may be read from the conversation `from`. */
+  async getCharacterBook(characterId: string, from: string): Promise<{ book: CharacterBook }> {
+    return this.apiCall(characterUrl(characterId, from));
+  }
+
+  /** More of what they know than the book opens with. */
+  async getCharacterItems(characterId: string, from: string, offset: number): Promise<{ entries: CharacterItem[]; total: number }> {
+    return this.apiCall(`${characterUrl(characterId, from, '/items')}&offset=${offset}`);
+  }
+
+  /** More of what they have worked on. */
+  async getCharacterExperience(characterId: string, from: string, offset: number): Promise<{ entries: Experience[]; total: number }> {
+    return this.apiCall(`${characterUrl(characterId, from, '/experience')}&offset=${offset}`);
+  }
+
+  async renameCharacter(characterId: string, from: string, name: string): Promise<{ book: CharacterBook }> {
+    return this.apiCall(characterUrl(characterId, from), { method: 'PATCH', body: JSON.stringify({ name }) });
+  }
+
+  /** What is in an item's reference now. */
+  async getItemMaterial(characterId: string, from: string, itemId: string): Promise<ItemMaterial> {
+    return this.apiCall(characterUrl(characterId, from, `/items/${encodeURIComponent(itemId)}/material`));
+  }
+
+  async correctCharacterItem(characterId: string, from: string, itemId: string, change: { text?: string; scope?: ItemScope; lasting?: boolean }): Promise<{ book: CharacterBook }> {
+    return this.apiCall(characterUrl(characterId, from, `/items/${encodeURIComponent(itemId)}`), { method: 'PATCH', body: JSON.stringify(change) });
+  }
+
+  /** Also for a trait or somebody they worked with. It can be put back for two minutes. */
+  async forgetCharacterItem(characterId: string, from: string, itemId: string): Promise<{ book: CharacterBook }> {
+    return this.apiCall(characterUrl(characterId, from, `/items/${encodeURIComponent(itemId)}`), { method: 'DELETE' });
+  }
+
+  async restoreCharacterItem(characterId: string, from: string, itemId: string): Promise<{ book: CharacterBook }> {
+    return this.apiCall(characterUrl(characterId, from, `/items/${encodeURIComponent(itemId)}/restore`), { method: 'POST' });
+  }
+
+  /** Makes a solo session a project in place, with the same character. A refusal says why. */
+  async promoteConversation(conversationId: string): Promise<PromotionResult> {
+    this.assertUnifiedConversationId(conversationId);
+    try {
+      return await this.apiCall(`/api/conv/${encodeURIComponent(conversationId)}/promote`, { method: 'POST' });
+    } catch (error) {
+      const answer = error instanceof ApiRequestError ? error.details as PromotionResult | null : null;
+      if (answer?.status === 'refused') return answer;
+      throw error;
+    }
+  }
+
+  /** What was said and decided in a project since the user last wrote, or in the stretch before event `before`. */
+  async getMessageStretch(conversationId: string, before?: number): Promise<MessageStretch> {
+    this.assertUnifiedConversationId(conversationId);
+    return this.apiCall(`/api/conv/${encodeURIComponent(conversationId)}/since${before === undefined ? '' : `?before=${before}`}`);
   }
 
   /** Heartbeat while this coordinator's panel is open; worker activity lines are written only then. */

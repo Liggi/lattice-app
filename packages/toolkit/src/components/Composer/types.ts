@@ -25,6 +25,11 @@ export interface ComposerCoreConfig {
   value?: string;
   /** Called with the new text and where the caret sits in it after the change. */
   onChange?: (value: string, cursor: number) => void;
+  /**
+   * The composer empties itself at once. Resolve false if the message was not
+   * accepted: its text and attachments then go back in the draft it came from,
+   * ahead of anything added since.
+   */
   onSubmit: (
     message: string,
     options?: {
@@ -35,7 +40,7 @@ export interface ComposerCoreConfig {
       model?: string;
       effort?: string;
     },
-  ) => void | Promise<void>;
+  ) => void | Promise<boolean | void>;
   placeholder?: string;
   isLoading?: boolean;
   disabled?: boolean;

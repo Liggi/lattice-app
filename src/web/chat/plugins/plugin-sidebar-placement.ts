@@ -1,6 +1,6 @@
 import type { PluginLink } from './PluginsContext';
 
-export type PluginSidebarSection = 'top' | 'inbox' | 'tools' | 'experimental' | 'hidden';
+export type PluginSidebarSection = 'top' | 'more' | 'inbox' | 'tools' | 'experimental' | 'hidden';
 
 /**
  * Default sidebar placement for plugins that do not declare a `section` on
@@ -15,7 +15,11 @@ const DEFAULT_PLUGIN_SECTIONS: Record<string, PluginSidebarSection> = {
   'local-models': 'experimental',
 };
 
+/** Links the sidebar keeps under More beside Jobs, even when their plugin asks for the top. */
+const UNDER_MORE = new Set(['pulse']);
+
 export function resolvePluginSidebarSection(link: Pick<PluginLink, 'pluginId' | 'section'>): PluginSidebarSection {
+  if (link.section === 'top' && UNDER_MORE.has(link.pluginId)) return 'more';
   if (link.section) return link.section;
   return DEFAULT_PLUGIN_SECTIONS[link.pluginId] ?? 'tools';
 }
@@ -23,6 +27,7 @@ export function resolvePluginSidebarSection(link: Pick<PluginLink, 'pluginId' | 
 export function partitionPluginLinks(links: readonly PluginLink[]): Record<PluginSidebarSection, PluginLink[]> {
   const buckets: Record<PluginSidebarSection, PluginLink[]> = {
     top: [],
+    more: [],
     inbox: [],
     tools: [],
     experimental: [],

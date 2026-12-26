@@ -7,6 +7,7 @@
 
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
+import { Activity } from 'lucide-react';
 
 const { NavIconBadge, NavTabCount, formatNavCount, navRingClass } = await import('../../src/web/chat/components/shared/NavCount.js');
 
@@ -52,5 +53,13 @@ describe('nav counts', () => {
   it('shows tab counts as a coral pill', () => {
     render(<NavTabCount n={12} />);
     expect(screen.getByTestId('nav-tab-count').textContent).toBe('12');
+  });
+
+  it('shows the jobs running inside a closed More as a teal pill with the Jobs icon', () => {
+    render(<NavTabCount n={3} tone="activity" icon={Activity} />);
+    const pill = screen.getByTestId('nav-tab-count');
+    expect(pill.textContent).toBe('3');
+    expect(pill.style.background).toMatch(/143037|20, 48, 55/i);
+    expect(pill.querySelector('svg')).not.toBeNull();
   });
 });

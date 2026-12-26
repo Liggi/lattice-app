@@ -9,7 +9,8 @@ import { useClaudeModels } from '../../hooks/useClaudeModels';
 import { useInklingStatus } from '../../hooks/useInklingStatus';
 import { ModelMark, type ModelMarkKind } from '../Composer/ModelMark';
 import type { ClaudeEndpointSetting } from '../../services/api/types';
-import { PickerTrigger, useDismiss } from './settings-ui';
+import { useDismiss } from '../../hooks/useDismiss';
+import { PickerTrigger } from './settings-ui';
 
 export type DefaultProvider = 'claude' | 'codex' | 'antigravity' | 'inkling' | 'endpoint';
 

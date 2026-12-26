@@ -1,4 +1,3 @@
-import { isQuietTurnMarker } from '@/constants/quiet-turn';
 import type { DisplayContentBlock } from '../types';
 
 // `trim()` keeps zero-width characters, and a model asked to end a turn with
@@ -10,8 +9,8 @@ export function hasVisibleText(text: string): boolean {
   return !INVISIBLE_ONLY.test(text);
 }
 
-/** A text block with nothing for a reader: invisible, or a quiet turn's marker. */
+/** A text block with nothing for a reader. */
 export function isBlankText(block: DisplayContentBlock): boolean {
   if (block.type !== 'text') return false;
-  return !(typeof block.text === 'string' && hasVisibleText(block.text) && !isQuietTurnMarker(block.text));
+  return !(typeof block.text === 'string' && hasVisibleText(block.text));
 }

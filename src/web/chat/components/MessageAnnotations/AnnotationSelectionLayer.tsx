@@ -70,18 +70,18 @@ export function computeAnchoredTop(
   return Math.min(Math.max(top, VIEWPORT_MARGIN_PX), max);
 }
 
-/** The visible band of the nearest scrolling ancestor, or the viewport. */
-function visibleBandOf(node: Node | null): { top: number; bottom: number } {
+/** The visible box of the nearest scrolling ancestor, or the viewport. */
+export function visibleBandOf(node: Node | null): { top: number; bottom: number; right: number } {
   let element = node instanceof Element ? node : node?.parentElement ?? null;
   while (element) {
     const overflowY = getComputedStyle(element).overflowY;
     if (overflowY === 'auto' || overflowY === 'scroll') {
       const rect = element.getBoundingClientRect();
-      return { top: rect.top, bottom: rect.bottom };
+      return { top: rect.top, bottom: rect.bottom, right: rect.left + element.clientWidth };
     }
     element = element.parentElement;
   }
-  return { top: 0, bottom: window.innerHeight };
+  return { top: 0, bottom: window.innerHeight, right: window.innerWidth };
 }
 
 /** A selection target plus the top of the transcript's visible band. */

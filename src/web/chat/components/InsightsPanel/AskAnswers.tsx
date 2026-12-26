@@ -6,14 +6,15 @@
  * each. Any other ask shows as written, with one box.
  */
 
-import React, { type JSX, useState } from 'react';
+import React, { type JSX } from 'react';
 import { Check, Pencil, Undo2 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { mathRehypePlugins, remarkMathSafe } from '../../utils/markdown-math';
-import { remarkSlackBullets } from '../../utils/slack-bullets';
+import { remarkChatBreaks } from '../../utils/markdown-breaks';
 import { markdownComponents } from '../MessageList/MessageItem';
 import { askAnswers, type ParsedAsk } from '@/types/ask-text';
+import { useKept } from '../../navigation/useKept';
 
 const CYAN_SEND = 'rounded-md bg-cyan-400 px-3.5 py-1.5 text-[13px] font-medium text-stone-950 hover:bg-cyan-300 disabled:bg-white/[0.06] disabled:text-fg-3';
 
@@ -55,12 +56,12 @@ export function AskWords({ text, sending, onSend, footer, sendClassName, placeho
   onSend: (text: string) => void;
   footer?: React.ReactNode;
 }): JSX.Element {
-  const [words, setWords] = useState('');
+  const [words, setWords] = useKept(`ask:${text}`, () => '');
   const send = () => { if (words.trim()) onSend(words.trim()); };
   return (
     <div className="flex flex-col">
       <div data-testid="call-ask" className="prose prose-sm max-w-none text-[13.5px] leading-[1.55] text-fg-2 dark:prose-invert break-words">
-        <ReactMarkdown remarkPlugins={[remarkGfm, remarkMathSafe, remarkSlackBullets]} rehypePlugins={mathRehypePlugins} components={markdownComponents}>{text}</ReactMarkdown>
+        <ReactMarkdown remarkPlugins={[remarkGfm, remarkMathSafe, remarkChatBreaks]} rehypePlugins={mathRehypePlugins} components={markdownComponents}>{text}</ReactMarkdown>
       </div>
       <textarea
         rows={3}
@@ -87,7 +88,7 @@ export function AskAnswers({ ask, sending, onSend, footer, sendClassName }: {
   footer?: React.ReactNode;
 }): JSX.Element {
   // null keeps the recommendation; a string is the user's own answer.
-  const [answers, setAnswers] = useState<(string | null)[]>(() => ask.questions.map((q) => (q.recommendation ? null : '')));
+  const [answers, setAnswers] = useKept<(string | null)[]>(`ask:${JSON.stringify(ask)}`, () => ask.questions.map((q) => (q.recommendation ? null : '')));
   const set = (i: number, value: string | null) => setAnswers((prev) => prev.map((v, j) => (j === i ? value : v)));
 
   return (

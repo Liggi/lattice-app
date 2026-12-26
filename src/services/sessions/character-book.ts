@@ -1,0 +1,114 @@
+/**
+ * What the pictures and the page show of each character (types/character.ts):
+ * a short account of everybody in a project, read with its scene, and all
+ * there is to say of one of them, read when somebody opens it.
+ */
+import type Database from 'better-sqlite3';
+import { BELONGINGS, BELONGING_FOR, type BelongingKind, type CharacterBook, type PersonBrief } from '../../types/character.js';
+import { personIn } from '../../utils/project-places.js';
+import { DatabaseProvider } from '../infrastructure/database-provider.js';
+import { createLogger } from '../infrastructure/logger.js';
+import { experienceOf, PAGE } from './experience.js';
+import { asParams, forgetItem, itemsFor, MAY_READ, restoreItem, stateOf, sweep, THEIRS, viewerOf, type Forgotten, type ItemRow, type Viewer } from './knowledge.js';
+import { peopleIn, settleLook, sittingsOf, type Person } from './people.js';
+import { placesOf } from './project-places.js';
+import { catchUp, settle, traitDetails, traitsOf } from './ways-of-working.js';
+import { lookOf } from './worker-stations.js';
+
+const logger = createLogger('CharacterBook');
+const db = (): Database.Database => DatabaseProvider.getInstance().getDb();
+const list = (values: readonly unknown[]): string => JSON.stringify(values);
+
+/** Who they look like. Settled by where they are first drawn. */
+function lookIn(person: Person, conversationId: string, viewer: Viewer): number {
+  if (person.look !== null) return person.look;
+  const place = placesOf([viewer.project]).get(viewer.project), who = conversationId === viewer.project ? 0 : lookOf(viewer.project, conversationId, true) ?? 0;
+  const look = place ? personIn(place, who) : who;
+  settleLook(person.characterId, look);
+  return look;
+}
+
+interface Sitting { id: string; character: string; away: number | null; reopened: string | null; archived: number }
+function briefs(conversationIds: readonly string[], viewer: Viewer): Map<string, PersonBrief> {
+  const people = peopleIn(conversationIds), ids = [...new Set([...people.values()].map(({ characterId }) => characterId))];
+  const traits = traitsOf(ids), belongings = new Map<string, Set<BelongingKind>>(), used = new Map<string, ItemRow>();
+  // SQLite gives the rest of a row with its MAX.
+  for (const row of db().prepare(`SELECT i.*, MAX(COALESCE(i.used_at, 0)) FROM ${THEIRS} WHERE i.character_id IN (SELECT value FROM json_each(@ids)) AND ${MAY_READ} GROUP BY i.character_id, i.kind`).all({ ...asParams(viewer), ids: list(ids) }) as ItemRow[]) {
+    belongings.set(row.character_id, (belongings.get(row.character_id) ?? new Set()).add(BELONGING_FOR[row.kind]));
+    if (row.used_at !== null && row.used_at > (used.get(row.character_id)?.used_at ?? 0)) used.set(row.character_id, row);
+  }
+  const sittings = new Map((db().prepare(`SELECT s.conversation_id AS id, s.character_id AS character, s.away_since AS away, i.unarchived_at AS reopened, i.archived FROM character_sittings s LEFT JOIN sessions i ON i.session_id = s.conversation_id WHERE s.conversation_id IN (SELECT value FROM json_each(?))`).all(list(conversationIds)) as Sitting[]).map((each) => [each.id, each]));
+  const lead = peopleIn([viewer.project]).get(viewer.project)?.characterId;
+  const together = db().prepare('SELECT 1 FROM character_sittings mine JOIN conversations c ON c.conversation_id = mine.conversation_id JOIN character_sittings theirs ON theirs.conversation_id = c.picked_up_from WHERE mine.character_id = ? AND mine.conversation_id != ? AND theirs.character_id = ? LIMIT 1');
+  return new Map([...people].map(([id, person]) => {
+    const sitting = sittings.get(id), last = used.get(person.characterId), reopened = Date.parse(sitting?.reopened ?? '') || null;
+    const known = id !== viewer.project && lead !== undefined && together.get(person.characterId, id, lead) !== undefined;
+    return [id, {
+      characterId: person.characterId,
+      name: person.name,
+      look: lookIn(person, id, viewer),
+      habit: person.habit,
+      belongings: BELONGINGS.filter((kind) => belongings.get(person.characterId)?.has(kind)).map((kind) => ({ id: `b:${kind}`, kind })),
+      traits: traits.get(person.characterId) ?? [],
+      // Put away and picked up again is the same session, which was with the same people.
+      returned: reopened ? { since: reopened, sameSession: true, together: id !== viewer.project }
+        : sitting?.away ? { since: sitting.away, sameSession: false, together: known } : null,
+      used: last ? { kind: BELONGING_FOR[last.kind], at: last.used_at!, state: stateOf(last, viewer) } : null,
+    }];
+  }));
+}
+
+/** Everybody in a conversation's scene. The scenes do without them if this can't be read, and the log says why. */
+export function peopleHere(conversationId: string, workers: readonly string[]): Record<string, PersonBrief> {
+  try {
+    sweep();
+    const viewer = viewerOf(conversationId);
+    if (!viewer) return {};
+    const here = [...new Set([conversationId, viewer.project, ...workers])];
+    catchUp(here);
+    return Object.fromEntries(briefs(here, viewer));
+  } catch (err) {
+    logger.warn('Could not work out who is here', { conversationId, error: err instanceof Error ? err.message : String(err) });
+    return {};
+  }
+}
+
+/** All that may be read of somebody from `viewerId`. Null when they have never been here and nothing of theirs may be read. */
+export function bookOf(characterId: string, viewerId: string): CharacterBook | null {
+  sweep();
+  const viewer = viewerOf(viewerId);
+  if (!viewer) return null;
+  const { sitting, experience } = experienceOf(characterId, viewer), learned = learnedBy(characterId, viewerId)!, all = sittingsOf(characterId);
+  if (!sitting && learned.total === 0) return null;
+  catchUp(all);
+  return {
+    ...briefs([sitting ?? all[0]], viewer).values().next().value as PersonBrief,
+    metAt: db().prepare('SELECT met_at FROM character_people WHERE character_id = ?').pluck().get(characterId) as number,
+    traitDetails: traitDetails(characterId, viewer.project),
+    experience,
+    learned,
+  };
+}
+
+/** What they know from `offset` on, newest first, and how much there is. */
+export function learnedBy(characterId: string, viewerId: string, offset = 0): CharacterBook['learned'] | null {
+  const viewer = viewerOf(viewerId);
+  if (!viewer) return null;
+  const total = db().prepare(`SELECT COUNT(*) FROM ${THEIRS} WHERE i.character_id = @characterId AND ${MAY_READ}`).pluck().get({ ...asParams(viewer), characterId }) as number;
+  return { total, entries: itemsFor(characterId, viewerId, { limit: PAGE, offset }) };
+}
+
+/** Forgets an item, or takes a trait off somebody for good. */
+export function forget(characterId: string, id: string, viewerId: string): Forgotten {
+  if (!id.startsWith('t:')) return forgetItem(id, viewerId);
+  if (!bookOf(characterId, viewerId)) return 'not-found';
+  db().prepare('INSERT OR IGNORE INTO character_dropped (character_id, id) VALUES (?, ?)').run(characterId, id);
+  settle(characterId);
+  return 'forgotten';
+}
+export function restore(characterId: string, id: string, viewerId: string): boolean {
+  if (!id.startsWith('t:')) return restoreItem(id, viewerId);
+  if (!bookOf(characterId, viewerId) || db().prepare('DELETE FROM character_dropped WHERE character_id = ? AND id = ?').run(characterId, id).changes === 0) return false;
+  settle(characterId);
+  return true;
+}

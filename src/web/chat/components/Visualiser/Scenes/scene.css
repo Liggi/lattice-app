@@ -1,0 +1,243 @@
+/* The harbour's or the Moon's picture and the few words over it. Positions are set by SceneView, and so is who is in front of whom: at most fourteen of them, from 0 to 13. */
+.scene { container: scene / inline-size; position: absolute; top: 0; left: 0; right: 0; z-index: 5; isolation: isolate; background: #14213c; user-select: none; -webkit-user-select: none; }
+/* Keep the thread's jump-to-latest button under the scene too. */
+.lattice-chat-column:has(> .scene) > :has(> [data-testid='message-list']) { isolation: isolate; }
+/* Let the drawing reach the bottom edge. Keep panning over the water and
+   give keyboard focus and worker cards the area above the dock. */
+.scene-view { position: absolute; inset: 0 0 calc(-1 * var(--dock-height)) 0; scroll-padding-bottom: var(--dock-height); overflow: auto; overscroll-behavior: none; touch-action: manipulation; scrollbar-width: none; }
+.scene-view::-webkit-scrollbar { display: none; }
+.scene-ground { position: relative; overflow: hidden; box-sizing: content-box; background: #0d1229; }
+.scene-picture::after { content: ''; position: absolute; inset: auto 0 0; height: 36px; background: linear-gradient(transparent, #0d1229); }
+.scene-picture { position: absolute; inset: 0; }
+/* The camp, for as long as it takes the project it has become to come up behind it. */
+.scene .scene-before { position: absolute; inset: 0 auto auto 0; width: 100%; height: calc(100% + var(--dock-height)); pointer-events: none; }
+/* Whoever is there comes into a place that is already up. */
+.scene-picture[data-over] { animation: scene-wake .18s ease-out; }
+@keyframes scene-wake { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .scene-picture[data-over] { animation: none; } }
+.scene canvas { display: block; width: 100%; height: 100%; max-width: none; image-rendering: pixelated; }
+.scene button { cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+.scene-spot { position: absolute; padding: 0; transform: translate(-50%, -100%); }
+.scene-spot:focus-visible { outline: 2px solid #ffe587; outline-offset: 2px; border-radius: 10px; }
+
+.scene-cards { position: absolute; inset: 0; pointer-events: none; overflow: clip; }
+.scene-card { --cue: var(--color-accent); position: absolute; z-index: 15; display: grid; gap: 3px; padding: 8px 11px; border: 1px solid var(--color-line-2); border-radius: 10px; background: var(--color-bg); box-shadow: 0 4px 8px #10101e40; color: var(--color-fg-2); font-size: 13px; line-height: 1.3; pointer-events: none; }
+.scene-card[data-pinned] { pointer-events: auto; }
+.scene-card strong { font-size: 14.5px; font-weight: 600; line-height: 1.26; color: var(--color-fg); }
+.scene-card strong, .scene-card > span { text-wrap: balance; }
+.scene-card strong, .scene-card span { overflow-wrap: anywhere; }
+/* The stem, and the arrow at its end. */
+.scene-card::before { content: ''; position: absolute; background: var(--cue); filter: drop-shadow(0 0 1px #151329); }
+.scene-card::after { content: ''; position: absolute; border: 6px solid transparent; filter: drop-shadow(0 0 1px #151329); }
+.scene-card[data-side='above']::before, .scene-card[data-side='below']::before { left: calc(var(--pin) - 1px); width: 2px; height: var(--stem); }
+.scene-card[data-side='left']::before, .scene-card[data-side='right']::before { top: calc(var(--pin) - 1px); height: 2px; width: var(--stem); }
+.scene-card[data-side='above']::after, .scene-card[data-side='below']::after { left: var(--pin); transform: translateX(-50%); }
+.scene-card[data-side='left']::after, .scene-card[data-side='right']::after { top: var(--pin); transform: translateY(-50%); }
+.scene-card[data-side='above']::before { top: 100%; }
+.scene-card[data-side='above']::after { top: calc(100% + var(--stem)); border-top-color: var(--cue); }
+.scene-card[data-side='below']::before { bottom: 100%; }
+.scene-card[data-side='below']::after { bottom: calc(100% + var(--stem)); border-bottom-color: var(--cue); }
+.scene-card[data-side='left']::before { left: 100%; }
+.scene-card[data-side='left']::after { left: calc(100% + var(--stem)); border-left-color: var(--cue); }
+.scene-card[data-side='right']::before { right: 100%; }
+.scene-card[data-side='right']::after { right: calc(100% + var(--stem)); border-right-color: var(--cue); }
+.scene-card[data-side='ledge']::after, .scene-card[data-side='under']::after { left: var(--pin); top: var(--pointer-y); transform: translateX(-50%); }
+.scene-card[data-side='ledge']::after { border-top-color: #ffdc79; }
+.scene-card[data-side='under']::after { border-bottom-color: #ffdc79; }
+
+/* The body scrolls when even the best place is too low for all of it. */
+.scene-body { display: grid; gap: 3px; margin: -8px -11px; padding: 8px 11px; border-radius: 9px; max-height: var(--room, none); overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.scene-body > span { text-wrap: balance; }
+/* place-card.ts tries the card at several widths. With automatic rows, Safari keeps a job's height from another of them, and a name that has since wrapped runs over the words around it. */
+.scene-jobs { display: grid; grid-auto-rows: max-content; gap: 3px; }
+.scene-doing { display: flex; gap: 6px; }
+.scene-doing canvas { flex: none; width: 15px; height: 15px; margin-top: 1px; image-rendering: pixelated; }
+.scene-doing b { font-weight: 550; }
+/* Low and wide, for a phone held sideways: the jobs and the chat go beside the words. */
+.scene-card[data-layout='low'] .scene-body:has(> .scene-who) { grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; align-content: safe center; }
+.scene-card[data-layout='low'] .scene-who ~ * { grid-column: 1; }
+.scene-card[data-layout='low'] .scene-body:not(:has(> .scene-jobs)) > .scene-who { grid-column: 1 / -1; }
+.scene-card[data-layout='low'] .scene-who ~ .scene-jobs { grid-column: 2; grid-row: 1 / span 4; align-self: center; width: 230px; }
+.scene-card[data-layout='low'] .scene-does { grid-column: 2; }
+.scene-card[data-layout='low'] .scene-jobs + .scene-does { grid-column: 1; }
+/* On the smallest phones, a card with a job has the chat beside what the worker is doing. */
+.scene-card[data-layout='tight'] .scene-body:has(> .scene-who ~ .scene-jobs) { grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; }
+.scene-card[data-layout='tight'] .scene-who:has(~ .scene-jobs) { grid-column: 1 / -1; }
+.scene-card[data-layout='tight'] .scene-who ~ .scene-jobs { grid-column: 1 / -1; order: 2; }
+.scene-card[data-layout='tight'] .scene-body:has(> .scene-jobs) > span { grid-column: 1; }
+.scene-card[data-layout='tight'] .scene-jobs + .scene-does { grid-column: 2; order: 1; }
+
+.scene-note { position: absolute; z-index: 14; padding: 6px 11px; border: 1px solid #fff2e02e; border-radius: 9px; background: #131424e8; color: #fbf7ef; font-size: 13px; line-height: 1.3; }
+.scene .scene-project { position: absolute; z-index: 14; left: 50%; bottom: 10px; transform: translateX(-50%); display: flex; align-items: center; gap: 9px; height: 44px; padding: 0 18px 0 15px; border-radius: 22px; box-shadow: inset 0 0 0 1px #ffffff36, 0 3px 12px #1010204f; background: #111321e0; color: #fffbf6; font-size: 14px; font-weight: 500; line-height: 1; white-space: nowrap; }
+.scene .scene-project:is(:hover, [data-state='open']) { background: #262842; }
+.scene .scene-project:focus-visible { outline: 2px solid #ffe587; outline-offset: 2px; }
+.scene-more { left: 12px; bottom: 12px; }
+button.scene-more:hover { background: #262842; }
+.scene-lost { top: 12px; left: 50%; width: max-content; max-width: calc(100% - 24px); transform: translateX(-50%); text-align: center; }
+
+
+/* The chat keeps its own footer. In either picture, leave the margins open
+   to a swipe and put the shadow and blur just under the things you can use. */
+.scene + .lattice-chat-footer {
+  pointer-events: none;
+  background: transparent;
+  --color-composer-text: #f8f6fa;
+  --color-composer-text-secondary: #d3d2dd;
+  --color-composer-text-faint: #b7b8c9;
+  --color-composer-active: #52e1f7;
+  --color-composer-surface: #18192b;
+  --color-composer-surface-elevated: #27273d;
+  --app-composer-dock-bottom-gap: max(0px, 16px - var(--app-safe-area-bottom));
+  --shade: 0 1px 3px #01011a66, 0 9px 27px -4px #04041cad, inset 0 1px 0 #ffffff0a;
+  --frost: blur(10px) saturate(135%);
+}
+/* Only water is behind it in a window this size, where the blur can't be seen. Chrome works it out
+   again for every picture, which nearly doubled the graphics process's work at 1440 × 900. */
+@media (min-width: 768px) and (min-height: 561px) {
+  .scene + .lattice-chat-footer { --frost: none; }
+}
+.scene + .lattice-chat-footer > :not([data-composer-box], .motion-strip),
+.scene + .lattice-chat-footer :is(.lattice-dock, .motion-strip > div > div) {
+  pointer-events: auto;
+}
+/* A queued message is faded in the chat, where nothing is behind it. Here its words are quiet instead. */
+.scene + .lattice-chat-footer [data-testid='pending-message'] > .opacity-60 {
+  opacity: 1;
+  --color-fg: #bcbecf;
+  --color-fg-3: #a9abc0;
+}
+.scene + .lattice-chat-footer [data-testid='pending-message'] [data-peel] {
+  background: rgb(14 16 32 / 72%);
+  -webkit-backdrop-filter: var(--frost);
+  backdrop-filter: var(--frost);
+}
+
+.scene + .lattice-chat-footer .lattice-dock {
+  --r: 15px;
+  --line: #f5f2ff33;
+  --fill: rgb(17 19 32 / 65%);
+}
+.scene + .lattice-chat-footer .lattice-dock:focus-within {
+  --line: #f5f2ff44;
+  --fill: rgb(21 23 36 / 72%);
+}
+.scene + .lattice-chat-footer .lattice-dock::before {
+  content: '';
+  position: absolute;
+  inset: var(--t) 0 0;
+  border-radius: var(--r);
+  box-shadow: var(--shade);
+  pointer-events: none;
+  -webkit-backdrop-filter: var(--frost);
+  backdrop-filter: var(--frost);
+}
+/* Only Safari and Firefox have a --hollow. In Chrome the line is a border, and this comes to none. */
+.scene + .lattice-chat-footer .lattice-dock__ring {
+  background-image: linear-gradient(167deg, #fff1ea0c, transparent 80%);
+  clip-path: var(--hollow);
+}
+.scene + .lattice-chat-footer .lattice-dock__fill { --r: 14px; }
+/* The blur stops at the reply box's own top edge, so a question held above it needs more behind its words. */
+.scene + .lattice-chat-footer .lattice-dock[data-question='true'] { --fill: rgb(19 21 34 / 86%); }
+.scene + .lattice-chat-footer [data-testid='send-button']:disabled { opacity: .55; }
+
+/* Hold the inset still as a long draft scrolls. Keep room above the
+   controls on a phone, including when the keyboard shrinks the view. */
+.scene + .lattice-chat-footer .cm-editor { padding-top: 12px; }
+.scene + .lattice-chat-footer .cm-content { padding-top: 0; }
+.scene + .lattice-chat-footer .cm-scroller { max-height: clamp(50px, 50dvh - 133px, 186px); }
+
+/* One job needs only the width of its name and count, and a long name wraps.
+   Several share a line of the same height (JobsPill.tsx), which opens upwards. */
+.scene + .lattice-chat-footer .motion-strip {
+  width: fit-content;
+  max-width: min(100%, 36rem);
+  --color-fg: #f1f1fc;
+  --color-fg-2: #c9ccdc;
+}
+.scene + .lattice-chat-footer :is(.motion-strip > div > div:not(.jobs-pill), .jobs-pill__glass) {
+  overflow: hidden;
+  border-radius: 22px;
+  box-shadow: inset 0 0 0 1px #ffffff24;
+  background: rgb(14 16 32 / 80%);
+  -webkit-backdrop-filter: var(--frost);
+  backdrop-filter: var(--frost);
+}
+/* A job waiting on something can say so at any length. Past this, Send would leave a 410px view. */
+.scene + .lattice-chat-footer .motion-strip > div > div:not(.jobs-pill) {
+  max-height: clamp(90px, 50dvh - 115px, 200px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.scene + .lattice-chat-footer .motion-strip .motion-row { flex-shrink: 0; }
+/* As a grid, Safari keeps a row's old height when a narrower view wraps its name. */
+.scene + .lattice-chat-footer .motion-strip .motion-row:not([data-leaving]) { display: block; }
+.scene + .lattice-chat-footer .motion-strip .motion-row + .motion-row { border-top: 1px solid #ffffff17; }
+.scene + .lattice-chat-footer .motion-strip button {
+  flex-shrink: 0;
+  width: 100%;
+  margin: 0;
+  padding: 6px 15px 6px 12px;
+  gap: 9px;
+}
+.scene + .lattice-chat-footer .motion-strip button::after {
+  content: '';
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-top: 1.4px solid #ced0df;
+  border-right: 1.4px solid #ced0df;
+  transform: rotate(45deg);
+}
+.scene + .lattice-chat-footer .motion-strip button:focus-visible { background: #242740; }
+@media (hover: hover) {
+  .scene + .lattice-chat-footer .motion-strip button:hover { background: #242740; }
+}
+.scene + .lattice-chat-footer .motion-strip .motion-row .job-sheets svg { width: 32px; height: 28px; }
+.scene + .lattice-chat-footer .motion-strip [data-testid='job-count'] { margin-left: 12px; }
+.jobs-pill { position: relative; height: 44px; margin-bottom: 8px; }
+.jobs-pill__glass { display: flex; flex-direction: column; }
+.scene + .lattice-chat-footer .motion-strip .jobs-pill__line {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 44px;
+  gap: 7px;
+  color: var(--color-fg);
+  font-size: 13px;
+}
+.jobs-pill__line > span:last-child { margin-inline: 5px 3px; white-space: nowrap; }
+/* The way the list will go: up to open it, down to put it away. */
+.scene + .lattice-chat-footer .motion-strip .jobs-pill__line::after { transform: translateY(2px) rotate(-45deg); }
+.scene + .lattice-chat-footer .motion-strip .jobs-pill__line[aria-expanded='true']::after { transform: translateY(-2px) rotate(135deg); }
+
+.scene + .lattice-chat-footer .motion-strip:has(.jobs-pill__glass[data-open]) { width: 100%; }
+.motion-strip > :has(> .jobs-pill > [data-open]) { overflow: visible; }
+.scene + .lattice-chat-footer .motion-strip .jobs-pill__glass[data-open] {
+  position: absolute;
+  inset: auto 0 0;
+  border-radius: 15px;
+  /* It reaches up over the people in a window of any size, and is only there while it's being read. */
+  --frost: blur(10px) saturate(135%);
+  background: rgb(14 16 32 / 93%);
+  box-shadow: inset 0 0 0 1px #ffffff24, 0 9px 27px -4px #04041cad;
+}
+.jobs-pill__list { min-height: 0; padding-top: 4px; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.scene + .lattice-chat-footer .motion-strip [data-open] .jobs-pill__line { border-top: 1px solid #ffffff2b; }
+/* In a view this short somebody is always behind the reply box, and a gap above
+   it would show only their hair. The jobs sit on its edge, as its question tab
+   does. A wrapped name needs the lines more than the rate, which is in Jobs. */
+@media (max-height: 560px) {
+  .scene + .lattice-chat-footer .motion-strip > div > div { margin-bottom: 0; }
+  .scene + .lattice-chat-footer :is(.motion-strip > div > div:not(.jobs-pill), .jobs-pill__glass) { border-radius: 15px 15px 0 0; }
+  .scene + .lattice-chat-footer .motion-strip .jobs-pill__glass[data-open] { inset-inline: 12px; border-radius: 15px 15px 0 0; }
+  .scene + .lattice-chat-footer .motion-strip > div > div:not(.jobs-pill) [data-testid='job-note'][data-tone='plain'] { display: none; }
+}
+.jobs-pill__glass[data-open] { transition: opacity 130ms ease-out; }
+@starting-style {
+  .jobs-pill__glass[data-open] { opacity: .3; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .jobs-pill__glass[data-open] { transition: none; }
+}

@@ -35,8 +35,10 @@ import {
   knownCodexReasoningEffort,
   resolveCodexReasoningEffort,
 } from '@/services/sessions/codex-effort.js';
+import { keptHere, noteReturn, whoComes } from '@/services/sessions/familiar-faces.js';
+import { arrivesWith, noteOffered } from '@/services/sessions/practice.js';
 import { buildCoordinatorPreamble, buildSessionPreamble, buildWorkerPreamble, latticeCli } from '@/services/sessions/pickup-prompts.js';
-import { originOnlyMessage, parseSessionOrigin, withSessionOrigin } from '@/types/session-origin.js';
+import { originOnlyMessage, parseSessionOrigin, withLastSection, withSessionOrigin } from '@/types/session-origin.js';
 import { claudeEndpointModels, installedProviders, sessionReadsImages } from '@/services/sessions/installed-providers.js';
 import { appendWorkerEvent } from '@/services/sessions/worker-events.js';
 import { readProjectState } from '@/services/sessions/project-state.js';
@@ -193,6 +195,10 @@ export function registerUnifiedConversationLifecycleRoutes(
        * words (types/session-origin.ts). With an origin, `message` may be empty.
        */
       origin?: unknown;
+      /** Have somebody who has not done work like this before (familiar-faces.ts), as a second opinion needs. */
+      somebodyNew?: boolean;
+      /** The id of something kept from earlier work that this is like, for whoever kept it to come. */
+      like?: string;
     };
 
     // A worker picked up from a coordinator lands in the parent's working
@@ -203,6 +209,14 @@ export function registerUnifiedConversationLifecycleRoutes(
       : null;
     if (body.pickedUpFrom && !parentConversation) {
       throw new LatticeError('CONVERSATION_NOT_FOUND', `Conversation ${body.pickedUpFrom} not found`, 404);
+    }
+    if (body.like !== undefined) {
+      if (!parentConversation || body.somebodyNew) {
+        throw new LatticeError('INVALID_REQUEST', 'like has whoever kept something take work for a coordinator: pass pickedUpFrom (--from), and not somebodyNew', 400);
+      }
+      if (typeof body.like !== 'string' || !keptHere(parentConversation.conversationId, { id: body.like }).length) {
+        throw new LatticeError('INVALID_REQUEST', `nothing kept has the id ${String(body.like)} here: \`lattice session recall ${parentConversation.conversationId} --everyone\` lists what there is`, 400);
+      }
     }
     // A project stands on its own. With a parent it was stored as that
     // session's worker and started on the worker brief, so its replies went to
@@ -406,12 +420,17 @@ export function registerUnifiedConversationLifecycleRoutes(
       // The row is a project in the sidebar from here on. If the session
       // cannot start (a CLI that is missing or signed out), archive it so the
       // failed attempt does not sit in the sidebar as a project that never ran.
+      // Who it is, before the prompt that depends on it. A chief of staff is a
+      // standing post, and a local model re-reads every token it is given.
+      const work = { task: body.task, brief: message ?? '' };
+      const arrival = whoComes(conversationId, { ...work, like: body.like, somebodyNew: body.somebodyNew === true || body.workerRole !== undefined || provider === 'inkling' });
+      const brings = arrival && arrivesWith(conversationId, arrival.characterId, arrival.because, work);
       let spawnResult: Awaited<ReturnType<NonNullable<ReturnType<typeof getHarnessSessionManager>>['start']>>;
       try {
         // The harness gets the preamble plus the caller's text; the record
         // above keeps only the caller's text as initial_prompt.
         const readsImages = sessionReadsImages(model);
-        const prompt = parentConversation
+        const opening = parentConversation
           ? withSessionOrigin(buildWorkerPreamble({
               conversationId,
               parentConversationId: parentConversation.conversationId,
@@ -422,16 +441,17 @@ export function registerUnifiedConversationLifecycleRoutes(
               thread: threadAssignment ? { seq: threadAssignment.seq, text: threadAssignment.text } : null,
               readsImages,
               chiefOfStaff: body.workerRole === 'chief-of-staff',
-            }), origin) + message
+            }), origin)
           : body.coordinator
             ? withSessionOrigin(buildCoordinatorPreamble({
                 conversationId, workingDirectory, cli: latticeCli(), installedProviders: installedProviders(), claudeEndpointModels: claudeEndpointModels(), readsImages,
                 ...(resolvedProfile && !('error' in resolvedProfile) ? { profile: resolvedProfile } : {}),
-              }), origin) + message
+              }), origin)
             : provider === 'inkling'
               // A local model re-reads every token: one line of orientation, not the full session guide.
-              ? withSessionOrigin(INKLING_SESSION_PREAMBLE, origin) + (message ?? '')
-              : withSessionOrigin(buildSessionPreamble(latticeCli(), conversationId, readsImages), origin) + (message ?? '');
+              ? withSessionOrigin(INKLING_SESSION_PREAMBLE, origin)
+              : withSessionOrigin(buildSessionPreamble(latticeCli(), conversationId, readsImages), origin);
+        const prompt = withLastSection(opening, brings?.text) + (message ?? '');
 
         // Prime conversation metadata
         await sessionInfoService.updateSessionInfo(conversationId, {
@@ -513,6 +533,9 @@ export function registerUnifiedConversationLifecycleRoutes(
 
       const streamingId = spawnResult.processId ?? `harness-${Date.now()}`;
 
+      if (arrival) noteReturn(conversationId, arrival);
+      if (brings) noteOffered(conversationId, brings.shown);
+
       // The coordinator's transcript records the dispatch as a worker event
       // (its thread block and panel card). The task line comes from --task;
       // without one, the brief's first non-empty line stands in.
@@ -580,6 +603,8 @@ export function registerUnifiedConversationLifecycleRoutes(
         permissionMode,
         transitionReason: 'conversation_start',
         ...(codexThreadId ? { threadId: codexThreadId } : {}),
+        ...(arrival ? { familiar: { characterId: arrival.characterId, because: arrival.because.map(({ kind, text }) => ({ kind, text })) } } : {}),
+        ...(body.like && !arrival?.because.some(({ id }) => id === body.like) ? { likeCouldNotCome: true } : {}),
       });
     }
   }));

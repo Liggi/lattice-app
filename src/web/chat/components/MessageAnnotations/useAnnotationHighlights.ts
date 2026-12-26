@@ -37,16 +37,17 @@ function escapeAttrValue(value: string): string {
 
 /**
  * Where an annotation's quote lives in the DOM. The default looks inside
- * assistant messages. The returned element must be `position: relative` —
+ * assistant messages, where they can be read: a scene leaves the chat under it,
+ * inert, and shows the same messages again over the picture. The returned element must be `position: relative` —
  * icons are portalled into it.
  */
 export type AnnotationHostResolver = (annotatedId: string) => HTMLElement | null;
 
 function resolveAssistantHost(messageId: string): HTMLElement | null {
-  const wrapper = document.querySelector(
-    `[data-message-id="${escapeAttrValue(messageId)}"]`,
+  const hosts = document.querySelectorAll<HTMLElement>(
+    `[data-message-id="${escapeAttrValue(messageId)}"] [data-testid="assistant-message"]`,
   );
-  return (wrapper?.querySelector('[data-testid="assistant-message"]') as HTMLElement | null) ?? null;
+  return Array.from(hosts).find((host) => !host.closest('[inert]')) ?? null;
 }
 
 function samePlacements(a: AnnotationSpanPlacement[], b: AnnotationSpanPlacement[]): boolean {
@@ -217,6 +218,16 @@ export function useAnnotationHighlights(
       window.removeEventListener('resize', schedule);
     };
   }, [schedule]);
+
+  // A message can also be drawn without the owner rendering: a scene's own views
+  // of the conversation open, and draw more of it, by themselves.
+  const watching = annotations.length > 0;
+  useEffect(() => {
+    if (!watching || typeof MutationObserver === 'undefined') return;
+    const observer = new MutationObserver(schedule);
+    observer.observe(document.body, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [watching, schedule]);
 
   // Teardown: drop the highlight registry entry and stop observing.
   useEffect(() => {

@@ -3,9 +3,6 @@
  *
  * A reader who scrolls into history during an active response must keep the
  * same text under their eyes while the live message grows below the viewport.
- * MessageList uses a reversed flex column, so preserving only the numeric
- * scrollTop is insufficient: the browser must compensate for height changes
- * at the live edge.
  */
 
 import { test, expect, type Page } from '@playwright/test';
@@ -25,11 +22,11 @@ async function setScenario(scenario: string) {
   if (!response.ok) throw new Error(`set-scenario failed: ${await response.text()}`);
 }
 
-async function seedConversation(): Promise<string> {
+async function seedConversation(provider = 'claude'): Promise<string> {
   const response = await fetch(`${BASE_URL}/api/test/seed-conversation`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ provider: 'claude' }),
+    body: JSON.stringify({ provider }),
   });
   const data = (await response.json()) as { conversationId: string };
   return data.conversationId;
@@ -54,6 +51,32 @@ async function sendMessage(page: Page, text: string) {
 test.describe('Streaming scroll anchor', () => {
   test.beforeEach(async () => {
     await resetServer();
+  });
+
+  test('the opening lines stay pixel-identical while the same reply grows offscreen', async ({ page }) => {
+    await page.setViewportSize({ width: 1250, height: 700 });
+    await setScenario('streaming-long-message');
+    const conversationId = await seedConversation('codex');
+    await injectMessage(conversationId, 'assistant', 'Previous discussion. '.repeat(120));
+    await page.goto(`/c/${conversationId}`);
+    await sendMessage(page, 'Write a long answer');
+
+    const row = page.getByTestId('message-list').locator('[data-message-id*="codex-msg-long"]').first();
+    await expect.poll(() => row.evaluate(el => el.getBoundingClientRect().height - el.closest('[data-testid=message-list]')!.clientHeight)).toBeGreaterThan(80);
+    await row.evaluate(el => {
+      const list = el.closest('[data-testid=message-list]')!;
+      list.scrollTop += el.getBoundingClientRect().top - list.getBoundingClientRect().top - 60;
+    });
+    await expect(page.getByTestId('jump-to-latest')).toBeVisible();
+    const box = (await row.boundingBox())!;
+    // Compare the actual pixels of the first few lines at fixed screen coordinates.
+    const clip = { x: Math.round(box.x + box.width / 2 - 330), y: Math.round(box.y + 10), width: 240, height: 100 };
+    const first = await page.screenshot({ clip });
+    for (let i = 0; i < 8; i++) {
+      await page.waitForTimeout(75);
+      expect((await page.screenshot({ clip })).equals(first)).toBe(true);
+    }
+    expect((await row.boundingBox())!.height - box.height).toBeGreaterThan(50);
   });
 
   test('keeps historical text fixed while the live response grows', async ({ page }) => {
@@ -90,7 +113,7 @@ test.describe('Streaming scroll anchor', () => {
     });
 
     const messageList = page.getByTestId('message-list');
-    await expect.poll(() => messageList.evaluate((element) => element.scrollTop)).toBeLessThan(-96);
+    await expect.poll(() => messageList.evaluate((element) => element.scrollTop + element.clientHeight - element.scrollHeight)).toBeLessThan(-96);
     await expect(page.getByTestId('jump-to-latest')).toBeVisible();
 
     const before = await anchor.boundingBox();

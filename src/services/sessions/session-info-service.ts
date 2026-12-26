@@ -35,6 +35,7 @@ type SessionRow = {
   paused_reason: string | null;
   conversation_id: string | null;
   imported_at: string | null;
+  unarchived_at?: string | null;
   last_turn_usage_json: string | null;
   project_name: string | null;
   slept_at?: string | null;
@@ -345,6 +346,7 @@ export class SessionInfoService {
       paused_reason: row.paused_reason ?? undefined,
       conversation_id: row.conversation_id ?? undefined,
       imported_at: row.imported_at ?? undefined,
+      unarchived_at: row.unarchived_at ?? undefined,
       last_turn_usage: row.last_turn_usage_json ? parseJson(row.last_turn_usage_json) as SessionInfo['last_turn_usage'] : undefined,
       project_name: row.project_name ?? undefined,
       slept_at: row.slept_at ?? undefined,

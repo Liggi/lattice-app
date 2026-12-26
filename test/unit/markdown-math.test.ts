@@ -13,14 +13,14 @@ import remarkGfm from 'remark-gfm';
 import { describe, expect, it } from 'vitest';
 import { mathRehypePlugins, remarkMathSafe } from '../../src/web/chat/utils/markdown-math.js';
 import { selectionToClipboard } from '../../src/web/chat/utils/selection-clipboard.js';
-import { remarkSlackBullets } from '../../src/web/chat/utils/slack-bullets.js';
+import { remarkChatBreaks } from '../../src/web/chat/utils/markdown-breaks.js';
 
 const render = (md: string): string =>
   renderToStaticMarkup(
     createElement(
       ReactMarkdown,
       {
-        remarkPlugins: [remarkGfm, remarkMathSafe, remarkSlackBullets],
+        remarkPlugins: [remarkGfm, remarkMathSafe, remarkChatBreaks],
         rehypePlugins: mathRehypePlugins,
       },
       md,

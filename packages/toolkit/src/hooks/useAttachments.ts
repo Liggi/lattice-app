@@ -171,6 +171,20 @@ function subscribePending(listener: () => void): () => void {
   return () => pendingListeners.delete(listener);
 }
 
+/**
+ * Whether any draft holds a file not yet sent or removed, on screen or not,
+ * including one still being read or uploaded. Unlike a draft's text these are
+ * not stored, so leaving the page loses them.
+ */
+export function hasUnsentAttachments(): boolean {
+  return pendingByDraft.size > 0;
+}
+
+/** Puts attachments that were not sent after all back in their draft, ahead of any added since. */
+export function restoreAttachments(draftKey: string, unsent: Attachment[]): void {
+  updatePending(draftKey, (since) => [...unsent, ...since]);
+}
+
 // ── Hook ──
 
 const megabytes = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)}MB`;

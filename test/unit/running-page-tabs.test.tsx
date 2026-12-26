@@ -15,6 +15,8 @@ import type { JobRecord, JobsFeedResponse } from '../../src/types/jobs';
 import { RunningShell, type JobsTab } from '../../src/web/chat/components/Running/RunningPage';
 import { jobTitle, unslug } from '../../src/web/chat/components/Running/RunningDetail';
 
+vi.mock('../../src/web/chat/navigation/useWayBack', () => ({ useVisited: () => [] }));
+
 const MIN = 60_000;
 const now = Date.now();
 

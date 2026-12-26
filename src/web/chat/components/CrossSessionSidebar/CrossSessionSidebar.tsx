@@ -9,10 +9,13 @@ import {
   Plus,
   ChevronDown, ChevronRight,
   Crosshair,
+  Ellipsis,
+  House,
   Inbox,
   Moon,
   Search,
   Settings,
+  type LucideIcon,
 } from 'lucide-react';
 import { useCommandPalette } from '../CommandPalette/CommandPalette';
 import { useAnnotate } from '../Annotations/AnnotationsProvider';
@@ -22,7 +25,7 @@ import { useInboxFeed } from '../../hooks/useInboxFeed';
 import { useJobsFeed } from '../../hooks/useJobsFeed';
 import { SessionCard } from '../shared/SessionCard';
 import { PluginBadgeWatcher, PluginSidebarLinks } from '../../plugins/PluginSidebarLinks';
-import { NavIcon, navRingClass } from '../shared/NavCount';
+import { NavIcon, navRingClass, NavTabCount, type NavBadgeTone } from '../shared/NavCount';
 import { pluginPagePath, usePlugins } from '../../plugins/PluginsContext';
 import { partitionPluginLinks } from '../../plugins/plugin-sidebar-placement';
 import { LatticeLogo } from '../shared/LatticeLogo';
@@ -40,6 +43,7 @@ import { useUserSendMarks } from '../shared/user-send-marks';
 import { api } from '../../services/api';
 import { useSidebarLists } from '../../hooks/useSidebarLists';
 import type { UnifiedConversationSummary } from '../../types';
+import { usePixels } from '../../utils/pixels';
 import { parseJson } from '../../../../utils/json.js';
 import { LeavingRow, type ShownRow, useLeavingRows } from '../../hooks/useLeavingRows';
 import { NavJoin } from '../shared/NavJoin';
@@ -139,6 +143,30 @@ function SleepingGroup({
   );
 }
 
+/** A row at the top of the sidebar: an icon in the cards' icon column, a name, and sometimes a count on the icon. */
+function NavRow({ icon: Icon, label, count = 0, tone = 'activity', active = false, trailing, ...button }: {
+  icon: LucideIcon; label: string; count?: number; tone?: NavBadgeTone; active?: boolean; trailing?: React.ReactNode;
+} & React.ButtonHTMLAttributes<HTMLButtonElement>) {
+  const waiting = count > 0 && tone === 'attention';
+  return (
+    <button
+      type="button"
+      className={`nav-row flex w-full items-center gap-2.5 px-2 py-1.5 rounded-sm text-sm transition-colors cursor-pointer ${navRingClass(active)} ${
+        active ? 'bg-surface-2 text-fg' : 'text-fg-2 hover:text-fg hover:bg-surface'
+      }`}
+      {...button}
+    >
+      <span className="flex w-7 shrink-0 justify-center">
+        <NavIcon n={count} tone={tone}>
+          <Icon size={16} className={waiting ? 'text-[#d6d3d1]' : active ? 'text-fg-2' : 'nav-row-dim text-fg-3'} />
+        </NavIcon>
+      </span>
+      <span className={`flex-1 text-left ${waiting ? 'text-fg font-medium' : ''}`}>{label}</span>
+      {trailing}
+    </button>
+  );
+}
+
 // ============================================================================
 // MAIN SIDEBAR COMPONENT
 // ============================================================================
@@ -172,7 +200,10 @@ function CrossSessionSidebarContent({
   const onInboxPage = location.pathname === '/inbox'
     || location.pathname === '/feedback'
     || pluginSections.inbox.some((link) => location.pathname === pluginPagePath(link.pluginId, link.path));
+  const onHomePage = location.pathname === '/';
+  const pixels = usePixels();
   const onRunningPage = location.pathname === '/running' || location.pathname === '/lab/running';
+  const onMorePage = onRunningPage || pluginSections.more.some((link) => location.pathname === pluginPagePath(link.pluginId, link.path));
   const onSettingsPage = location.pathname.startsWith('/settings');
   const openSettings = useOpenSettings();
   const { data: inboxFeed } = useInboxFeed();
@@ -225,6 +256,9 @@ function CrossSessionSidebarContent({
   const sleepingSessionsCollapsed = collapsed.sleepingSessions ?? true;
   const toolsCollapsed = collapsed.tools ?? true;
   const experimentalCollapsed = collapsed.experimental ?? true;
+  const moreOpen = !(collapsed.more ?? true);
+  const MoreChevron = moreOpen ? ChevronDown : ChevronRight;
+  const runningInMore = !moreOpen && runningActive ? `${runningActive} ${runningActive === 1 ? 'job' : 'jobs'} running` : undefined;
   const archivedCollapsed = collapsed.archived ?? true;
   const { archivedSessions, isLoading: archivedLoading } = useArchivedSidebarSessions({
     enabled: isOpen && !archivedCollapsed,
@@ -248,6 +282,13 @@ function CrossSessionSidebarContent({
     if (!normalized) return undefined;
     return teamStatuses[normalized];
   }, [teamStatuses]);
+
+  // On a phone the sidebar covers the page, so going somewhere puts it away.
+  const closeOnPhone = () => { if (window.innerWidth < 768) onClose(); };
+  const goTo = (path: string) => {
+    void navigate(path);
+    closeOnPhone();
+  };
 
   const handleSessionClick = useCallback((conversationId: string) => {
     if (conversationId.startsWith('pending-')) {
@@ -329,7 +370,7 @@ function CrossSessionSidebarContent({
 
   return (
     <TooltipProvider>
-    <aside className="nav-join-rail relative w-full md:w-[288px] md:max-w-[288px] bg-bg-2 flex-shrink-0 flex flex-col h-full">
+    <aside className="nav-join-rail absolute inset-0 z-40 md:relative md:inset-auto md:z-auto w-full md:w-[288px] md:max-w-[288px] bg-bg-2 flex-shrink-0 flex flex-col h-full">
       {/* Brand and close. The wordmark lives here, not in the header, so the
           header can carry what the session is about. */}
       <div className="flex items-center justify-between pl-5 pr-4 pt-4 pb-1.5">
@@ -356,65 +397,52 @@ function CrossSessionSidebarContent({
       {/* Session list */}
       <div ref={setListEl} className="nav-join-host relative flex-1 overflow-y-auto px-3 pt-2 pb-3 flex flex-col gap-5">
         <NavJoin host={listEl} selector="[data-current], [aria-current='page']" name="sidebar" />
-        {/* Search and Inbox sit at the top rail; Messages and Feedback consolidate inside Inbox. */}
-        <div className="flex flex-col gap-px pb-1 empty:hidden">
+        {/* Home, Search and Inbox sit at the top rail, then plugins that ask to, then the pages visited less often under
+            More. Messages and Feedback consolidate inside Inbox. */}
+        <div className="flex flex-col gap-px pb-1">
           <PluginBadgeWatcher links={pluginSections.inbox} onCount={handleInboxPluginCount} />
-          <button
-            type="button"
-            onClick={() => {
-              if (window.innerWidth < 768) onClose();
-              palette.open();
-            }}
-            data-testid="sidebar-search"
-            className="nav-row flex items-center gap-2.5 px-2 py-1.5 rounded-sm text-sm text-fg-2 hover:text-fg hover:bg-surface transition-colors cursor-pointer"
-          >
-            <span className="flex w-7 shrink-0 justify-center"><Search size={16} className="nav-row-dim text-fg-3" /></span>
-            <span className="flex-1 text-left">Search</span>
-            <span className="hidden md:flex gap-1" aria-hidden="true">
-              <Kbd>{isApplePlatform() ? '⌘' : 'Ctrl'}</Kbd><Kbd>K</Kbd>
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              void navigate('/inbox');
-              if (window.innerWidth < 768) onClose();
-            }}
-            data-testid="sidebar-inbox"
+          {pixels && <NavRow
+            icon={House} label="Home" active={onHomePage} data-testid="sidebar-home"
+            aria-current={onHomePage ? 'page' : undefined} onClick={() => goTo('/')}
+          />}
+          <NavRow
+            icon={Search} label="Search" data-testid="sidebar-search"
+            onClick={() => { closeOnPhone(); palette.open(); }}
+            trailing={(
+              <span className="hidden md:flex gap-1" aria-hidden="true">
+                <Kbd>{isApplePlatform() ? '⌘' : 'Ctrl'}</Kbd><Kbd>K</Kbd>
+              </span>
+            )}
+          />
+          <NavRow
+            icon={Inbox} label="Inbox" count={inboxTotal} tone="attention" active={onInboxPage} data-testid="sidebar-inbox"
             aria-label={inboxTotal ? `Inbox, ${inboxTotal} waiting` : 'Inbox'}
-            aria-current={onInboxPage ? 'page' : undefined}
-            className={`nav-row flex items-center gap-2.5 px-2 py-1.5 rounded-sm text-sm transition-colors cursor-pointer ${navRingClass(onInboxPage)} ${
-              onInboxPage ? 'bg-surface-2 text-fg' : 'text-fg-2 hover:text-fg hover:bg-surface'
-            }`}
-          >
-            <span className="flex w-7 shrink-0 justify-center">
-              <NavIcon n={inboxTotal} tone="attention">
-                <Inbox size={16} className={inboxTotal > 0 ? 'text-[#d6d3d1]' : onInboxPage ? 'text-fg-2' : 'nav-row-dim text-fg-3'} />
-              </NavIcon>
-            </span>
-            <span className={`flex-1 text-left ${inboxTotal > 0 ? 'text-fg font-medium' : ''}`}>Inbox</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              void navigate('/running');
-              if (window.innerWidth < 768) onClose();
-            }}
-            data-testid="sidebar-running"
-            aria-label={runningActive ? `Jobs, ${runningActive} running` : 'Jobs'}
-            aria-current={onRunningPage ? 'page' : undefined}
-            className={`nav-row flex items-center gap-2.5 px-2 py-1.5 rounded-sm text-sm transition-colors cursor-pointer ${navRingClass(onRunningPage)} ${
-              onRunningPage ? 'bg-surface-2 text-fg' : 'text-fg-2 hover:text-fg hover:bg-surface'
-            }`}
-          >
-            <span className="flex w-7 shrink-0 justify-center">
-              <NavIcon n={runningActive} tone="activity">
-                <Activity size={16} className={onRunningPage ? 'text-fg-2' : 'nav-row-dim text-fg-3'} />
-              </NavIcon>
-            </span>
-            <span className="flex-1 text-left">Jobs</span>
-          </button>
-          <PluginSidebarLinks links={pluginSections.top} onNavigate={() => { if (window.innerWidth < 768) onClose(); }} />
+            aria-current={onInboxPage ? 'page' : undefined} onClick={() => goTo('/inbox')}
+          />
+          <PluginSidebarLinks links={pluginSections.top} onNavigate={closeOnPhone} />
+          {/* Closed, More stands for what is inside it: it says how many jobs are running, and is marked when its page is open. */}
+          <NavRow
+            icon={Ellipsis} label="More" active={!moreOpen && onMorePage} data-testid="sidebar-more"
+            data-current={!moreOpen && onMorePage ? '' : undefined}
+            aria-label={runningInMore ? `More, ${runningInMore}` : 'More'} title={runningInMore}
+            aria-expanded={moreOpen} aria-controls="sidebar-more" onClick={() => toggleCollapse('more', true)}
+            trailing={(
+              <>
+                {!moreOpen && <NavTabCount n={runningActive} tone="activity" icon={Activity} />}
+                <MoreChevron size={12} className="opacity-60" />
+              </>
+            )}
+          />
+          {moreOpen && (
+            <div id="sidebar-more" role="group" aria-label="More" className="flex flex-col gap-px pl-3">
+              <NavRow
+                icon={Activity} label="Jobs" count={runningActive} active={onRunningPage} data-testid="sidebar-running"
+                aria-label={runningActive ? `Jobs, ${runningActive} running` : 'Jobs'}
+                aria-current={onRunningPage ? 'page' : undefined} onClick={() => goTo('/running')}
+              />
+              <PluginSidebarLinks links={pluginSections.more} onNavigate={closeOnPhone} />
+            </div>
+          )}
         </div>
 
         <div data-testid="projects-section">
