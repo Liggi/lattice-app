@@ -10,12 +10,13 @@ import { LatticeError } from '../types/index.js';
 import { DECISION_ASKED_EVENT, type DecisionAskedData } from '../types/decisions.js';
 import { createLogger } from '../services/infrastructure/logger.js';
 import { parseJson } from '../utils/json.js';
-import { DEFAULT_CODEX_MODEL_ID, codexModelProvider, formatCodexModelLabel } from '../constants/codex-models.js';
+import { CODEX_API_KEY_PROVIDER, DEFAULT_CODEX_MODEL_ID, formatCodexModelLabel } from '../constants/codex-models.js';
 import { parseAttachmentBlocks } from './attachment-blocks.js';
 import { createStdoutQueue } from './stdout-queue.js';
 import {
   getCodexAppServerClient,
   isCodexRpcRefusal,
+  codexProviderForNewThread,
 } from '../services/process/codex-app-server-client.js';
 import type {
   CodexRequestCoordinator,
@@ -64,6 +65,7 @@ export interface CodexAppServerLike {
   startThread(options: { cwd: string; model: string; reasoningEffort: string; serviceTier?: string }): Promise<{
     thread: { id: string };
     model: string;
+    modelProvider: string;
     cwd: string;
     reasoningEffort: string | null;
     serviceTier?: string | null;
@@ -71,6 +73,7 @@ export interface CodexAppServerLike {
   resumeThread(threadId: string, options: { cwd: string; model: string; reasoningEffort: string; serviceTier?: string }): Promise<{
     thread: { id: string };
     model: string;
+    modelProvider: string;
     cwd: string;
     reasoningEffort: string | null;
     serviceTier?: string | null;
@@ -421,6 +424,8 @@ class CodexProcessHandle implements ProcessHandle {
   private activeTurnId: string | null = null;
   private pendingInputs: PendingCodexInput[] = [];
   private currentModel: string;
+  /** Which account the thread runs on. Codex fixes it when the thread starts. */
+  private billsApiKey = false;
   private currentReasoningEffort: string;
   private lastTokenUsageByTurn = new Map<string, CodexThreadTokenUsage>();
   private deltaItems = new Set<string>();
@@ -501,7 +506,7 @@ class CodexProcessHandle implements ProcessHandle {
   }
 
   async start(): Promise<void> {
-    if (!codexModelProvider(this.options.model) && isSignedOut(await this.options.client.refreshChatGptAuth())) {
+    if (!codexProviderForNewThread(this.options.model) && isSignedOut(await this.options.client.refreshChatGptAuth())) {
       // A LatticeError so the create route answers with this text, not "Internal server error".
       throw new LatticeError('PROVIDER_NOT_SIGNED_IN', CODEX_NOT_SIGNED_IN_MESSAGE, 400);
     }
@@ -521,6 +526,7 @@ class CodexProcessHandle implements ProcessHandle {
         });
 
     this.threadId = thread.thread.id;
+    this.billsApiKey = thread.modelProvider === CODEX_API_KEY_PROVIDER;
     this.currentModel = thread.model;
     this.appliedServiceTier = thread.serviceTier ?? undefined;
     this.currentReasoningEffort = thread.reasoningEffort ?? this.options.reasoningEffort;
@@ -686,7 +692,7 @@ class CodexProcessHandle implements ProcessHandle {
     const reasoningEffort = pending.reasoningEffort ?? this.currentReasoningEffort;
     try {
       // A thread keeps the provider it started on; turn/start cannot move it.
-      if (codexModelProvider(model) !== codexModelProvider(this.currentModel)) {
+      if (model !== this.currentModel && Boolean(codexProviderForNewThread(model)) !== this.billsApiKey) {
         throw new Error(`${formatCodexModelLabel(model)} and ${formatCodexModelLabel(this.currentModel)} bill different OpenAI accounts (API key vs ChatGPT plan), and a conversation stays on the one it started with: start a new conversation to switch.`);
       }
       const response = await this.options.client.startTurn({

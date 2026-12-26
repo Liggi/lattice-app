@@ -128,7 +128,7 @@ export async function estimateOpenAISpend(db: Database.Database, codexHome: stri
     for (const thread of threads) {
       const receipt = lookup.get(thread.id);
       if (!receipt) {
-        if (codexModelProvider(thread.model)) {
+        if (codexModelProvider(thread.model, configured)) {
           hasApi = true;
           spend.incomplete = true;
         }

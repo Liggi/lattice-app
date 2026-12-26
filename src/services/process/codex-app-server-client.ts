@@ -109,9 +109,10 @@ export function isCodexRpcRefusal(error: unknown): boolean {
 }
 
 /**
- * Models marked apiKeyBilled run on this provider: the OpenAI API with the key
- * saved in Settings → Models, passed in an env var of its own because
- * OPENAI_API_KEY is removed to keep every other model on the ChatGPT plan.
+ * New threads on models marked apiKeyBilled run on this provider when a key is
+ * saved in Settings → Models: the OpenAI API with that key, passed in an env var
+ * of its own because OPENAI_API_KEY is removed to keep every other model on the
+ * ChatGPT plan. Without a saved key they use Codex's own sign-in.
  */
 const API_KEY_ENV = 'LATTICE_CODEX_OPENAI_API_KEY';
 const API_KEY_PROVIDER_CONFIG = [
@@ -121,13 +122,13 @@ const API_KEY_PROVIDER_CONFIG = [
   '-c', `model_providers.${CODEX_API_KEY_PROVIDER}.env_key="${API_KEY_ENV}"`,
 ];
 
-function modelProviderParam(model: string): { modelProvider?: string } {
-  const provider = codexModelProvider(model);
-  if (!provider) return {};
-  if (!ConfigService.getInstance().getConfig().openai?.apiKey?.trim()) {
-    throw new LatticeError('PROVIDER_NOT_SIGNED_IN', 'Add an API key in Settings → Models → OpenAI to use this model.', 400);
-  }
-  return { modelProvider: provider };
+function hasOpenAIApiKey(): boolean {
+  return Boolean(ConfigService.getInstance().getConfig().openai?.apiKey?.trim());
+}
+
+/** The provider a new thread on `model` starts on, given the key saved now. */
+export function codexProviderForNewThread(model: string | null | undefined): string | undefined {
+  return codexModelProvider(model, true) && hasOpenAIApiKey() ? CODEX_API_KEY_PROVIDER : undefined;
 }
 
 export class CodexAppServerClient extends EventEmitter {
@@ -158,11 +159,11 @@ export class CodexAppServerClient extends EventEmitter {
   }
 
   async startThread(options: CodexThreadStartOptions): Promise<CodexThreadStartResponse> {
-    const provider = modelProviderParam(options.model);
+    const modelProvider = codexProviderForNewThread(options.model);
     await this.ensureStarted();
     const started = await this.rpc<CodexThreadStartResponse>('thread/start', {
       model: options.model,
-      ...provider,
+      ...(modelProvider ? { modelProvider } : {}),
       cwd: options.cwd,
       approvalPolicy: CODEX_APPROVAL_POLICY,
       sandbox: CODEX_SANDBOX_MODE,
@@ -176,12 +177,12 @@ export class CodexAppServerClient extends EventEmitter {
   }
 
   async resumeThread(threadId: string, options: CodexThreadStartOptions): Promise<CodexThreadResumeResponse> {
-    const provider = modelProviderParam(options.model);
     await this.ensureStarted();
+    // No modelProvider: Codex then keeps the one the thread started on, so saving
+    // or removing a key never moves an existing conversation to another account.
     const resumed = await this.rpc<CodexThreadResumeResponse>('thread/resume', {
       threadId,
       model: options.model,
-      ...provider,
       cwd: options.cwd,
       approvalPolicy: CODEX_APPROVAL_POLICY,
       sandbox: CODEX_SANDBOX_MODE,
@@ -189,6 +190,9 @@ export class CodexAppServerClient extends EventEmitter {
       config: { model_reasoning_effort: options.reasoningEffort },
       ...(options.serviceTier ? { serviceTier: options.serviceTier } : {}),
     });
+    if (resumed.modelProvider === CODEX_API_KEY_PROVIDER && !hasOpenAIApiKey()) {
+      throw new LatticeError('PROVIDER_NOT_SIGNED_IN', 'This conversation is billed to an OpenAI API key. Add one in Settings → Models → OpenAI to continue it.', 400);
+    }
     this.threads.add(threadId);
     return resumed;
   }
@@ -320,7 +324,6 @@ export class CodexAppServerClient extends EventEmitter {
     if (apiKey) env[API_KEY_ENV] = apiKey;
 
     this.child = spawn('codex', [
-      '-c', 'preferred_auth_method=chatgpt',
       '-c', 'features.goals=true',
       ...API_KEY_PROVIDER_CONFIG,
       ...this.launchConfig,

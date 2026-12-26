@@ -86,28 +86,35 @@ describe('CodexAppServerClient', () => {
     });
   });
 
-  it('points to Settings instead of silently using the plan if the API key is missing', async () => {
-    vi.spyOn(ConfigService.getInstance(), 'getConfig').mockReturnValue({} as ReturnType<ConfigService['getConfig']>);
-    const client = new CodexAppServerClient('test-client', '/tmp');
-    const ensureStarted = vi.spyOn(client, 'ensureStarted').mockResolvedValue(undefined);
-    const options = { cwd: '/tmp', model: 'gpt-6.3-astra', reasoningEffort: 'high' };
-    await expect(client.startThread(options)).rejects.toThrow('Settings → Models → OpenAI');
-    await expect(client.resumeThread('thread-1', options)).rejects.toThrow('Settings → Models → OpenAI');
-    expect(ensureStarted).not.toHaveBeenCalled();
-  });
-
-  it('selects the API provider on both start and resume for Astra 6.3', async () => {
-    vi.spyOn(ConfigService.getInstance(), 'getConfig').mockReturnValue({ openai: { apiKey: 'fixture' } } as ReturnType<ConfigService['getConfig']>);
+  it('starts Astra 6.3 on the saved API key, or on the Codex sign-in without one', async () => {
+    const config = vi.spyOn(ConfigService.getInstance(), 'getConfig');
     const client = new CodexAppServerClient('test-client', '/tmp');
     vi.spyOn(client, 'ensureStarted').mockResolvedValue(undefined);
     const rpc = vi.fn().mockResolvedValue({ thread: { id: 'thread-1' } });
     (client as unknown as { rpc: typeof rpc }).rpc = rpc;
     const options = { cwd: '/tmp', model: 'gpt-6.3-astra', reasoningEffort: 'max' };
+    config.mockReturnValue({ openai: { apiKey: 'fixture' } } as ReturnType<ConfigService['getConfig']>);
     await client.startThread(options);
+    expect(rpc).toHaveBeenLastCalledWith('thread/start', expect.objectContaining({ modelProvider: 'openai_api' }));
+    config.mockReturnValue({} as ReturnType<ConfigService['getConfig']>);
+    await client.startThread(options);
+    expect(rpc).toHaveBeenLastCalledWith('thread/start', expect.not.objectContaining({ modelProvider: expect.anything() }));
+  });
+
+  it('leaves a resumed thread on the account it started with, whatever key is saved now', async () => {
+    const config = vi.spyOn(ConfigService.getInstance(), 'getConfig');
+    const client = new CodexAppServerClient('test-client', '/tmp');
+    vi.spyOn(client, 'ensureStarted').mockResolvedValue(undefined);
+    const rpc = vi.fn().mockResolvedValue({ thread: { id: 'thread-1' }, modelProvider: 'openai' });
+    (client as unknown as { rpc: typeof rpc }).rpc = rpc;
+    const options = { cwd: '/tmp', model: 'gpt-6.3-astra', reasoningEffort: 'max' };
+    config.mockReturnValue({ openai: { apiKey: 'fixture' } } as ReturnType<ConfigService['getConfig']>);
     await client.resumeThread('thread-1', options);
-    const selection = expect.objectContaining({ model: options.model, modelProvider: 'openai_api' });
-    expect(rpc).toHaveBeenCalledWith('thread/start', selection);
-    expect(rpc).toHaveBeenCalledWith('thread/resume', selection);
+    expect(rpc).toHaveBeenLastCalledWith('thread/resume', expect.not.objectContaining({ modelProvider: expect.anything() }));
+
+    config.mockReturnValue({} as ReturnType<ConfigService['getConfig']>);
+    rpc.mockResolvedValue({ thread: { id: 'thread-1' }, modelProvider: 'openai_api' });
+    await expect(client.resumeThread('thread-1', options)).rejects.toThrow('Settings → Models → OpenAI');
   });
 
   it('acknowledges the initialize response, then gives Codex the Lattice skills root', async () => {
