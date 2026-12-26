@@ -178,7 +178,7 @@ class LoggerService {
     }
     const streams = [
       ...(stdoutFormatter
-        ? [{ level: logLevel as pino.Level, stream: stdoutFormatter }]
+        ? [{ level: processRole === 'server' && process.env.LATTICE_CONSOLE === 'quiet' ? 'fatal' as const : logLevel as pino.Level, stream: stdoutFormatter }]
         : []),
       { level: logLevel as pino.Level, stream: this.logInterceptStream },
       ...(shouldWriteStructuredFile

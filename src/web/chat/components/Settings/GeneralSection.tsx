@@ -1,6 +1,7 @@
 import { type JSX, useEffect, useRef, useState } from 'react';
 import { api } from '../../services/api';
 import { AppearanceSettings } from './AppearanceSettings';
+import { saveLaunchFolder } from '../../utils/launch-folder';
 import { usePreferencesContext } from '../../contexts/PreferencesContext';
 import type { ClaudeEndpointSetting } from '../../services/api/types';
 import { NotificationsSettingsSection } from './NotificationsSettingsSection';
@@ -70,21 +71,13 @@ export function GeneralSection(): JSX.Element {
     setFolderError(null);
     setCheckingFolder(true);
     try {
-      if (next) {
-        try {
-          await api.listDirectory({ path: next });
-        } catch (err) {
-          setFolderError(`Can't use this folder: ${err instanceof Error ? err.message : `not found: ${next}`}`);
-          return;
-        }
-      }
-      const updated = await api.updateConfig({ server: { defaultWorkingDirectory: next } });
+      const updated = await saveLaunchFolder(next);
       savedFolder.current = next;
       setFolder(next);
       setServerConfig(updated.server || null);
       flashFolderSaved();
     } catch (err) {
-      setFolderError(`Could not save the folder: ${err instanceof Error ? err.message : String(err)}`);
+      setFolderError(err instanceof Error ? err.message : String(err));
     } finally {
       setCheckingFolder(false);
     }

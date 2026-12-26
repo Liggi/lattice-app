@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { coordinatorProviderFor } from '../../src/constants/coordinator-defaults.js';
 import { DEFAULT_CODEX_MODEL_ID } from '../../src/constants/codex-models.js';
 
 const config: {
@@ -87,5 +88,14 @@ describe("coordinatorProvider / coordinatorClaudeModel", () => {
     expect(await coordinatorProvider()).toBe("claude");
     auth.claudeLoggedIn = true;
     auth.codexLoggedIn = true;
+  });
+});
+
+describe('coordinatorProviderFor with Antigravity', () => {
+  it('starts on it only when it is further along than Claude and Codex', () => {
+    expect(coordinatorProviderFor(undefined, { claude: 'not-installed', codex: 'not-installed', antigravity: 'signed-in' })).toBe('antigravity');
+    expect(coordinatorProviderFor(undefined, { claude: 'signed-out', codex: 'not-installed', antigravity: 'signed-in' })).toBe('antigravity');
+    expect(coordinatorProviderFor(undefined, { claude: 'signed-in', codex: 'not-installed', antigravity: 'signed-in' })).toBe('claude');
+    expect(coordinatorProviderFor(undefined, { claude: 'signed-out', codex: 'signed-out', antigravity: 'signed-out' })).toBe('codex');
   });
 });

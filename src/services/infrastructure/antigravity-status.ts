@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { agyBinary } from '../../harness/antigravity-process-adapter.js';
 import { ConfigService } from './config-service.js';
-import { geminiPlanUsage, type GeminiPlanUsage } from './gemini-plan-usage.js';
+import type { ProviderSignIn } from '../../constants/coordinator-defaults.js';
+import { AGY_SIGNED_OUT, geminiPlanUsage, type GeminiPlanUsage } from './gemini-plan-usage.js';
 
 /** What Settings shows for Google: whether agy is installed, how it bills, and in plan mode the plan's state. */
 export interface AntigravityStatus {
@@ -32,4 +33,15 @@ export function antigravityStatus(
     googleCloudProject: project,
     plan: isInstalled && !project ? usage.peek() : null,
   };
+}
+
+/**
+ * Whether agy can start a session. A plan it can't read for any other reason
+ * (offline, an account with no limits) still counts: agy says what is wrong itself.
+ */
+export function antigravitySignIn({ installed, billing, plan }: Pick<AntigravityStatus, 'installed' | 'billing' | 'plan'>): ProviderSignIn {
+  if (!installed) return 'not-installed';
+  if (billing === 'cloud') return 'signed-in';
+  if (!plan) return 'checking';
+  return plan.state === 'unavailable' && plan.reason === AGY_SIGNED_OUT ? 'signed-out' : 'signed-in';
 }

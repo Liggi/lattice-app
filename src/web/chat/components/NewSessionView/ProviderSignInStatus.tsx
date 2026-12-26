@@ -4,11 +4,11 @@
  */
 
 import React, { type JSX } from 'react';
-import type { ProviderSignIn, ProviderSignInStatus as Status } from '../../hooks/useProviderSignIn';
+import type { ProviderSignIn, SignInProvider, ProviderSignInStatus as Status } from '../../hooks/useProviderSignIn';
 
-const LABELS = { claude: 'Claude', codex: 'Codex' } as const;
+const LABELS = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' } as const;
 
-function describe(state: Exclude<ProviderSignIn, 'signed-in'>, label: string): string {
+function describe(state: Exclude<ProviderSignIn, 'signed-in' | 'checking'>, label: string): string {
   if (state === 'not-installed') return `${label} is not installed.`;
   if (state === 'unavailable') return `${label} is unavailable.`;
   return `${label} is signed out.`;
@@ -16,13 +16,13 @@ function describe(state: Exclude<ProviderSignIn, 'signed-in'>, label: string): s
 
 interface ProviderSignInStatusProps {
   status: Status | undefined;
-  provider: 'claude' | 'codex';
+  provider: SignInProvider;
   onOpenProviders: () => void;
 }
 
 export function ProviderSignInStatus({ status, provider, onOpenProviders }: ProviderSignInStatusProps): JSX.Element | null {
   const state = status?.[provider];
-  if (!state || state === 'signed-in') return null;
+  if (!state || state === 'signed-in' || state === 'checking') return null;
   return (
     <p className="px-4 text-center text-xs text-fg-3" data-testid="provider-sign-in-status" data-state={state}>
       {describe(state, LABELS[provider])}{' '}

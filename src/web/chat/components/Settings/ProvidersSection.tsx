@@ -3,7 +3,8 @@ import React, { type JSX, lazy, Suspense, useCallback, useEffect, useMemo, useSt
 import { CheckCircle2, ExternalLink, Loader2, LogIn } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { parseJson } from '../../../../utils/json.js';
-import { PROVIDER_SIGN_IN_QUERY_KEY } from '../../hooks/useProviderSignIn';
+import { INSTALL_DOCS, PROVIDER_SIGN_IN_QUERY_KEY, type ProviderSignIn } from '../../hooks/useProviderSignIn';
+import { useCodexLogin } from '../../hooks/useCodexLogin';
 import { api } from '../../services/api';
 import type { LoginAttemptState } from './ClaudeLoginTerminal';
 import { SecretKeyRow } from './SecretKeyRow';
@@ -16,6 +17,7 @@ const ClaudeLoginTerminal = lazy(() => import('./ClaudeLoginTerminal').then((mod
 
 /** What `GET /api/provider-auth/antigravity/status` answers. */
 interface GoogleStatus {
+  signIn: ProviderSignIn;
   installed: boolean;
   billing: 'plan' | 'cloud';
   googleCloudProject: string | null;
@@ -27,11 +29,6 @@ type ClaudeStatusResponse =
   | { available: true; installed: true; exitCode: number | null; signal: string | null; status: unknown };
 
 type CodexStatusResponse = { available: boolean; installed: boolean; loggedIn: boolean; detail: string };
-
-const INSTALL_DOCS = {
-  claude: 'https://code.claude.com/docs/en/setup',
-  codex: 'https://learn.chatgpt.com/docs/codex/cli',
-} as const;
 
 /**
  * In place of Connect when the CLI is not on the server's PATH: there is
@@ -61,15 +58,6 @@ function InstallActions({ provider, onCheckAgain }: { provider: keyof typeof INS
     </>
   );
 }
-
-type CodexDeviceLogin = { sessionId: string; verificationUrl: string; userCode: string };
-
-type CodexDeviceLoginState =
-  | { state: 'pending' }
-  | { state: 'success' }
-  | { state: 'failed'; error: string };
-
-const CODEX_LOGIN_POLL_MS = 2_000;
 
 function safeJsonParse(text: string): unknown | null {
   try {
@@ -124,14 +112,12 @@ export function ProvidersSection(): JSX.Element {
   const [google, setGoogle] = useState<GoogleStatus | null>(null);
   const [googleBilling, setGoogleBilling] = useState<'plan' | 'cloud'>('plan');
   const [googleProject, setGoogleProject] = useState('');
+  const [googleChecking, setGoogleChecking] = useState(false);
   const [googleError, setGoogleError] = useState<string | null>(null);
   const { data: inkling, refetch: refetchInkling } = useInklingStatus();
 
-  // Codex device-code state (CLI polls OpenAI; we poll the CLI)
   const [codexStatus, setCodexStatus] = useState<CodexStatusResponse | null>(null);
-  const [codexLogin, setCodexLogin] = useState<CodexDeviceLogin | null>(null);
   const [codexLoginSuccess, setCodexLoginSuccess] = useState(false);
-  const [codexStarting, setCodexStarting] = useState(false);
 
   const queryClient = useQueryClient();
   const refreshStatuses = useCallback(async () => {
@@ -252,6 +238,20 @@ export function ProvidersSection(): JSX.Element {
     }
   }, []);
 
+  // Lattice can't sign agy in, and keeps its last answer for ten minutes, so this asks agy again.
+  const checkGoogle = useCallback(async () => {
+    setGoogleError(null);
+    setGoogleChecking(true);
+    try {
+      setGoogle(await fetchJson<GoogleStatus>('/api/provider-auth/antigravity/check', { method: 'POST', body: JSON.stringify({}) }));
+      void queryClient.invalidateQueries({ queryKey: PROVIDER_SIGN_IN_QUERY_KEY });
+    } catch (err) {
+      setGoogleError(err instanceof Error ? err.message : 'Could not check Antigravity');
+    } finally {
+      setGoogleChecking(false);
+    }
+  }, [queryClient]);
+
   const claudeLogout = useCallback(async () => {
     setClaudeError(null);
     try {
@@ -262,60 +262,15 @@ export function ProvidersSection(): JSX.Element {
     }
   }, [refreshStatuses]);
 
-  // Codex: device-code flow
+  const onCodexSettled = useCallback((signedIn: boolean) => {
+    setCodexLoginSuccess(signedIn);
+    void refreshStatuses();
+  }, [refreshStatuses]);
+  const { login: codexLogin, starting: codexStarting, error: codexLoginError, start: beginCodexLogin, cancel: cancelCodexLogin } = useCodexLogin(onCodexSettled);
   const startCodexLogin = useCallback(async () => {
-    setError(null);
     setCodexLoginSuccess(false);
-    setCodexStarting(true);
-    try {
-      const data = await fetchJson<CodexDeviceLogin>('/api/provider-auth/codex/login', {
-        method: 'POST',
-        body: JSON.stringify({}),
-      });
-      setCodexLogin(data);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to start Codex login');
-    } finally {
-      setCodexStarting(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!codexLogin) return;
-    const { sessionId } = codexLogin;
-    let cancelled = false;
-    const timer = setInterval(() => {
-      void (async () => {
-        try {
-          const state = await fetchJson<CodexDeviceLoginState>(`/api/provider-auth/codex/login/${sessionId}`);
-          if (cancelled || state.state === 'pending') return;
-          setCodexLogin(null);
-          if (state.state === 'success') {
-            setCodexLoginSuccess(true);
-          } else {
-            setError(state.error);
-          }
-          void refreshStatuses();
-        } catch (err) {
-          if (cancelled) return;
-          setCodexLogin(null);
-          setError(err instanceof Error ? err.message : 'Codex login stopped responding');
-        }
-      })();
-    }, CODEX_LOGIN_POLL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [codexLogin, refreshStatuses]);
-
-  const cancelCodexLogin = useCallback(() => {
-    if (codexLogin) {
-      void fetch(`/api/provider-auth/codex/login/${codexLogin.sessionId}`, { method: 'DELETE' });
-    }
-    setCodexLogin(null);
-    setCodexLoginSuccess(false);
-  }, [codexLogin]);
+    await beginCodexLogin();
+  }, [beginCodexLogin]);
 
   const codexLogout = useCallback(async () => {
     setError(null);
@@ -397,7 +352,9 @@ export function ProvidersSection(): JSX.Element {
           ? { tone: 'checking', text: 'Checking the Gemini plan' }
           : google.plan.state === 'ok'
             ? { tone: 'ok', text: geminiPlanText(google.plan.limits) }
-            : { tone: 'off', text: 'Not signed in' };
+            : google.signIn === 'signed-out'
+              ? { tone: 'off', text: 'Not signed in. Run agy in a terminal to sign in, then check again' }
+              : { tone: 'warn', text: `Couldn't read the Gemini plan: ${google.plan.reason}` };
 
   const localLine: Status = !inkling
     ? { tone: 'checking', text: 'Checking…' }
@@ -484,6 +441,7 @@ export function ProvidersSection(): JSX.Element {
               onSave={async (value) => { await saveOpenAIKey(value); setOpenaiKeyOpen(false); }}
             />
           )}
+          {codexLoginError && <ErrorText>{codexLoginError}</ErrorText>}
           {codexLoginSuccess && (
             <p className="flex items-center gap-1.5 text-[12.5px] text-emerald-400">
               <CheckCircle2 size={13} />
@@ -527,8 +485,9 @@ export function ProvidersSection(): JSX.Element {
           stackOnPhone={!!google && !google.installed}
           control={(
             <>
-              {google && !google.installed && (
-                <button type="button" onClick={() => void refreshStatuses()} className={BTN}>Check again</button>
+              {google && !google.installed && <InstallActions provider="antigravity" onCheckAgain={() => void refreshStatuses()} />}
+              {google?.installed && google.plan?.state === 'unavailable' && (
+                <button type="button" onClick={() => void checkGoogle()} disabled={googleChecking} className={BTN}>{googleChecking ? 'Checking…' : 'Check again'}</button>
               )}
               <MoreMenu label="More Google actions" testId="google-more" items={[
                 { label: geminiKeyConfigured ? 'Change API key' : 'Add API key', onSelect: () => setGeminiKeyOpen(true), testId: 'gemini-api-key' },

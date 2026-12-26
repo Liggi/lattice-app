@@ -7,7 +7,8 @@ import type { ProcessManagerClient } from '@/process-daemon/process-manager-clie
 import type { LoginTerminalOutputEventData, LoginTerminalStateEventData } from '@/process-daemon/types.js';
 import { LatticeError } from '@/types/index.js';
 import { inklingStatus } from '@/harness/inkling-process-adapter.js';
-import { antigravityStatus } from '@/services/infrastructure/antigravity-status.js';
+import { antigravitySignIn, antigravityStatus } from '@/services/infrastructure/antigravity-status.js';
+import { geminiPlanUsage } from '@/services/infrastructure/gemini-plan-usage.js';
 import { createLogger } from '@/services/infrastructure/logger.js';
 
 const logger = createLogger('ProviderAuthRoutes');
@@ -169,7 +170,14 @@ export function createProviderAuthRoutes(deps: ProviderAuthRouteDeps = {}): Rout
   // Google (Antigravity's `agy`): installed or not, which billing it uses, and
   // in plan mode whether agy can read the plan. Never waits on agy itself.
   router.get('/antigravity/status', asyncHandler(async (_req, res) => {
-    res.json(antigravityStatus());
+    const status = antigravityStatus();
+    res.json({ ...status, signIn: antigravitySignIn(status) });
+  }));
+
+  router.post('/antigravity/check', asyncHandler(async (_req, res) => {
+    if (antigravityStatus().billing === 'plan' && antigravityStatus().installed) await geminiPlanUsage.recheck();
+    const status = antigravityStatus();
+    res.json({ ...status, signIn: antigravitySignIn(status) });
   }));
 
   router.get('/codex/status', asyncHandler(async (_req, res) => {

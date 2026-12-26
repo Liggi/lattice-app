@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import express from 'express';
 import supertest from 'supertest';
-import { GeminiPlanUsageService, parseAgyUsage } from '../../src/services/infrastructure/gemini-plan-usage.js';
+import { GeminiPlanUsageService, parseAgyUsage, asksToSignIn } from '../../src/services/infrastructure/gemini-plan-usage.js';
 import { ClaudePlanUsageService } from '../../src/services/infrastructure/claude-plan-usage.js';
 import { createPlanUsageRoutes } from '../../src/routes/integrations/plan-usage.routes.js';
 import type { GeminiSpend } from '../../src/services/infrastructure/gemini-spend.js';
@@ -97,4 +97,10 @@ describe('plan usage route', () => {
     expect(response.body.geminiMode).toBe('api');
     expect(response.body.geminiPlan).toBeUndefined();
   });
+});
+
+it('knows a signed-out agy by either way it says so', () => {
+  expect(asksToSignIn('Authentication required. Please visit the URL to log in:')).toBe(true);
+  expect(asksToSignIn("Error: authentication required. Run 'agy' to log in, then retry.")).toBe(true);
+  expect(asksToSignIn('Error: could not reach the server')).toBe(false);
 });

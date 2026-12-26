@@ -790,7 +790,8 @@ export class LatticeServer {
       port: this.port,
       tailscaleIp: this.configService.getConfig().server.tailscaleIp,
       tailscaleServe: this.configService.getConfig().server.tailscaleServe,
-      logger: this.logger
+      logger: this.logger,
+      firstRun: DatabaseProvider.getInstance().getDb().prepare('SELECT 1 FROM conversations LIMIT 1').get() === undefined,
     });
   }
 
