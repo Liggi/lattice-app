@@ -15,11 +15,18 @@
 import React, { type ReactNode, type RefObject } from 'react';
 import { prefersReducedMotion } from '../../utils/view-transition';
 
-/** Mirrors --motion-spring in styles/motion.css, for an animation started from script. */
-const SPRING =
-  'linear(0, 0.0712 3.6%, 0.2369 7.1%, 0.4385 10.7%, 0.6354 14.3%, 0.8037 17.9%, 0.9322 21.4%, 1.0196 25%, 1.0704 28.6%, 1.0921 32.1%, 1.0933 35.7%, 1.0817 39.3%, 1.0639 42.9%, 1.0446 46.4%, 1.027 50%, 1.0126 53.6%, 1.0022 57.1%, 0.9956 60.7%, 0.9921 64.3%, 0.991 67.9%, 0.9915 71.4%, 0.993 75%, 0.9948 78.6%, 0.9966 82.1%, 0.9981 85.7%, 0.9993 89.3%, 1.0001 92.9%, 1.0006 96.4%, 1)';
-/** What a browser without linear() easing gets instead: one small overshoot. */
-const SPRING_FALLBACK = 'cubic-bezier(0.2, 1.2, 0.3, 1)';
+/**
+ * The spring --motion-spring (styles/motion.css) is fitted to, as [time, travel]
+ * points. It is played as keyframes because the message can cross the whole
+ * view, where the fitted curve would be seen to differ.
+ */
+const SPRING: ReadonlyArray<readonly [number, number]> = [
+  [0, 0], [0.036, 0.0712], [0.071, 0.2369], [0.107, 0.4385], [0.143, 0.6354], [0.179, 0.8037], [0.214, 0.9322],
+  [0.25, 1.0196], [0.286, 1.0704], [0.321, 1.0921], [0.357, 1.0933], [0.393, 1.0817], [0.429, 1.0639],
+  [0.464, 1.0446], [0.5, 1.027], [0.536, 1.0126], [0.571, 1.0022], [0.607, 0.9956], [0.643, 0.9921],
+  [0.679, 0.991], [0.714, 0.9915], [0.75, 0.993], [0.786, 0.9948], [0.821, 0.9966], [0.857, 0.9981],
+  [0.893, 0.9993], [0.929, 1.0001], [0.964, 1.0006], [1, 1],
+];
 
 /** Where each taken message waited, and the view to carry it across. */
 interface Taken {
@@ -64,16 +71,13 @@ function carry(root: HTMLElement, seq: number, first: DOMRect): boolean {
   to.style.visibility = 'hidden';
   root.appendChild(ghost);
 
-  const frames = [
-    { transform: `translate(${first.left - last.left}px, ${first.top - last.top}px)` },
-    { transform: 'translate(0, 0)' },
-  ];
-  let travel: Animation;
-  try {
-    travel = ghost.animate(frames, { duration: 560, easing: SPRING });
-  } catch {
-    travel = ghost.animate(frames, { duration: 420, easing: SPRING_FALLBACK });
-  }
+  const travel = ghost.animate(
+    SPRING.map(([offset, done]) => ({
+      offset,
+      transform: `translate(${(first.left - last.left) * (1 - done)}px, ${(first.top - last.top) * (1 - done)}px)`,
+    })),
+    { duration: 560 },
+  );
   // Queued messages wait at 60%.
   ghost.animate([{ opacity: 0.6 }, { opacity: 1 }], { duration: 240, easing: 'ease-out' });
   const land = () => {

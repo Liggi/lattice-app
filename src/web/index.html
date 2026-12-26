@@ -23,8 +23,6 @@
     <link rel="icon" type="image/png" href="/favicon.png" id="app-favicon" />
     <link rel="manifest" href="/manifest.json" />
     <title>Lattice</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <!--
       Four faces, and only four. Geist is the reading face and the default for
       body copy; Geist Mono carries code, paths, IDs and counters; Orbitron is
@@ -37,8 +35,6 @@
       by nothing. Don't add a face here to try one out; do it behind a flag on
       the visual-language page instead.
     -->
-    <!-- Display chrome: Orbitron (`font-display`) -->
-    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>
       /* Reading + data: Geist Sans, Geist Mono. The geist package ships font
          files only, no stylesheet, so each face is declared here. */
@@ -53,6 +49,15 @@
         font-family: 'Geist Mono';
         src: url('https://cdn.jsdelivr.net/npm/geist@1.7.0/dist/fonts/geist-mono/GeistMono-Variable.woff2') format('woff2');
         font-weight: 100 900;
+        font-style: normal;
+        font-display: swap;
+      }
+      /* Display chrome: Orbitron (`font-display`). Declared here, not linked from
+         Google: a stylesheet link holds the app's script back until it arrives. */
+      @font-face {
+        font-family: 'Orbitron';
+        src: url('https://fonts.gstatic.com/s/orbitron/v35/yMJRMIlzdpvBhQQL_Qq7dy1biN15.woff2') format('woff2');
+        font-weight: 400 700;
         font-style: normal;
         font-display: swap;
       }

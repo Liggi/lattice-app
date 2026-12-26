@@ -5,11 +5,15 @@
  */
 
 import type { UnifiedConversationSummary } from '../../types';
+import { formatAgo } from '@/types/project-state';
 import { messageHref } from '../ConversationView/message-jump';
 
-export type PaletteGroup = 'Recent' | 'Projects' | 'Sessions' | 'Inbox' | 'Pull requests' | 'Jobs' | 'Go to' | 'Actions' | 'Past work' | 'Archived';
+export type PaletteGroup = 'Back to' | 'Recent' | 'Workers here' | 'This page' | 'New' | 'Search everything' | 'Projects' | 'Sessions' | 'Inbox' | 'Pull requests' | 'Jobs' | 'Go to' | 'Past work' | 'Archived';
 
-export type PaletteKind = 'project' | 'session' | 'archived' | 'pr' | 'page' | 'action' | 'job' | 'inbox' | 'hit';
+/** A search kept to one kind of thing: the lists behind Projects and Sessions on Home. */
+export type PaletteScope = 'project' | 'session';
+
+export type PaletteKind = 'project' | 'worker' | 'session' | 'archived' | 'pr' | 'page' | 'action' | 'job' | 'inbox' | 'hit';
 
 /** What a past-work hit is, as the search index names it. */
 export type PastWorkKind = 'message' | 'reply' | 'report' | 'decision' | 'finding';
@@ -19,7 +23,9 @@ export type PaletteTarget =
   | { type: 'external'; href: string }
   /** A project decision or finding, shown whole inside the palette. */
   | { type: 'note'; conversationId: string; seq: number }
-  | { type: 'settings' };
+  | { type: 'settings' }
+  | { type: 'run'; run: () => void }
+  | { type: 'scope'; scope: PaletteScope | null };
 
 export interface PaletteItem {
   id: string;
@@ -28,6 +34,13 @@ export interface PaletteItem {
   title: string;
   /** Shown under the title only on the highlighted row. */
   subtitle?: string;
+  /** Beside a conversation's title: its folder, or the project a worker is in. What tells similar names apart. */
+  where?: string;
+  /** When a conversation was last used, as the sidebar says it. */
+  ago?: string;
+  /** For a conversation you left: the sentence you were reading, unless that was the latest, and whether a reply is half-written. */
+  passage?: string;
+  draft?: boolean;
   /** Matched like the subtitle but never shown. */
   keywords?: string;
   /** Epoch ms of last use, for ordering ties and the Recent group. */
@@ -89,7 +102,7 @@ export function pastWorkItem(hit: PastWorkHit, conversationName: string | undefi
 }
 
 /** Groups in the order they are drawn once the reader has typed something. */
-const SEARCH_GROUP_ORDER: PaletteGroup[] = ['Projects', 'Sessions', 'Inbox', 'Pull requests', 'Jobs', 'Go to', 'Actions', 'Past work', 'Archived'];
+const SEARCH_GROUP_ORDER: PaletteGroup[] = ['Projects', 'Sessions', 'Workers here', 'Inbox', 'Pull requests', 'Jobs', 'Go to', 'This page', 'New', 'Past work', 'Archived'];
 const SEARCH_GROUP_LIMIT: Partial<Record<PaletteGroup, number>> = { Archived: 20 };
 const DEFAULT_GROUP_LIMIT = 8;
 const RECENT_LIMIT = 5;
@@ -120,14 +133,16 @@ function lastUsed(conversation: UnifiedConversationSummary): number {
   return Number.isFinite(value) ? value : 0;
 }
 
-export function conversationItem(conversation: UnifiedConversationSummary, archived = false): PaletteItem {
-  const kind: PaletteKind = archived ? 'archived' : conversation.coordinator ? 'project' : 'session';
+export function conversationItem(conversation: UnifiedConversationSummary, archived = false, project?: UnifiedConversationSummary): PaletteItem {
+  const kind: PaletteKind = archived ? 'archived' : conversation.coordinator ? 'project' : project ? 'worker' : 'session';
   return {
     id: `conv:${conversation.conversationId}`,
-    group: archived ? 'Archived' : conversation.coordinator ? 'Projects' : 'Sessions',
+    group: archived ? 'Archived' : conversation.coordinator ? 'Projects' : project ? 'Workers here' : 'Sessions',
     kind,
     title: conversationTitle(conversation),
-    subtitle: archived ? 'Archived' : folderName(conversation.workingDirectory),
+    where: archived ? undefined : kind === 'worker' ? `Worker in ${conversationTitle(project!)}` : folderName(conversation.workingDirectory),
+    ago: formatAgo(Date.now() - lastUsed(conversation)),
+    subtitle: archived ? 'Archived' : undefined,
     keywords: [conversation.workingDirectory, conversation.conversationId, conversation.initialPromptPreview].filter(Boolean).join(' '),
     lastUsed: lastUsed(conversation),
     target: { type: 'navigate', to: `/c/${conversation.conversationId}` },
@@ -172,30 +187,45 @@ function isSubsequence(needle: string, haystack: string): boolean {
 
 /**
  * The rows to draw, already grouped and in order. With nothing typed: the
- * five most recently used projects and sessions, then pull requests, pages
- * and actions; jobs and archived work only appear once the reader searches,
- * and past work (from the search index) after every instant match.
+ * conversation you came from, the ones you opened before it (then the most
+ * recently active, while there are fewer than five), and everywhere else you
+ * can go. Jobs and archived work only appear once the reader searches, and past
+ * work (from the search index) after every instant match. With a scope, only
+ * that kind of thing, all of it.
  */
-export function searchPalette(items: PaletteItem[], query: string, pastWork: PaletteItem[] = []): PaletteItem[] {
+export function searchPalette(
+  items: PaletteItem[], query: string, pastWork: PaletteItem[] = [],
+  { visited = [], here = null, scope = null }: { visited?: PaletteItem[]; here?: string | null; scope?: PaletteScope | null } = {},
+): PaletteItem[] {
   const q = query.trim();
+  const newestFirst = (a: PaletteItem, b: PaletteItem): number => (b.lastUsed ?? 0) - (a.lastUsed ?? 0);
+  const matching = (from: PaletteItem[]): PaletteItem[] => from
+    .map((item) => ({ item, score: scoreItem(item, q) }))
+    .filter((entry) => entry.score > 0)
+    .sort((a, b) => b.score - a.score || newestFirst(a.item, b.item))
+    .map((entry) => entry.item);
+
+  if (scope) {
+    const listed = items.filter((item) => item.kind === scope);
+    if (!q) return [...listed].sort(newestFirst);
+    return [...matching(listed), { id: 'action:everything', group: 'Search everything', kind: 'action', title: `Search everything for “${q}”`, target: { type: 'scope', scope: null } }];
+  }
   if (!q) {
-    const recent = items
-      .filter((item) => item.kind === 'project' || item.kind === 'session')
-      .sort((a, b) => (b.lastUsed ?? 0) - (a.lastUsed ?? 0))
-      .slice(0, RECENT_LIMIT)
-      .map((item) => ({ ...item, group: 'Recent' as const }));
-    const rest = (['Pull requests', 'Go to', 'Actions'] as const)
-      .flatMap((group) => items.filter((item) => item.group === group).slice(0, DEFAULT_GROUP_LIMIT));
-    return [...recent, ...rest];
+    const [back, ...before] = visited;
+    const seen = new Set([here, ...visited.map((item) => item.id)]);
+    const active = items.filter((item) => (item.kind === 'project' || item.kind === 'session') && !seen.has(item.id)).sort(newestFirst);
+    return [
+      ...(back ? [{ ...back, group: 'Back to' as const }] : []),
+      ...[...before, ...active].slice(0, RECENT_LIMIT).map((item) => ({ ...item, group: 'Recent' as const, keys: undefined })),
+      ...(['Go to', 'This page', 'New', 'Pull requests'] as const).flatMap((group) => items.filter((item) => item.group === group)),
+    ];
   }
 
-  const scored = items
-    .map((item) => ({ item, score: scoreItem(item, q) }))
-    .filter((entry) => entry.score > 0);
+  // Typing a page's whole name means the page, whatever projects are called.
+  const named = items.filter((item) => item.group === 'Go to' && item.title.toLowerCase() === q.toLowerCase());
+  const rest = matching(items.filter((item) => !named.includes(item)));
   // Past work is ranked by the index and arrives after the instant rows; it is placed, not re-scored.
-  return SEARCH_GROUP_ORDER.flatMap((group) => group === 'Past work' ? pastWork : scored
-    .filter((entry) => entry.item.group === group)
-    .sort((a, b) => b.score - a.score || (b.item.lastUsed ?? 0) - (a.item.lastUsed ?? 0))
-    .slice(0, SEARCH_GROUP_LIMIT[group] ?? DEFAULT_GROUP_LIMIT)
-    .map((entry) => entry.item));
+  return [...named, ...SEARCH_GROUP_ORDER.flatMap((group) => group === 'Past work' ? pastWork : rest
+    .filter((item) => item.group === group)
+    .slice(0, SEARCH_GROUP_LIMIT[group] ?? DEFAULT_GROUP_LIMIT))];
 }

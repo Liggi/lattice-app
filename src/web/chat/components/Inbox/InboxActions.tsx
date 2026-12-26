@@ -217,7 +217,7 @@ export function ContextBlock({ bullets, fallback }: { bullets?: string[]; fallba
 }
 
 /** Compact aligned metric deltas so numbers never get buried in prose bullets. */
-function MetricsBlock({ metrics }: { metrics?: InboxItem['metrics'] }): JSX.Element | null {
+export function MetricsBlock({ metrics }: { metrics?: InboxItem['metrics'] }): JSX.Element | null {
   if (!metrics || metrics.length === 0) return null;
   return (
     <dl className="flex flex-col gap-1 text-[13px] tabular-nums" data-testid="inbox-metrics">
@@ -243,17 +243,20 @@ function MetricsBlock({ metrics }: { metrics?: InboxItem['metrics'] }): JSX.Elem
  * never has to jump to chat to see what they are judging. Soft surface without
  * heavy nested divider bars; outgoing drafts support inline editing.
  */
-function ArtifactBlock({
+export function ArtifactBlock({
   artifact,
   draftValue,
   onDraftChange,
   noteScope,
+  inRow,
 }: {
   artifact: InboxArtifact;
   draftValue?: string;
   onDraftChange?: (next: string) => void;
   /** Where notes drawn on its screenshots go: the card's id, when its reply box can carry them. */
   noteScope?: string;
+  /** Keep several pictures in one row on a wide screen too, where the card has little height to spare. */
+  inRow?: boolean;
 }): JSX.Element {
   const [editing, setEditing] = useState(false);
 
@@ -324,7 +327,7 @@ function ArtifactBlock({
         )}
 
         {artifact.images && artifact.images.length > 0 && (
-          <ArtifactImages images={artifact.images} label={artifact.label} noteScope={noteScope} />
+          <ArtifactImages images={artifact.images} label={artifact.label} noteScope={noteScope} inRow={inRow} />
         )}
       </div>
     </>
@@ -335,10 +338,11 @@ function ArtifactBlock({
  * A card's screenshots. One is shown whole. Several are, on a phone, a row at
  * a shared height that scrolls sideways with the next one peeking in; wider,
  * a grid of same-size frames, three side by side, so captions line up. A
- * tall phone shot shows its top in either. Any of them opens the full-screen
+ * tall phone shot shows its top in either. `inRow` keeps the row, taller, on a
+ * wide screen. Any of them opens the full-screen
  * viewer at that image, paging through the rest.
  */
-function ArtifactImages({ images, label, noteScope }: { images: NonNullable<InboxArtifact['images']>; label: string; noteScope?: string }): JSX.Element {
+function ArtifactImages({ images, label, noteScope, inRow }: { images: NonNullable<InboxArtifact['images']>; label: string; noteScope?: string; inRow?: boolean }): JSX.Element {
   const [open, setOpen] = useState<number | null>(null);
   const strip = usePhoneStrip(images.length);
   const items: ViewerImage[] = images.map((img) => ({ src: img.src, alt: img.caption ?? label }));
@@ -346,11 +350,11 @@ function ArtifactImages({ images, label, noteScope }: { images: NonNullable<Inbo
   const single = count === 1;
   const three = count === 3;
   const row = single ? 'pt-0.5'
-    : `flex snap-x snap-mandatory gap-3 overflow-x-auto pt-0.5 pb-1 [mask-image:var(--strip-mask)] sm:grid sm:overflow-visible sm:pb-0 sm:[mask-image:none] ${three ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`;
-  const figure = single ? '' : 'w-max max-w-[80%] shrink-0 snap-start last:snap-end sm:w-auto sm:max-w-none sm:shrink';
-  const frame = single ? 'w-full' : 'h-40 min-w-[7.5rem] sm:h-auto sm:w-full sm:min-w-0';
+    : `flex snap-x snap-mandatory gap-3 overflow-x-auto pt-0.5 pb-1 [mask-image:var(--strip-mask)] ${inRow ? '' : `sm:grid sm:overflow-visible sm:pb-0 sm:[mask-image:none] ${three ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}`;
+  const figure = single ? '' : 'w-max max-w-[80%] shrink-0 snap-start last:snap-end' + (inRow ? '' : ' sm:w-auto sm:max-w-none sm:shrink');
+  const frame = single ? 'w-full' : `h-40 min-w-[7.5rem] ${inRow ? 'sm:h-52' : 'sm:h-auto sm:w-full sm:min-w-0'}`;
   const picture = single ? 'max-h-72 w-full object-contain'
-    : 'h-full w-auto min-w-full object-cover object-top sm:aspect-[16/10] sm:h-auto sm:min-w-0 sm:w-full';
+    : `h-full w-auto min-w-full object-cover object-top ${inRow ? '' : 'sm:aspect-[16/10] sm:h-auto sm:min-w-0 sm:w-full'}`;
   return (
     <>
       <div
@@ -374,7 +378,7 @@ function ArtifactImages({ images, label, noteScope }: { images: NonNullable<Inbo
               // Only as wide as its image, so a caption never stretches a narrow phone shot.
               // A slide's caption shows once the slide is mostly in view, so a peeking one never shows half a phrase.
               <figcaption
-                className={`break-words text-[12px] leading-snug text-fg-3 transition-opacity ${single ? '' : `w-0 min-w-full line-clamp-2 sm:line-clamp-none sm:opacity-100 ${strip.shown.has(i) ? '' : 'opacity-0'}`}`}
+                className={`break-words text-[12px] leading-snug text-fg-3 transition-opacity ${single ? '' : `w-0 min-w-full ${inRow ? '' : 'sm:opacity-100'} ${strip.shown.has(i) ? '' : 'opacity-0'}`}`}
               >
                 {img.caption}
               </figcaption>

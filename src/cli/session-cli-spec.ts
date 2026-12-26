@@ -94,6 +94,8 @@ export const SESSION_VERBS: VerbSpec[] = [
       { name: 'from', kind: 'string', value: 'CONV', desc: 'Start as a worker picked up from this coordinator conversation.' },
       { name: 'task', kind: 'string', value: 'TEXT', desc: 'With --from: one line saying what the worker is to find out or do (shown on its card).' },
       { name: 'thread', kind: 'int', value: 'ID', desc: 'With --from: the coordinator\'s open thread this worker is being put on (the id `session state` shows).' },
+      { name: 'somebody-new', kind: 'boolean', desc: 'Have somebody who has not done work like this before, for a second opinion. Without it, whoever has done related work comes back when it suits.' },
+      { name: 'like', kind: 'string', value: 'ID', desc: 'With --from: something kept from earlier work that this is like in method, even in other words (`session recall <you> --everyone` lists them). Whoever kept it comes if they are free, and has it in front of them.' },
       { name: 'coordinator', kind: 'boolean', desc: 'Start as a coordinator: a new project that reports to nobody, so not with --from (front persona; on --provider, else the provider of --model, else the configured coordinator provider).' },
       { name: 'profile', kind: 'string', value: 'NAME', desc: 'With --coordinator: the profile it runs on, which sets front\'s model, its worker routing and any chief of staff (default: coordinator.defaultProfile, else "opus").' },
       { name: 'archived', kind: 'boolean', desc: 'Create it already archived, so it never appears in the sidebar. For verification fixtures.' },
@@ -498,6 +500,57 @@ export const SESSION_VERBS: VerbSpec[] = [
         '  has taken in, not one still waiting.',
       'Pass the emoji itself (👍, not :thumbsup:). Use it sparingly, as an acknowledgement — "seen", "on it",\n' +
         '  "done" — and never instead of a reply they need.',
+    ],
+  },
+  {
+    name: 'learn',
+    summary: 'Keep something this work taught you, for your later sessions.',
+    positionals: [{ name: 'conv', required: true }, { name: 'kind' }, { name: 'text', rest: true }],
+    flags: [
+      { name: 'because', kind: 'string', value: 'TEXT', desc: 'What showed it, in one sentence. With --retire: why it no longer holds.' },
+      { name: 'file', kind: 'string', value: 'PATH', desc: 'The file or web address it is about. A reference needs one. It is opened as it is at the time, never copied, except a picture in a temporary folder.' },
+      { name: 'said', kind: 'string', value: 'TEXT', desc: 'With a preference: the user\'s own words, as whole sentences. Lattice finds the message, in your conversation or your coordinator\'s. Without it the preference is only your understanding.' },
+      { name: 'lasting', kind: 'boolean', desc: 'With --said: they said it holds from now on, not only for the work they were looking at.' },
+      { name: 'replaces', kind: 'string', value: 'ID', desc: 'What you kept earlier that this takes the place of, because they now want something else or you now know better.' },
+      { name: 'message', kind: 'string', value: 'ID', desc: 'The user\'s message it came from (`h-<seq>`), when --said is in more than one.' },
+      { name: 'scope', kind: 'string', value: 'WHERE', desc: 'project (the default), repo or anywhere: where your later sessions may see it. Outside the project they see only a file\'s name, or the user\'s own words where those are lasting and make their subject clear. Anything else stays in the project.' },
+      { name: 'used', kind: 'string', value: 'ID', desc: 'Your work has just gone by this one.' },
+      { name: 'again', kind: 'string', value: 'ID', desc: 'You checked it and it still holds.' },
+      { name: 'retire', kind: 'string', value: 'ID', desc: 'It turned out wrong or no longer applies.' },
+      { name: 'replaced-by', kind: 'string', value: 'ID', desc: 'With --retire: what you kept in its place.' },
+      { name: 'host', kind: 'string', value: 'H', desc: 'Server host (default: from config).' },
+      { name: 'port', kind: 'int', value: 'N', desc: 'Server port (default: from config).' },
+      JSON_FLAG,
+    ],
+    notes: [
+      '<conv> is your own conversation, or for a coordinator that of the worker whose work it is about, put away or\n' +
+        '  not. <kind> is one of:\n' +
+        '    preference  what the user wanted in this kind of work. Give their words with --said\n' +
+        '    finding     how something turned out to work\n' +
+        '    ruled-out   an explanation somebody could well reach for again, and with --because what went\n' +
+        '                against it. One for each\n' +
+        '    reference   material worth working from again, with --file: a guide, a skill, a design',
+      'Say what happened and in what work, so that somebody who was not there can judge whether it fits theirs:\n' +
+        '  "On the foyer poster, they found three typefaces too busy and kept one", not "Use one typeface".\n' +
+        '  What they said about one piece of work is about that piece, and their approval covers what they were shown.\n' +
+        '  Leave out secrets, personal details and what the repository or its guides already say.',
+      'Later sessions weigh it, and are told when its file has changed. The user can read, correct and delete what\n' +
+        '  you keep. What they delete stays deleted, and what they put right stays as they put it.',
+    ],
+  },
+  {
+    name: 'recall',
+    summary: 'List what you have kept from earlier work, or open one thing as it is now.',
+    positionals: [{ name: 'conv', required: true }, { name: 'id' }],
+    flags: [
+      { name: 'everyone', kind: 'boolean', desc: 'List what everybody has kept that may be read from here, newest first, up to 200. For a coordinator choosing what `new --like` names.' },
+      { name: 'host', kind: 'string', value: 'H', desc: 'Server host (default: from config).' },
+      { name: 'port', kind: 'int', value: 'N', desc: 'Server port (default: from config).' },
+      JSON_FLAG,
+    ],
+    notes: [
+      '<conv> is your own conversation. With an id it prints the file as it is now, or for a picture its path to open.\n' +
+        '  It says so when the file has changed since you last opened it or is gone.',
     ],
   },
   {

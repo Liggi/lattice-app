@@ -1,10 +1,11 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useContext, useState, useEffect, useMemo } from 'react';
 import { Maximize2, Minimize2 } from 'lucide-react';
 import { codeToHtml } from 'shiki';
 import { cn } from "@/web/chat/lib/utils";
 import { CodeCopyButton } from '../MessageList/CodeCopyButton';
 import { MAX_COLLAPSED_LINES } from './max-collapsed-lines';
 import { languageName } from './language-names';
+import { PageMode } from './page-mode';
 import '../shared/carve/carve.css';
 
 interface CodeHighlightProps {
@@ -35,6 +36,7 @@ export const CodeHighlight: React.FC<CodeHighlightProps> = ({
   className = '',
 }) => {
   const [isExpanded, setIsExpanded] = useState(false);
+  const mode = useContext(PageMode);
   const [html, setHtml] = useState<string | null>(null);
 
   const lines = useMemo(() => code.trimEnd().split('\n'), [code]);
@@ -48,11 +50,11 @@ export const CodeHighlight: React.FC<CodeHighlightProps> = ({
   useEffect(() => {
     codeToHtml(displayCode, {
       lang: language,
-      theme: 'github-dark-default',
+      theme: mode === 'light' ? 'github-light-default' : 'github-dark-default',
     }).then(setHtml).catch(() => {
       setHtml(null);
     });
-  }, [displayCode, language]);
+  }, [displayCode, language, mode]);
 
   return (
     <div

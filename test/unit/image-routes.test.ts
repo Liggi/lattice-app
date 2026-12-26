@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { Server } from 'http';
 import type { AddressInfo } from 'net';
+import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createImageRoutes, defaultAgentImageRoots } from '../../src/routes/system/image.routes.js';
 import { errorHandler } from '../../src/middleware/error-handler.js';
@@ -102,6 +103,19 @@ describe('GET /api/images', () => {
     expect((await get(path.join(tmp, 'notes.txt'))).status).toBe(415);
     expect((await get(path.join(tmp, 'secret.png'))).status).toBe(415);
     expect((await get('relative/shot.png')).status).toBe(400);
+  });
+
+  it('gives the size of each image asked about, in order, and null for one it will not serve', async () => {
+    const wide = path.join(tmp, 'wide.png');
+    await sharp({ create: { width: 30, height: 20, channels: 3, background: 'red' } }).png().toFile(wide);
+    await sharp({ create: { width: 10, height: 40, channels: 3, background: 'red' } }).png().toFile(path.join(tmp, 'wide.phone.png'));
+    const ask = async (paths: string[], extra: Record<string, string> = {}) => {
+      const query = new URLSearchParams([...paths.map((p) => ['path', p]), ...Object.entries(extra)]);
+      return (await fetch(new URL(`/api/images/sizes?${query}`, baseUrl))).json();
+    };
+    expect(await ask([wide, path.join(outside, 'private.png'), wide])).toEqual({ sizes: [{ width: 30, height: 20 }, null, { width: 30, height: 20 }] });
+    expect(await ask([wide], { variant: 'phone' })).toEqual({ sizes: [{ width: 10, height: 40 }] });
+    expect((await ask(Array<string>(30).fill(wide)) as { sizes: unknown[] }).sizes).toHaveLength(30);
   });
 });
 

@@ -122,3 +122,54 @@ describe('harness history cold-load status boundary', () => {
     expect(deriveStatus(response.body.events as SessionEvent[])).toBe('idle');
   });
 });
+
+describe('scrollback across streamed text', () => {
+  function word(seq: number, messageId = 'reply'): SessionEvent {
+    return { ...event(seq, 'content'), data: { messageId, blocks: [{ type: 'text', text: String(seq) }] } };
+  }
+
+  it('extends only the split message at the old edge of the page and preserves its cursor', async () => {
+    const log = [word(1, 'earlier'), word(2), word(3), word(4), event(5, 'turn:end')];
+    const app = appWithStorage(log);
+    const url = '/api/harness/conv-cold-load/history?before=6&limit=2';
+    const fixed = await request(app).get(url);
+    expect(fixed.body.events).toEqual(log.slice(-2));
+    const extended = await request(app).get(url + '&completeText=1').set('Accept-Encoding', 'gzip');
+    expect(extended.headers['content-encoding']).toBe('gzip');
+    expect(extended.body).toEqual({ events: log.slice(1), hasMore: true });
+    const older = await request(app).get('/api/harness/conv-cold-load/history?before=2&limit=2&completeText=1');
+    expect(older.body).toEqual({ events: [log[0]], hasMore: false });
+  });
+
+  it('reports the start of history when the whole reply fits', async () => {
+    const log = Array.from({ length: 502 }, (_, i) => word(i + 1));
+    const response = await request(appWithStorage(log))
+      .get('/api/harness/conv-cold-load/history?before=503&limit=1&completeText=1')
+      .set('Accept-Encoding', 'identity');
+    expect(response.headers['content-encoding']).toBeUndefined();
+    expect(response.body).toEqual({ events: log, hasMore: false });
+  });
+
+  it.each([
+    { ...word(1), runId: 'previous' },
+    { ...word(1), data: { messageId: 'reply', blocks: [{ type: 'tool_use' }] } },
+    event(1, 'input:sent'),
+  ])('stops at a run or block boundary ($type)', async boundary => {
+    const response = await request(appWithStorage([boundary, word(2), word(3)]))
+      .get('/api/harness/conv-cold-load/history?before=4&limit=1&completeText=1');
+    expect(response.body).toEqual({ events: [word(2), word(3)], hasMore: true });
+  });
+
+  it('bounds the extension and leaves the next page reachable', async () => {
+    const log = Array.from({ length: 8300 }, (_, i) => word(i + 1));
+    const app = appWithStorage(log);
+    const page = async (before: number) => (await request(app)
+      .get(`/api/harness/conv-cold-load/history?before=${before}&limit=50&completeText=1`)).body;
+    const newer = await page(8301);
+    expect(newer.hasMore).toBe(true);
+    expect(newer.events).toHaveLength(50 + 8192);
+    const older = await page(newer.events[0].seq);
+    expect(older.hasMore).toBe(false);
+    expect([...older.events, ...newer.events]).toEqual(log);
+  });
+});

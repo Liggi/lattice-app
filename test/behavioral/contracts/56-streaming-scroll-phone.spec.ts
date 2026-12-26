@@ -41,10 +41,12 @@ test.describe('Reading higher in a streaming reply on a phone', () => {
 
     const list = page.getByTestId('message-list');
     await list.evaluate(async (element) => {
-      for (let index = 0; index < 4; index++) {
-        element.dispatchEvent(new WheelEvent('wheel', { deltaY: -30, bubbles: true }));
-        element.scrollTop -= 30;
-        await new Promise((resolve) => requestAnimationFrame(resolve));
+      // Reverse direction without reaching the end. A small correction while
+      // reading must not hand control back to the stream.
+      for (const top of [-64, -24]) {
+        const scrolled = new Promise<void>((resolve) => element.addEventListener('scroll', () => resolve(), { once: true }));
+        element.scrollTop = element.scrollHeight - element.clientHeight + top;
+        await scrolled;
       }
     });
     await page.waitForTimeout(300);
@@ -73,14 +75,12 @@ test.describe('Reading higher in a streaming reply on a phone', () => {
     const tops = await page.evaluate(() => (window as unknown as { tops: number[] }).tops);
 
     expect(tops.length).toBeGreaterThan(60);
-    let largestFrameMove = 0;
-    for (let index = 1; index < tops.length; index++) largestFrameMove = Math.max(largestFrameMove, Math.abs(tops[index] - tops[index - 1]));
-    expect(largestFrameMove).toBeLessThan(2);
-    expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(2);
+    // Even a fraction of a CSS pixel can move glyphs on a high-DPI screen.
+    expect(Math.max(...tops) - Math.min(...tops)).toBe(0);
 
     await page.getByTestId('jump-to-latest').click();
-    await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBe(0);
+    await expect.poll(() => list.evaluate((element) => element.scrollTop + element.clientHeight - element.scrollHeight)).toBe(0);
     await page.waitForTimeout(600);
-    expect(await list.evaluate((element) => element.scrollTop)).toBe(0);
+    expect(await list.evaluate((element) => element.scrollTop + element.clientHeight - element.scrollHeight)).toBe(0);
   });
 });

@@ -31,10 +31,25 @@
   --line: var(--color-line);
   position: relative;
   width: 100%;
+}
+
+/* The question covers the bottom of the thread. Give the rows enough
+ * trailing space to scroll clear of it without resizing the native scroller
+ * during a swipe. One animated length drives the outline and both offsets. */
+.lattice-chat-column {
+  --lattice-dock-tab-h: 0px;
+}
+
+.lattice-chat-footer {
+  margin-top: calc(-1 * var(--lattice-dock-tab-h));
+}
+
+.lattice-chat-column,
+.lattice-dock:not([data-shared-height]) {
   transition: --lattice-dock-tab-h 300ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-.lattice-dock[data-question='true'] { --lattice-dock-tab-h: var(--lattice-dock-tab-full, 44px); }
+.lattice-dock:not([data-shared-height])[data-question='true'] { --lattice-dock-tab-h: var(--lattice-dock-tab-full, 44px); }
 
 /* The toolkit composer steps up a shade while focused; the whole outline follows. */
 .lattice-dock:has(.lattice-composer [data-composer-status]:focus-within) { --fill: var(--color-composer-surface-elevated); }
@@ -60,8 +75,7 @@
     arc to 100% calc(var(--t) + var(--r)) of var(--r) cw,
     vline to calc(100% - var(--r)),
     arc to calc(100% - var(--r)) 100% of var(--r) cw,
-    hline to var(--r),
-    arc to 0 calc(100% - var(--r)) of var(--r) cw,
+    var(--switch-corner, hline to var(--r), arc to 0 calc(100% - var(--r)) of var(--r) cw),
     vline to calc(var(--t) + var(--r)),
     arc to var(--r) var(--t) of var(--r) cw,
     hline to calc(var(--i) - var(--ss)),
@@ -72,6 +86,55 @@
   );
   position: absolute;
   pointer-events: none;
+}
+
+/* The line alone: the outline from --out to 1px in. The sweep is seen through it, and so is the ring
+   on a see-through fill, which would show the rest of that layer. */
+.lattice-dock__ring,
+.lattice-dock__sweep {
+  --out: 0px;
+  --r-out: calc(var(--r) - var(--out));
+  --rr-out: min(var(--r-out), var(--t) / 2);
+  --ss-out: min(var(--s) + var(--out), var(--t) / 2, var(--i) - var(--r-out));
+  --in: calc(var(--r) - 1px);
+  --rr-in: min(var(--in), var(--t) / 2);
+  --ss-in: min(var(--s) + 1px, var(--t) / 2, var(--i) - var(--in));
+  --line-only: shape(
+    evenodd from calc(var(--out) + var(--i) + var(--rr-out)) var(--out),
+    hline to calc(100% - var(--out) - var(--i) - var(--rr-out)),
+    arc to calc(100% - var(--out) - var(--i)) calc(var(--out) + var(--rr-out)) of var(--rr-out) cw,
+    vline to calc(var(--out) + var(--t) - var(--ss-out)),
+    arc to calc(100% - var(--out) - var(--i) + var(--ss-out)) calc(var(--out) + var(--t)) of var(--ss-out) ccw,
+    hline to calc(100% - var(--r)),
+    arc to calc(100% - var(--out)) calc(var(--t) + var(--r)) of var(--r-out) cw,
+    vline to calc(100% - var(--r)),
+    arc to calc(100% - var(--r)) calc(100% - var(--out)) of var(--r-out) cw,
+    var(--switch-corner, hline to var(--r), arc to var(--out) calc(100% - var(--r)) of var(--r-out) cw),
+    vline to calc(var(--t) + var(--r)),
+    arc to var(--r) calc(var(--out) + var(--t)) of var(--r-out) cw,
+    hline to calc(var(--out) + var(--i) - var(--ss-out)),
+    arc to calc(var(--out) + var(--i)) calc(var(--out) + var(--t) - var(--ss-out)) of var(--ss-out) ccw,
+    vline to calc(var(--out) + var(--rr-out)),
+    arc to calc(var(--out) + var(--i) + var(--rr-out)) var(--out) of var(--rr-out) cw,
+    close,
+    move to calc(1px + var(--i) + var(--rr-in)) 1px,
+    hline to calc(100% - 1px - var(--i) - var(--rr-in)),
+    arc to calc(100% - 1px - var(--i)) calc(1px + var(--rr-in)) of var(--rr-in) cw,
+    vline to calc(1px + var(--t) - var(--ss-in)),
+    arc to calc(100% - 1px - var(--i) + var(--ss-in)) calc(1px + var(--t)) of var(--ss-in) ccw,
+    hline to calc(100% - var(--r)),
+    arc to calc(100% - 1px) calc(var(--t) + var(--r)) of var(--in) cw,
+    vline to calc(100% - var(--r)),
+    arc to calc(100% - var(--r)) calc(100% - 1px) of var(--in) cw,
+    var(--switch-inner, hline to var(--r), arc to 1px calc(100% - var(--r)) of var(--in) cw),
+    vline to calc(var(--t) + var(--r)),
+    arc to var(--r) calc(1px + var(--t)) of var(--in) cw,
+    hline to calc(1px + var(--i) - var(--ss-in)),
+    arc to calc(1px + var(--i)) calc(1px + var(--t) - var(--ss-in)) of var(--ss-in) ccw,
+    vline to calc(1px + var(--rr-in)),
+    arc to calc(1px + var(--i) + var(--rr-in)) 1px of var(--rr-in) cw,
+    close
+  );
 }
 
 .lattice-dock__tabwrap {
@@ -102,21 +165,48 @@
   border-radius: var(--r);
 }
 
-@keyframes lattice-dock-sweep-mask {
-  0% { -webkit-mask-position: -67% 0; mask-position: -67% 0; }
-  100% { -webkit-mask-position: 167% 0; mask-position: 167% 0; }
+/*
+ * Working: a band of the accent travels left to right across the upper edge,
+ * seen only through the line. The line stays still and a transform moves the
+ * band, so the browser draws both once and the compositor does the rest;
+ * moving the band as a background or a mask repaints it every frame for as
+ * long as the chat is working.
+ */
+.lattice-dock__sweep { display: none; }
+
+@supports (clip-path: shape(from 0 0, line to 10px 10px, close)) {
+  .lattice-dock .lattice-composer [data-composer-status='active']::after { content: none; animation: none; }
+
+  .lattice-dock:has(.lattice-composer [data-composer-status='active']) .lattice-dock__sweep {
+    display: block;
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    clip-path: var(--line-only);
+  }
+
+  .lattice-dock__sweep::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 40%;
+    height: calc(var(--t) + var(--r));
+    background: linear-gradient(90deg, transparent, var(--color-accent), transparent);
+    animation: lattice-dock-sweep 2.4s ease-in-out infinite;
+  }
 }
 
-@keyframes lattice-dock-sweep-bg {
-  0% { background-position: -67% 0, 0 0; }
-  100% { background-position: 167% 0, 0 0; }
+/* From just off the left side to just off the right. */
+@keyframes lattice-dock-sweep {
+  from { transform: translateX(-100.5%); }
+  to { transform: translateX(250.5%); }
 }
 
 /* ── border-shape ─────────────────────────────────────────────────────── */
 
 @supports (border-shape: shape(from 0 0, line to 10px 10px, close)) {
   .lattice-dock .lattice-composer [data-composer-status] { background: transparent; }
-  .lattice-dock .lattice-composer [data-composer-status='active']::after { content: none; }
   .lattice-dock__fill { display: none; }
 
   .lattice-dock__ring {
@@ -127,30 +217,20 @@
     transition: background-color 200ms;
   }
 
-  /* The sweep is a second border of the same shape in the accent, shown only
-     through a band that travels left to right across the upper edge. */
-  .lattice-dock:has(.lattice-composer [data-composer-status='active']) .lattice-dock__ring::after {
-    content: '';
-    position: absolute;
-    inset: -1px;
-    border: 1px solid var(--color-accent);
-    border-shape: var(--silhouette);
-    -webkit-mask: linear-gradient(90deg, transparent, #000, transparent) -67% 0 / 40% calc(var(--t) + var(--r)) no-repeat;
-    mask: linear-gradient(90deg, transparent, #000, transparent) -67% 0 / 40% calc(var(--t) + var(--r)) no-repeat;
-    animation: lattice-dock-sweep-mask 2.4s ease-in-out infinite;
-  }
+  /* Here the sweep has always lit only the inner half of the line. */
+  .lattice-dock__sweep { --out: 0.5px; }
 }
 
 /* ── clip-path: shape() ───────────────────────────────────────────────── */
 
 @supports (clip-path: shape(from 0 0, line to 10px 10px, close)) and (not (border-shape: shape(from 0 0, line to 10px 10px, close))) {
   .lattice-dock .lattice-composer [data-composer-status] { background: transparent; }
-  .lattice-dock .lattice-composer [data-composer-status='active']::after { content: none; }
 
   .lattice-dock__ring {
     inset: 0;
     background: var(--line);
     clip-path: var(--silhouette);
+    --hollow: var(--line-only);
   }
 
   /* 1px in, convex radii 1px smaller and concave radii 1px larger: an even 1px ring. */
@@ -161,13 +241,6 @@
     background: var(--fill);
     clip-path: var(--silhouette);
     transition: background-color 200ms;
-  }
-
-  .lattice-dock:has(.lattice-composer [data-composer-status='active']) .lattice-dock__ring {
-    background:
-      linear-gradient(90deg, transparent, var(--color-accent), transparent) -67% 0 / 40% calc(var(--t) + var(--r)) no-repeat,
-      var(--line);
-    animation: lattice-dock-sweep-bg 2.4s ease-in-out infinite;
   }
 }
 
@@ -221,8 +294,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .lattice-dock { transition: none; }
+  .lattice-chat-column,
+  .lattice-dock:not([data-shared-height]) { transition: none; }
 
-  .lattice-dock__ring,
-  .lattice-dock__ring::after { animation: none !important; }
+  .lattice-dock__sweep::before { content: none; }
 }

@@ -31,8 +31,8 @@ async function startSampling(page: Page) {
     const channel = new MessageChannel();
     channel.port1.onmessage = () => {
       w.samples.push({
-        scrollTop: list.scrollTop,
-        rows: list.querySelectorAll(':scope > [data-message-id]').length,
+        scrollTop: list.scrollTop + list.clientHeight - list.scrollHeight,
+        rows: list.querySelectorAll(':scope > div > [data-message-id]').length,
         anchorTop: w.anchor?.isConnected ? w.anchor.getBoundingClientRect().top : null,
       });
     };
@@ -115,7 +115,7 @@ test.describe('Reading while a tool-heavy reply streams', () => {
     for (let i = 1; i < rows.length; i++) expect(rows[i]).toBeGreaterThanOrEqual(rows[i - 1]);
 
     await page.getByTestId('jump-to-latest').click();
-    await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBe(0);
+    await expect.poll(() => list.evaluate((element) => element.scrollTop + element.clientHeight - element.scrollHeight)).toBe(0);
     await samples(page);
     await page.waitForTimeout(1200);
     // Following again: the end stays in view as rows keep arriving.

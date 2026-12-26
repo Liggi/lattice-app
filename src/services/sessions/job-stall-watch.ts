@@ -36,6 +36,7 @@
 
 import { DatabaseProvider } from '../infrastructure/database-provider.js';
 import { createLogger } from '../infrastructure/logger.js';
+import { jobFailedLine, type JobOwner } from '../../types/job-failed-line.js';
 import { cannotRead, hasStarted, isIndeterminateJob, needsLook, quietSince } from '../../types/job-stall.js';
 import { endedAt, type JobProgress } from './job-progress.js';
 import { processAlive } from './job-count.js';
@@ -54,11 +55,6 @@ const SENDER = 'the server';
 /** A job that last moved longer ago than this is not reported: its stall is old news. */
 const STALE_STALL_MS = 24 * 60 * 60_000;
 
-/** Who reported the job, as the line names it. */
-export type JobOwner =
-  | { kind: 'coordinator' }
-  | { kind: 'worker'; worker: string; task: string; stopped: boolean };
-
 /** The line the coordinator gets. Exported for tests. */
 export function jobStallLine(job: JobProgress, owner: JobOwner, now: number): string {
   const error = cannotRead(job);
@@ -74,18 +70,6 @@ export function jobStallLine(job: JobProgress, owner: JobOwner, now: number): st
   return owner.stopped
     ? `${whose} Its worker has stopped: no turn is running and nothing is armed, so nobody is watching it unless you send it something.`
     : `${whose} Its worker is still running.`;
-}
-
-/** The line the coordinator gets when a job fails. Exported for tests. */
-export function jobFailedLine(job: JobProgress, owner: JobOwner): string {
-  const at = job.total ? ` at ${count(job.done)} of ${count(job.total)}` : '';
-  const how = job.exitCode === 124 ? `timed out${at}` : `ended${at}: ${job.stopped ?? `exit code ${job.exitCode}`}`;
-  const what = `"${job.label}" ${how}`;
-  if (owner.kind === 'coordinator') return `A job you started failed: ${what}. Find out why, then rerun it or mark it failed.`;
-  const whose = `A job in Running failed: ${what}. It was started by ${owner.worker} (${owner.task}).`;
-  return owner.stopped
-    ? `${whose} Its worker has stopped: no turn is running and nothing is armed, so nobody will look into it unless you send it something.`
-    : `${whose} Its worker is still running and has the exit code.`;
 }
 
 /** A failure retried within this long of ending was taken over by its session; the pass runs every minute. */

@@ -269,4 +269,99 @@ describe('SSEClient', () => {
 
     client.stop()
   })
+
+  describe('getting back', () => {
+    const page = Object.assign(new EventTarget(), { hidden: false })
+    const causes: string[] = []
+    let opened: number
+    let online: () => void
+    let client: SSEClient
+    const answers: Array<() => Response | Promise<Response>> = []
+
+    /** A stream that says hello, then stays open until it is aborted. */
+    const stays = (signal: AbortSignal) => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(': ok\n\n'))
+        signal.addEventListener('abort', () => controller.error(new Error('aborted')))
+      },
+    }))
+    const refuses = () => Promise.reject(new TypeError('Failed to fetch'))
+    const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms)
+
+    beforeEach(() => {
+      vi.useFakeTimers()
+      vi.stubGlobal('document', page)
+      const device = new EventTarget()
+      vi.stubGlobal('addEventListener', device.addEventListener.bind(device))
+      vi.stubGlobal('removeEventListener', device.removeEventListener.bind(device))
+      online = () => { device.dispatchEvent(new Event('online')) }
+      page.hidden = false
+      causes.length = 0
+      answers.length = 0
+      opened = 0
+      vi.stubGlobal('fetch', vi.fn((_url: string, { signal }: { signal: AbortSignal }) => (answers.shift() ?? (() => stays(signal)))()))
+      client = new SSEClient({
+        url: 'http://lattice.test/events',
+        onEvent: () => {}, onReset: () => {}, onError: () => {}, getLastSeq: () => 0,
+        onConnected: () => { opened++ },
+        onDisconnected: (cause) => { causes.push(cause) },
+      })
+    })
+    afterEach(() => {
+      client.stop()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    })
+
+    it('says nothing is lost while the first connection opens, and says so when it cannot', async () => {
+      answers.push(refuses)
+      client.start()
+      expect(causes).toEqual([])
+      await tick(0)
+      expect(causes).toEqual(['unreachable'])
+      await tick(1000)
+      expect(opened).toBe(1)
+    })
+
+    it('replaces the connection at once when the device comes back online', async () => {
+      client.start()
+      await tick(0)
+      online()
+      await tick(0)
+      expect(causes).toEqual(['online'])
+      expect(opened).toBe(2)
+    })
+
+    it('stops waiting when the device comes back online, even after giving up', async () => {
+      for (let i = 0; i < 10; i++) answers.push(refuses)
+      client.start()
+      await tick(600_000)
+      expect(fetch).toHaveBeenCalledTimes(10)
+      expect(opened).toBe(0)
+      online()
+      await tick(0)
+      expect(opened).toBe(1)
+    })
+
+    it('replaces a connection that went silent while the page was frozen', async () => {
+      client.start()
+      await tick(0)
+      vi.setSystemTime(Date.now() + 60_000)
+      page.dispatchEvent(new Event('visibilitychange'))
+      await tick(0)
+      expect(causes).toEqual(['woke'])
+      expect(opened).toBe(2)
+    })
+
+    it('gives up on an attempt that never gets an answer', async () => {
+      vi.mocked(fetch).mockImplementationOnce((_url, init) => new Promise((_resolve, reject) => {
+        init!.signal!.addEventListener('abort', () => reject(new Error('aborted')))
+      }))
+      client.start()
+      await tick(25_000)
+      expect(causes).toEqual(['silent'])
+      await tick(1000)
+      expect(opened).toBe(1)
+    })
+  })
 })

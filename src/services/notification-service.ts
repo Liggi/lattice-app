@@ -6,7 +6,7 @@ import { ConversationService } from './sessions/conversation-service.js';
 import { SessionInfoService } from './sessions/session-info-service.js';
 import { InsightsEngine } from './insights/insights-engine.js';
 import { readLastTurnReply } from './sessions/worker-report-delivery.js';
-import { isQuietTurnMarker } from '@/constants/quiet-turn.js';
+import { withoutQuietTurnMarker } from '@/constants/quiet-turn.js';
 
 /** Encrypted push payloads are capped near 4 KB; the body keeps well under it with room for the rest. */
 const MAX_BODY_BYTES = 1500;
@@ -52,9 +52,9 @@ export class NotificationService {
       const conversation = ConversationService.getInstance().getConversation(sessionId);
       if (!conversation || conversation.pickedUpFrom) return;
       if (SessionInfoService.getInstance().getSessionInfoSync(sessionId)?.archived) return;
-      const reply = readLastTurnReply(sessionId);
+      const reply = withoutQuietTurnMarker(readLastTurnReply(sessionId) ?? '');
       // A coordinator's quiet turn ends on a marker Lattice hides: nothing to show the user.
-      if (!reply || isQuietTurnMarker(reply)) return;
+      if (!reply) return;
       const result = await this.send(sessionId, {
         title: await this.sessionTitle(sessionId),
         message: openingParagraph(reply),

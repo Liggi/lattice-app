@@ -495,6 +495,7 @@ export interface SessionInfo {
   slept_at?: string;            // When the user put it to sleep by hand; cleared when its next turn starts
   mcp_servers?: Array<{ name: string; status: string }>; // MCP servers connected at session start
   imported_at?: string;         // ISO timestamp if this session was imported (read-only)
+  unarchived_at?: string;       // ISO timestamp of its latest return from the archive; a trigger writes it (read-only)
   last_turn_usage?: TurnUsage;  // Token usage from the most recent turn
 }
 

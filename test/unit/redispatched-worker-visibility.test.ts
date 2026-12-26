@@ -43,6 +43,8 @@ describe('a worker its coordinator sends more work to', () => {
     conversations.listConversations({ archived: false, limit: 50 })
       .conversations.some(conversation => conversation.conversationId === conversationId);
 
+  const returnedAt = (worker: string): string | undefined => sessionInfo.getSessionInfoBatch([worker]).get(worker)?.unarchived_at;
+
   const createdHidden = (conversationId: string): number | null => {
     const row = DatabaseProvider.getInstance().getDb()
       .prepare('SELECT created_hidden FROM sessions WHERE session_id = ?')
@@ -67,11 +69,14 @@ describe('a worker its coordinator sends more work to', () => {
 
     expect(reopenArchivedWorker(worker)).toBe(true);
     expect(visible(worker)).toBe(true);
+    // Which is how an open page knows them for somebody coming back.
+    expect(returnedAt(worker)).toBeDefined();
   });
 
   it('writes nothing when the worker is not archived, so an ordinary answer is free', async () => {
     const worker = await ordinaryWorker('provider-worker-2');
     expect(reopenArchivedWorker(worker)).toBe(false);
+    expect(returnedAt(worker)).toBeUndefined();
   });
 
   it('stays hidden when it is a fixture created --from a coordinator and --archived', () => {

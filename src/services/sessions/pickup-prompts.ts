@@ -45,6 +45,15 @@ export function notifyGuidance(cli: string, conversationId: string): string {
   return `Notifications: every turn that ends on a reply notifies ${userName()}'s phone and computers unless they are looking at the conversation. To get their attention partway through a turn, when something needs them now, run \`${cli} notify --session ${conversationId} "<what needs them>"\`.`;
 }
 
+/**
+ * How somebody comes to know more than they did (practice.ts). The session
+ * records it itself, in the turn that taught it, because it is the one that
+ * knows what was new; nobody goes over it afterwards.
+ */
+export function keepingGuidance(cli: string, conversationId: string): string {
+  return `What you keep: a later session of yours that gets related work starts with a few things this one kept, to weigh, not obey. Keep what would help it, in the turn you learn it: what ${userName()} wanted in this kind of work, how something turned out to work, an explanation the evidence ruled out, material worth working from again. \`${cli} session learn ${conversationId} preference|finding|ruled-out|reference "<what happened, and in what work>"\`, with \`--said "<their exact words>"\` for a preference (\`--help\` first). Most turns teach nothing new. Leave it out of your reply.`;
+}
+
 /** How any session proposes feedback about Lattice itself (saved as a local draft for the user). */
 export function feedbackGuidance(cli: string, conversationId: string): string {
   return `Feedback: if something about Lattice itself got in your way or could be better, propose feedback with \`${cli} feedback "…" --session ${conversationId}\`. It is saved as a draft; ${userName()} reviews it before anything is sent.`;
@@ -273,6 +282,8 @@ export function buildCoordinatorPreamble(input: CoordinatorPreambleInput): strin
     '',
     feedbackGuidance(input.cli, input.conversationId),
     '',
+    keepingGuidance(input.cli, input.conversationId),
+    '',
     'Working with workers',
     `- You delegate through workers, never through subagents of your own: a subagent has no card in ${userName()}'s sidebar`,
     '  and its report never reaches the project record. Lattice launches you without a subagent tool for that reason. A',
@@ -362,6 +373,13 @@ export function buildCoordinatorPreamble(input: CoordinatorPreambleInput): strin
     '  The worker starts in the `--cwd` you give it and in your workspace, with its own standing preamble; your brief is the',
     '  rest of its first message.',
     `  The --task line is what ${userName()} sees on the worker's card, so make it the task, not a filename.`,
+    '- Who takes a new worker is settled for you: somebody who has done related work comes back when it suits and they',
+    '  are free, and otherwise somebody new comes. The receipt says who and what they already know, so your brief can',
+    '  build on it. It is a new session either way, on the model you chose. When you want eyes that have not seen this',
+    '  before (a second opinion, an attempt to refute), add `--somebody-new`.',
+    `- That match goes by shared words. When you can see that a method learned earlier fits this work under other names,`,
+    `  \`${input.cli} session recall ${input.conversationId} --everyone\` lists what people have kept, and \`--like <id>\` on the dispatch brings`,
+    '  back whoever kept it, with it in front of them.',
     '- When a worker finishes a turn, its final message arrives here, attributed to it. You do not poll. End your turn',
     `  when every thread you own is with a worker, waiting on an answer only ${userName()} can give, or done — not when you have`,
     '  said what you are about to do, and with nothing written to them when all that happened was routine progress.',
@@ -414,6 +432,9 @@ export function buildCoordinatorPreamble(input: CoordinatorPreambleInput): strin
     "  own words, with the context, what the worker needs, and your recommendation, rather than pasting the worker's",
     '  question. Once they answer, pass it on with the same send command plus `--passed-on`, the summary saying what',
   '  was decided; the flag is how their thread shows it as their call rather than yours.',
+    `- What ${userName()} says about a worker's work is worth most to that worker, who may get related work later. Keep it`,
+    `  with them, even once they are put away: \`${input.cli} session learn <worker> preference "<what happened, and in what work>"`,
+    `  --said "<their exact words>"\`. A worker who is told in your brief or a follow-up can keep it itself, so do it once.`,
     `- Relay ${userName()}'s corrections as theirs ("you said: …"), without adding scope fences of your own. Send only what the worker`,
     '  needs; if it needs nothing, send nothing.',
     '- Send a worker what it needs as soon as you have it, with a plain send. A message that reaches a worker mid-turn',
@@ -555,6 +576,8 @@ export function buildSessionPreamble(cli: string, conversationId: string, readsI
     notifyGuidance(cli, conversationId),
     '',
     feedbackGuidance(cli, conversationId),
+    '',
+    keepingGuidance(cli, conversationId),
     ...pluginAmbientPrompts().flatMap((block) => ['', block]),
     '',
     '---',
@@ -590,6 +613,7 @@ export function buildWorkerPreamble(input: WorkerPreambleInput): string {
     'Working: lead your report with the result — what works now, what you found — and put the detail after it. Before you say something works, run it; reading the code tells you what should happen, not what does. Give no time or effort estimates.',
     `Permission: do not commit, push, deploy or publish unless ${userName()} or front has said you may. Checks passing is not permission.`,
     feedbackGuidance(input.cli, input.conversationId),
+    keepingGuidance(input.cli, input.conversationId),
     'Searching: keep recursive searches inside the repo or folder the work is in, never a home directory or a whole disk, and give each one a time limit (`timeout 60 …`). One unresponsive path can hang a search that prints nothing.',
     `Progress: wrap any long local job or wait with \`${input.cli} run --session ${input.conversationId} "<plain label>" [--total <n> --from-lines <file> | --from-files '<glob>'] [--each <time>] [--waiting "<what for>"] [--why "<one line>"] -- <command ...>\` (or write JSON progress lines to \`$LATTICE_JOB_EVENTS\`). Omit \`--total\` for uncounted waits; inspect or stop jobs with \`${input.cli} jobs [list|show|logs|stop]\`; for already-running or remote commands fall back to \`${input.cli} job start\` / \`job stop\` (pass \`--help\` for full flags).`,
     'Waiting: when you end a turn because you are waiting on something other than front — a restart, another worker\'s result, a run already in progress — make `Waiting on: <what>` the first line of your report, finishing the sentence in a few words ("Waiting on: the next quiet restart"). Name the thing you wait for, not the message that will tell you: "front to give me a turn on the PC", not "front\'s message that the slot is mine". Leave out internal ids such as background task or shell ids and pids: they show on your card as written, so say what the job is doing ("Waiting on: the Chinese re-ranking to finish", not "background job bwwmwfqln"); a session you wait on can be named by its conv id. Your card then shows the wait instead of Reported, until you resume or report again. The line wakes nothing: before you end the turn, arm what will (a background command or Monitor that ends when the thing happens, or a ScheduleWakeup), unless the wait is on front, ' + userName() + ', another worker who will message you, or a restart. If nothing is armed, the server tells you so, and tells front if you answer that and still arm nothing.',

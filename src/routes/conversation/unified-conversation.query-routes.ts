@@ -29,8 +29,14 @@ import type { ProjectStateResponse, WorkerCardState, WorkersResponse } from '@/t
 import { profileForRecorded } from '@/constants/coordinator-profiles.js';
 import { coordinatorProfileSettings } from '@/services/sessions/coordinator-defaults.js';
 import { profileRoster } from '@/services/sessions/coordinator-profile-roster.js';
+import { readMessageStretch } from '@/services/sessions/message-stretches.js';
 import { readWorkerActivity, watchPanel } from '@/services/sessions/worker-activity.js';
 import { noteWorkerWaits, readWaitPhrases } from '@/services/sessions/worker-wait-phrase.js';
+import { placesOf } from '@/services/sessions/project-places.js';
+import { peopleHere } from '@/services/sessions/character-book.js';
+import { characterOf } from '@/services/sessions/characters.js';
+import { promote } from '@/services/sessions/promotion.js';
+import { placeInScenes } from '@/services/sessions/worker-stations.js';
 import { readWorkerRuntime } from '@/services/sessions/worker-runtime.js';
 import { archiveFinishedWorkers } from '@/services/sessions/worker-auto-archive.js';
 import { appendProjectNote, readProjectState } from '@/services/sessions/project-state.js';
@@ -47,7 +53,7 @@ import { moveThread, moveWorker, ProjectMoveError } from '@/services/sessions/pr
 import { dismissThread, DismissalError, parkThread, restoreThread } from '@/services/sessions/thread-dismissal.js';
 import { holdReply, HeldReplyError, repliesOf, undoReply } from '@/services/sessions/held-replies.js';
 import type { ReplyTarget } from '@/types/held-replies.js';
-import { isFromLatticePage } from '@/middleware/trusted-origin.js';
+import { isFromLatticePage, requireTrustedOrigin } from '@/middleware/trusted-origin.js';
 import { senderIdentities, sessionReferences } from '@/services/sessions/sender-identity.js';
 import { readConversationOutputs } from '@/services/sessions/conversation-outputs.js';
 import { sessionTopic } from '@/services/sessions/session-topic.js';
@@ -264,6 +270,9 @@ export function registerUnifiedConversationQueryRoutes(
       includeIdentityImage,
     });
     listMark('sessionInfoBatch');
+    // Archived ones are given a place when somebody opens them.
+    const places = placesOf(conversations.filter(({ conversationId }) => sessionInfoById.get(conversationId)?.archived === false).map(({ conversationId }) => conversationId));
+    listMark('places');
 
     // Enrich with session metadata (name, insights, status)
     const enriched = conversations.map(conv => {
@@ -330,6 +339,7 @@ export function registerUnifiedConversationQueryRoutes(
         // Workers render under their coordinator in the sidebar, not as peers.
         pickedUpFrom: conv.pickedUpFrom,
         coordinator: conv.coordinator,
+        place: places.get(conv.conversationId),
       };
     });
 
@@ -443,6 +453,20 @@ export function registerUnifiedConversationQueryRoutes(
   });
 
   // ==========================================================================
+  // GET /:conversationId/since — What was said and decided in a project since
+  // the user last wrote, or with `?before=` in the stretch that came before.
+  // ==========================================================================
+  router.get('/:conversationId/since', (req: RequestWithRequestId, res) => {
+    const { conversationId } = req.params;
+    if (!conversationService.getConversation(conversationId)) {
+      res.status(404).json({ error: 'Conversation not found' });
+      return;
+    }
+    const before = Number(req.query.before);
+    res.json(readMessageStretch(conversationId, before > 0 ? before : undefined));
+  });
+
+  // ==========================================================================
   // GET /:conversationId/workers — Workers this coordinator dispatched, with
   // their current phase, folded from the coordinator's full event log. The
   // client's live event window may not reach back to a dispatch, so the
@@ -491,11 +515,13 @@ export function registerUnifiedConversationQueryRoutes(
         history,
       )
       : { roster: null, roles: new Map<string, { label: string; chiefOfStaff: boolean }>() };
+    const returnedAt = (worker: string): number | null => Date.parse(workerInfo.get(worker)?.unarchived_at ?? '') || null;
     const workers: WorkerCardState[] = states.map((state) => ({
       ...state,
       contextTokens: conversationContextTokens(state.worker),
       contextLimitTokens: autoCompactThresholdTokens(state.model, state.provider),
       archived: Boolean(workerInfo.get(state.worker)?.archived),
+      returnedAt: returnedAt(state.worker),
       reportReached: reached.get(state.worker) ?? false,
       runtime: runtimes.get(state.worker) ?? 'unknown',
       // An idle worker with something in its inbox is about to run again, so
@@ -518,6 +544,8 @@ export function registerUnifiedConversationQueryRoutes(
       waitPhrase: waitPhrases.get(state.worker) ?? null,
       ...(roles.has(state.worker) ? { role: roles.get(state.worker) } : {}),
     }));
+    const stations = placeInScenes(conversationId, workers);
+    for (const worker of workers) worker.station = stations.get(worker.worker) ?? null;
     const project = coordinator ? readProjectState(conversationId) : null;
     // Names for the sessions that have written to this one, so a message from
     // another session says who sent it rather than showing its id. Served
@@ -527,6 +555,9 @@ export function registerUnifiedConversationQueryRoutes(
       workers,
       history,
       project,
+      place: placesOf([conversationId], { seat: true }).get(conversationId) ?? null,
+      character: characterOf(conversationId),
+      people: peopleHere(conversationId, workers.filter((worker) => !worker.archived).map((worker) => worker.worker)),
       ...(project ? { repliedAt: Object.fromEntries(repliesOf(conversationId)) } : {}),
       senders: senderIdentities(conversationId),
       // Names for the other sessions the wait lines mention by id, so a wait
@@ -541,6 +572,21 @@ export function registerUnifiedConversationQueryRoutes(
       ...(roster ? { profile: roster } : {}),
     } satisfies WorkersResponse);
   }));
+
+  // Who the conversation is with (types/character.ts), and making a solo
+  // session a project with the same person in charge of it (promotion.ts).
+  router.get('/:conversationId/character', (req: RequestWithRequestId, res) => {
+    const { conversationId } = req.params;
+    if (!conversationService.getConversation(conversationId)) {
+      res.status(404).json({ error: 'Conversation not found' });
+      return;
+    }
+    res.json({ character: characterOf(conversationId) });
+  });
+  router.post('/:conversationId/promote', requireTrustedOrigin, (req: RequestWithRequestId, res) => {
+    const result = promote(req.params.conversationId);
+    res.status(result.status !== 'refused' ? 200 : result.code === 'not-found' ? 404 : 409).json(result);
+  });
 
   // ==========================================================================
   // GET /:conversationId/project — the coordinator's noted project state

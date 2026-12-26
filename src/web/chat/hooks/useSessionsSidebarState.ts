@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react';
+import { usePagePart } from '../navigation/shortcuts';
 
 const STORAGE_KEY = 'crossSessionSidebarOpen';
 const DESKTOP_MIN_WIDTH = 768;
@@ -56,6 +57,8 @@ export function useSessionsSidebarState(): {
       return next;
     });
   }, []);
+
+  usePagePart('sidebar', sidebarOpen, toggleSidebar);
 
   return { sidebarOpen, openSidebar, closeSidebar, toggleSidebar };
 }

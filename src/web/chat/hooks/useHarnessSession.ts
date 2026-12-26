@@ -3,9 +3,10 @@
  * transforms and concerns (messages, status mapping, event grouping).
  */
 
-import { useMemo, useEffect, useRef } from 'react';
+import { createFragmentJoiner } from '../utils/join-fragments';
+import { useMemo, useEffect, useRef, useState } from 'react';
 import { useSession } from '@liggi/agent-ui-harness/client';
-import type { ActionTraceEntry, HydrationPhase } from '@liggi/agent-ui-harness/client';
+import type { ActionTraceEntry, DisconnectCause, HydrationPhase } from '@liggi/agent-ui-harness/client';
 import type {
   ContextCompactionData,
   InputSentData,
@@ -30,6 +31,7 @@ import { FEEDBACK_PROPOSED_EVENT, type FeedbackProposedData } from '@/types/feed
 import { EXPLAIN_ASKED_EVENT, concealOpenExplainReasoning, foldExplains, type ExplainAskedData, type ExplainState } from '@/types/explain';
 import { DECISION_ANSWERED_EVENT, DECISION_ASKED_EVENT, foldDecisions, placeDecisionsAtTurnEnd, shownLatestDecision, shownOpenDecision, withdrawnDecisionAnswers, type DecisionAnsweredData, type ShownDecision, type ShownOpenDecision, type DecisionAskedData, type ThreadDecisions } from '@/types/decisions';
 import { foldHeldReplies, repliedAt, type HeldReply } from '@/types/held-replies';
+import { withoutQuietTurnMarker } from '@/constants/quiet-turn';
 import {
   isWorkerEventType,
   isWorkerInput,
@@ -70,12 +72,18 @@ export interface PendingInput extends PendingMessage {
 // ---- Public interface ----
 
 export interface UseHarnessSessionReturn {
+  /** The loaded events themselves, for a view that draws from them directly. */
+  events: SessionEvent[];
   status: 'idle' | 'initializing' | 'streaming' | 'stopping';
   activity: Activity;
   connected: boolean;
+  /** Why there is no connection, once one was lost or could not be opened. Null while the first is still opening. */
+  lost: DisconnectCause | null;
   /** Hydration phase — see the HydrationPhase type in the harness. Consumers
    *  should treat messages arriving during 'hydrating' as catch-up, not live. */
   hydrationPhase: HydrationPhase;
+  /** Everything there was when this page connected is in `events`; `ready` can come before that, from this page's cache. */
+  caughtUp: boolean;
   /** Whether the CLI process is alive (derived from events, not SSE transport). */
   processAlive: boolean;
   error: string | null;
@@ -122,6 +130,8 @@ export interface UseHarnessSessionReturn {
   lastWorkerEventSeq: number | null;
   /** Seq of the newest event in the window; null before any has arrived. */
   lastEventSeq: number | null;
+  /** How many events the window holds. */
+  loadedCount: number;
   /** Seq of the oldest event in the window; null before any has arrived. */
   firstEventSeq: number | null;
   /** The user's emoji reactions, by the id of the message they are on. */
@@ -166,13 +176,17 @@ export function useHarnessSession(
 ): UseHarnessSessionReturn {
   const baseUrl = options?.baseUrl ?? '/api/harness';
 
-  const { status, activity, events, connected, hydrationPhase, processAlive, usage, error, send, compact, stop, reconnect, injectEvent, fetchHistory, releaseHistory, actionTrace } = useSession(
+  const { status, activity, events: loaded, connected, lost, hydrationPhase, caughtUp, processAlive, usage, error, send, compact, stop, reconnect, injectEvent, fetchHistory, releaseHistory, actionTrace } = useSession(
     conversationId,
     {
       baseUrl,
       onEvent: (_event) => {},
     },
   );
+
+  // What the thread is worked out from. The loaded events are as they came, for what counts or times them.
+  const [joinFragments] = useState(createFragmentJoiner);
+  const events = useMemo(() => joinFragments(loaded), [joinFragments, loaded]);
 
   const inbox = useMemo(() => foldInbox(events), [events]);
   // The user's reactions, by message id. A reaction is logged after the message
@@ -262,11 +276,11 @@ export function useHarnessSession(
   // scopes replay to include the previous turn boundary, so this finds it.
   // For sessions still on their first turn (no boundary yet), fall back to the
   // first event's timestamp. Null when status is idle.
-  const serverClockLead = useServerClockLead(events);
+  const serverClockLead = useServerClockLead(loaded);
   const activeStartTime = useMemo(() => {
-    const start = deriveActiveStartTime(events, latticeStatus);
+    const start = deriveActiveStartTime(loaded, latticeStatus);
     return start === null ? null : start - serverClockLead;
-  }, [events, latticeStatus, serverClockLead]);
+  }, [loaded, latticeStatus, serverClockLead]);
 
   // ---- Hydration trace (mobile cold-load / SSE-reconnect diagnostic) ----
   //
@@ -281,9 +295,9 @@ export function useHarnessSession(
     hydrationPhase,
     connected,
     processAlive,
-    eventCount: events.length,
-    lastEventSeq: events.length > 0 ? events[events.length - 1].seq : null,
-    lastEventType: events.length > 0 ? events[events.length - 1].type : null,
+    eventCount: loaded.length,
+    lastEventSeq: loaded.length > 0 ? loaded[loaded.length - 1].seq : null,
+    lastEventType: loaded.length > 0 ? loaded[loaded.length - 1].type : null,
   });
 
   // Expose a debug snapshot on window for devtools investigations.
@@ -311,9 +325,9 @@ export function useHarnessSession(
       pendingWork,
       sessionModel,
       sessionModelFallback,
-      eventCount: events.length,
-      lastEventSeq: events.length > 0 ? events[events.length - 1].seq : null,
-      lastEventType: events.length > 0 ? events[events.length - 1].type : null,
+      eventCount: loaded.length,
+      lastEventSeq: loaded.length > 0 ? loaded[loaded.length - 1].seq : null,
+      lastEventType: loaded.length > 0 ? loaded[loaded.length - 1].type : null,
       actionTrace: actionTrace.slice(-40),
       updatedAt: new Date().toISOString(),
     };
@@ -327,15 +341,18 @@ export function useHarnessSession(
     pendingWork,
     sessionModel,
     sessionModelFallback,
-    events,
+    loaded,
     actionTrace,
   ]);
 
   return {
+    events: loaded,
     status: latticeStatus,
     activity,
     connected,
+    lost,
     hydrationPhase,
+    caughtUp,
     processAlive,
     error,
     messages,
@@ -354,8 +371,9 @@ export function useHarnessSession(
     pendingMessages,
     actionTrace,
     lastWorkerEventSeq,
-    lastEventSeq: events.length > 0 ? events[events.length - 1].seq : null,
-    firstEventSeq: events[0]?.seq ?? null,
+    lastEventSeq: loaded.length > 0 ? loaded[loaded.length - 1].seq : null,
+    loadedCount: loaded.length,
+    firstEventSeq: loaded[0]?.seq ?? null,
     reactions,
     agentReactions,
     decisions,
@@ -666,7 +684,12 @@ export function eventsToRenderItems(
     }
   }
 
-  return { renderItems: items, childrenMessages };
+  const renderItems = items.flatMap((item): RenderItem[] => {
+    if (item.kind !== 'message') return [item];
+    const message = withoutQuietMarker(item.message);
+    return message ? [{ ...item, message }] : [];
+  });
+  return { renderItems, childrenMessages };
 }
 
 /** The first image a tool result carries, as an `<img>` src: by URL as served, or inline base64. */
@@ -1162,7 +1185,25 @@ export function eventsToMessages(
   for (const event of events) {
     coalescer.onEvent(event, eventToMessage(event, providerBySeq, reportSummaries));
   }
-  return messages;
+  return messages.flatMap((message) => withoutQuietMarker(message) ?? []);
+}
+
+/**
+ * A message as the user should see it, for Chat and the scenes alike; null when a quiet turn's marker was all it had.
+ * It takes whole messages because Codex writes the marker in two pieces.
+ */
+function withoutQuietMarker(message: ChatMessage): ChatMessage | null {
+  if (message.type !== 'assistant' || typeof message.content === 'string') return message;
+  let changed = false;
+  const content = message.content.flatMap((block): DisplayContentBlock[] => {
+    if (block.type !== 'text' || typeof block.text !== 'string') return [block];
+    const text = withoutQuietTurnMarker(block.text);
+    if (text === block.text) return [block];
+    changed = true;
+    return text ? [{ ...block, text }] : [];
+  });
+  if (!changed) return message;
+  return content.length > 0 ? { ...message, content } : null;
 }
 
 function toDisplayBlock(block: Record<string, unknown>): DisplayContentBlock | null {

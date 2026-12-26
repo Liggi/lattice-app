@@ -141,9 +141,10 @@ export class ApiCore {
         keepalive,
       });
 
-      clearTimeout(timeoutId);
-
       const data = await response.json() as T;
+
+      // Not before the body is in: one that stalled left its caller waiting for good.
+      clearTimeout(timeoutId);
 
       if (!response.ok) {
         const apiError = data as ApiError;

@@ -1,0 +1,108 @@
+/* Since your message: over the lower part of a scene for the list, and the whole of it to read. */
+.lattice-chat-column:has(> .since) { container: since / size; }
+.since {
+  --shade: 20 20 33;
+  --ice: #91e8fc;
+  --gold: #ffe6ac;
+  --rule: #e9e3ff20;
+  --color-fg: #fffaf6; --color-fg-2: #c5c2ce; --color-fg-3: #a6a3b4;
+  --color-surface: rgb(255 255 255 / .095); --color-surface-2: rgb(255 255 255 / .13); --color-line: var(--rule); --color-line-2: #e9e3ff30;
+  --color-bg: rgb(24 23 33); --color-bg-2: rgb(var(--shade));
+  position: absolute; inset: 0 0 105px; z-index: 8;
+  display: flex; flex-direction: column; align-items: center; justify-content: flex-end;
+  color: var(--color-fg); font-size: 14px; line-height: 1.45; pointer-events: none;
+}
+.since[data-world='moon'] { --shade: 14 19 42; --rule: #cedaff24; --color-fg: #fafbff; --color-fg-2: #c2cbe2; --color-fg-3: #a2b0ce; --color-bg: rgb(19 25 48); }
+.since > * { pointer-events: auto; }
+.since button { text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+.since button:focus-visible { outline: 2px solid var(--ice); outline-offset: -2px; border-radius: 6px; }
+.since time { color: var(--color-fg-3); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.since svg { flex: none; }
+.since-pixel { display: block; flex: none; image-rendering: pixelated; }
+
+.since-open { display: flex; align-items: center; gap: 9px; min-height: 42px; margin-bottom: 4px; padding: 7px 13px; border: 1px solid var(--rule); border-radius: 16px; background: rgb(var(--shade) / .92); }
+.since-open b { color: var(--ice); font-weight: 520; }
+.since-jobs { display: flex; align-items: center; gap: 7px; margin-left: 3px; padding-left: 12px; border-left: 1px solid var(--color-line-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (min-width: 768px) { .since-jobs[data-beside] { display: none; } }
+/* On a phone the count and the names are in the list, a tap away, so that this stays one line. */
+.since-title { white-space: nowrap; }
+.since-job-name, .since-job-count { display: none; }
+.since-job-name { white-space: normal; overflow-wrap: anywhere; }
+@container since (max-width: 699px) { .since-jobs > .job-sheets ~ .job-sheets { display: none; } }
+@container since (min-width: 700px) { .since-job-name, .since-job-count { display: inline; } .since-job-share { display: none; } }
+@container since (max-width: 350px) { .since-title { white-space: normal; } }
+.since-open { max-width: min(736px, 100% - 32px); }
+.since-open > svg, .since-open > b, .since-jobs > .job-sheets { flex: none; }
+/* It makes way for a worker's card, which can reach down to where it is, and waits a moment before coming back so that going from one worker to the next doesn't flash it. */
+.since-open { transition: opacity .15s .25s; }
+.lattice-chat-column:has(.scene-card) .since-open:not(:focus-visible) { opacity: 0; pointer-events: none; transition-delay: 0s; }
+
+/* The picture goes down into the shade behind the words, and stays dark behind the reply box. */
+.since-column { position: relative; display: flex; flex-direction: column; width: min(736px, 100% - 32px); min-height: 0; max-height: 100%; }
+.since[data-page='lines'] .since-column { max-height: calc(100% - 64px); }
+.since[data-page='read'] .since-column { height: 100%; }
+@property --reach { syntax: '<length>'; inherits: true; initial-value: 105px; }
+.since-column { transition: --reach .15s; }
+.since-column::before { content: ''; position: absolute; z-index: -1; inset: -105px calc(50% - 50cqw) -240px; background: linear-gradient(transparent calc(105px - var(--reach)), rgb(var(--shade) / .9) calc(105px - var(--reach) * .095), rgb(var(--shade) / .98) 170px, rgb(var(--shade)) 100%); pointer-events: none; }
+/* A worker's card stands above the list, clear of its shade (LIST_SHADE in SceneView.tsx). A long list gives up its last lines meanwhile: a card with a two-line task and a job is 207px tall, and needs 244px with the shade and its margins. */
+.lattice-chat-column:has(> .scene .scene-card[data-pinned]) > .since[data-page='lines'] > .since-column { --reach: 24px; max-height: min(100% - 64px, max(40%, 100% - 244px)); }
+.since[data-page='read'] .since-column::before { inset: 0 calc(50% - 50cqw) -240px; background: rgb(var(--shade) / .975); }
+.lattice-chat-column > .since[data-page] ~ .lattice-chat-footer .lattice-dock { --fill: rgb(255 255 255 / .07); --line: #e9e3ff28; }
+
+.since-bar { display: flex; flex: none; align-items: center; gap: 14px; min-height: 54px; }
+.since-bar > strong { font-size: 17px; font-weight: 580; letter-spacing: -.35px; }
+.since-bar > :nth-child(2) { margin-left: auto; }
+.since-action, .since-icon, .since-new { display: flex; align-items: center; gap: 7px; min-height: 42px; color: var(--color-fg-2); font-size: 13px; font-weight: 480; }
+.since-action:hover, .since-icon:hover, .since-name:hover, .since-time:hover time { color: var(--color-fg); }
+.since-icon { justify-content: center; min-width: 32px; }
+.since-new { flex: none; justify-content: center; padding: 10px 0; border-top: 1px solid var(--rule); color: var(--ice); font-weight: 520; }
+.since-question { display: flex; flex: none; align-items: center; gap: 12px; min-height: 58px; padding: 11px 0; border-top: 1px solid var(--rule); color: #ffda78; }
+.since-question strong { flex: 1; font-size: 16px; font-weight: 555; letter-spacing: -.25px; overflow-wrap: anywhere; }
+.since-question small { display: block; color: var(--color-fg-2); font-size: 13px; font-weight: 430; letter-spacing: 0; }
+
+.since-scroll { min-height: 0; overflow: auto; overflow-anchor: none; overscroll-behavior: contain; scrollbar-color: #ffffff22 transparent; scrollbar-width: thin; outline: none; }
+.since-lines { margin-inline: -14px; padding: 0 14px 6px; }
+/* How many in a row are new, over the first of them. */
+.since-fresh { display: flex; align-items: center; gap: 10px; height: 50px; color: var(--ice); font-size: 12px; font-weight: 550; line-height: 1; white-space: nowrap; }
+.since-fresh::before, .since-fresh::after { content: ''; flex: 1; height: 1px; background: color-mix(in srgb, var(--ice) 55%, transparent); }
+.since-earlier { min-height: 34px; }
+.since-day { display: flex; align-items: center; gap: 14px; margin: 8px 0; color: var(--color-fg-3); font-size: 12px; }
+.since-day::after { content: ''; flex: 1; height: 1px; background: var(--rule); }
+.since-start { display: flex; align-items: baseline; gap: 16px; margin: 1px 0 10px; }
+.since-start .since-words { flex: 1; min-width: 0; }
+.since-start [data-testid='user-message'] { justify-content: flex-start; }
+.since-start [data-testid='user-message'] > div { max-width: 100%; }
+.since-line { display: grid; grid-template-columns: 34px 29px 1fr 16px; gap: 13px; align-items: center; width: calc(100% + 18px); min-height: 44px; margin-inline: -9px; padding: 6px 9px; font-size: 15px; }
+.since-line:hover .since-said { color: #fff; }
+.since-line > svg, .since-who svg { color: var(--color-fg-3); }
+.since-who { display: grid; place-items: center; }
+.since-who svg.since-trouble { color: #ff9a91; }
+.since-line[data-kind='answer'] .since-who svg { color: #95d9c0; }
+.since-said { position: relative; overflow-wrap: anywhere; }
+.since-said small { display: block; color: var(--color-fg-2); font-size: 13px; }
+.since-working { margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--rule); }
+.since-job { padding-left: 89px; padding-right: 29px; }
+.since-job > button { width: calc(100% + .75rem); }
+.since-running { display: grid; grid-template-columns: 34px 29px 1fr; gap: 13px; align-items: center; padding: 3px 0; }
+.since-running > .since-who { grid-column: 2; }
+.since-running .since-job { padding-left: 0; }
+.since-working h3 { color: var(--color-fg-2); font-size: 13px; font-weight: 520; }
+
+/* It reaches into the margin beside the words, where the mark of a side question goes. */
+.since-read { flex: 1; margin-right: -16px; padding: 1px 16px 0 0; background: linear-gradient(var(--rule), var(--rule)) 0 0 / calc(100% - 16px) 1px no-repeat; }
+.since-entry { padding: 7px 0 12px; }
+.since-entry > header { display: flex; align-items: center; gap: 8px; margin-bottom: 3px; color: var(--gold); font-size: 13px; }
+.since-entry > header b, .since-name { min-width: 0; color: var(--gold); font-weight: 520; overflow-wrap: anywhere; }
+.since-entry > header .since-pixel { margin-left: -4px; }
+.since-entry[data-by='you'] > header { justify-content: flex-end; }
+.since-time { align-self: stretch; padding: 5px 2px; }
+.since-words { font-size: 15px; }
+.since-words .prose { color: inherit; font-size: 15px; line-height: 1.58; }
+.since-words .prose strong { color: var(--color-fg); font-weight: 595; }
+.since-words [data-testid='user-message'] { margin: 0; }
+.since-words [data-testid='user-message'] .bg-surface { background: rgb(158 176 222 / .16); }
+/* The room Chat keeps under a message for its copy button is most of the space there is between two here. */
+@media (min-width: 640px) and (pointer: fine) {
+  .since-words [data-testid='message-actions'] { margin-bottom: -16px; }
+  .since-words [data-testid='message-toolbar'] { right: 0; }
+}

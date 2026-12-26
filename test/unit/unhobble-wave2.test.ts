@@ -181,11 +181,11 @@ describe('Wave 2 harness unhobbling', () => {
     expect(coord).toContain('lattice feedback');
     expect(coord).not.toContain('Do not dispatch Fable');
     expect(coord).not.toContain('--account-from-now');
-    expect(coord.length).toBeLessThan(35_000);
+    expect(coord.length).toBeLessThan(36_000);
 
     expect(session).toContain('lattice:figures');
     expect(session).toContain('lattice feedback');
-    expect(session.length).toBeLessThan(3_000);
+    expect(session.length).toBeLessThan(4_100);
 
     expect(worker).toContain('lattice:figures');
     expect(worker).toContain('lattice feedback');

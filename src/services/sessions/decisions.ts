@@ -44,6 +44,7 @@ import { readWorkerStates } from './worker-events.js';
 import { enqueueInboxItem, withdrawInboxItem } from './session-inbox.js';
 import { handOverNow } from './immediate-delivery.js';
 import { UserName } from '../user-profile.js';
+import { SERVER_NOTE_END, SERVER_NOTE_PREFIX } from '../../types/worker-events.js';
 import { noteUserSent } from './project-needs-you.js';
 import { noteInboxChanged, noteStatusChanged } from './session-status-changes.js';
 import { decisionsIn, openDecision } from './open-decision.js';
@@ -660,4 +661,10 @@ export function settleOpenDecision(manager: SessionManager, threadId: string): v
   if (!open) return;
   appendCustomHarnessEvent(manager, threadId, DECISION_SETTLED_EVENT, { id: open.asked.id });
   noteInboxChanged(threadId);
+}
+
+/** Goes in front of a message the user sent about an open card without answering it, so that a "yes" in it isn't taken for the answer. */
+export function stillAskingNote(question: string): string {
+  return `${SERVER_NOTE_PREFIX} ${UserName()} is talking about your question "${question}", which is still open. This message is not the answer to it: `
+    + `${UserName()} answers on the card. Reply to what it says, and don't act on the choice yet. The card stays up as it is, so ask again only if the question itself has changed.]\n${SERVER_NOTE_END}\n`;
 }

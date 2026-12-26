@@ -81,7 +81,7 @@ describe('pluginInboxItem with a thread and working state', () => {
     expect(working.priority).toBe(false);
     expect(working.priorityReason).toBeUndefined();
     const feed = buildInboxFeed({
-      now: NOW, conversations: [], openDecision: () => null, project: () => null, workers: () => [], failure: () => null, shipping: () => null,
+      now: NOW, conversations: [], openDecisions: () => [], project: () => null, workers: () => [], failure: () => null, shipping: () => null,
       pluginItems: [working, pluginInboxItem('taskboard-inbox', other)],
     });
     expect(feed.priorityCount).toBe(1);

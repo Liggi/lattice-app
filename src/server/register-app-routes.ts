@@ -18,6 +18,8 @@ import { createInsightsRoutes } from '@/routes/insights/insights.routes.js';
 import { createTeamsRoutes } from '@/routes/teams.routes.js';
 import { createInboxRoutes } from '@/routes/inbox.routes.js';
 import { createAnnotationRoutes } from '@/routes/annotations.routes.js';
+import { createCharacterRoutes } from '@/routes/characters.routes.js';
+import { createPracticeRoutes } from '@/routes/session/practice.routes.js';
 import { createJobsRoutes } from '@/routes/jobs.routes.js';
 import { createNotificationRoutes } from '@/routes/system/notifications.routes.js';
 import { createFeedbackRoutes } from '@/routes/system/feedback.routes.js';
@@ -152,6 +154,8 @@ export function registerAppRoutes(deps: RegisterAppRoutesDeps): void {
   app.use('/api/inbox', createInboxRoutes());
   app.use('/api/annotations', createAnnotationRoutes());
   app.use('/api/jobs', createJobsRoutes());
+  app.use('/api/practice', createPracticeRoutes());
+  app.use('/api/characters', createCharacterRoutes());
 
   // Learning map — agent write path for typed article nodes.
   // See docs/learning-map-api.md.

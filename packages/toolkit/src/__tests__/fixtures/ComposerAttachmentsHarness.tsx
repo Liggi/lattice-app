@@ -53,3 +53,25 @@ export function ComposerSessionSwitchHarness(): React.JSX.Element {
     </div>
   );
 }
+
+/**
+ * Two sessions whose sends stay open until answered. Each answer goes to the
+ * oldest send still waiting.
+ */
+export function ComposerHeldSendHarness(): React.JSX.Element {
+  const [sessionId, setSessionId] = useState('session-a');
+  const [waiting] = useState<Array<(accepted: boolean) => void>>([]);
+
+  return (
+    <div className="dark bg-zinc-950 p-3" style={{ width: 360 }}>
+      <button onClick={() => setSessionId('session-a')}>Open A</button>
+      <button onClick={() => setSessionId('session-b')}>Open B</button>
+      <button onClick={() => waiting.shift()?.(false)}>Refuse</button>
+      <button onClick={() => waiting.shift()?.(true)}>Accept</button>
+      <Composer
+        key={sessionId}
+        core={{ sessionId, onSubmit: () => new Promise<boolean>((resolve) => waiting.push(resolve)) }}
+      />
+    </div>
+  );
+}

@@ -1,8 +1,10 @@
 import { type JSX, createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { X } from 'lucide-react';
 import { DecisionCard } from '@liggi/agent-ui-toolkit';
 import { isOpenDecision, type DecisionAskedData, type DecisionState, type ThreadDecisions } from '@/types/decisions';
 import { usePlugins } from '../../plugins/PluginsContext';
 import { ErrorBoundary } from '../ErrorBoundary';
+import { ArtifactBlock, ContextBlock, MetricsBlock } from '../Inbox/InboxActions';
 
 /** Told whether an open card is in sight in the chat, so its question can be kept in reach when it is not. */
 type OnCardInSight = (decisionId: string, inSight: boolean) => void;
@@ -53,6 +55,12 @@ export function useWithdrawnAnswers(): ReadonlySet<string> {
   return useContext(DecisionsContext)?.decisions.withdrawnAnswers ?? NONE;
 }
 
+/** Whether a question still takes an answer. */
+export function useStillAsked(id: string | undefined): boolean {
+  const state = useContext(DecisionsContext)?.decisions.byId.get(id ?? '');
+  return Boolean(state && isOpenDecision(state));
+}
+
 async function postAnswer(sessionId: string, decisionId: string, answer: string, edit?: string): Promise<void> {
   const response = await fetch(`/api/harness/${encodeURIComponent(sessionId)}/decisions/${encodeURIComponent(decisionId)}/answer`, {
     method: 'POST',
@@ -95,8 +103,13 @@ function closedLabel(state: DecisionState | undefined): string | undefined {
  * answer can be changed from the card. An open card can be dismissed
  * without answering, as it can from the strip above the composer and the
  * panel's Needs you row.
+ *
+ * A question asked with pictures shows them above its options, with the
+ * context the Inbox gives. Chat opens at the end of the card, so the pictures
+ * go next to the options, as in the Inbox. A scene opens at its start with
+ * room for little else, so there they go first (`picturesFirst`).
  */
-export function DecisionAskCard({ decision }: { decision: DecisionAskedData }): JSX.Element {
+export function DecisionAskCard({ decision, picturesFirst }: { decision: DecisionAskedData; picturesFirst?: boolean }): JSX.Element {
   const context = useContext(DecisionsContext);
   const state = context?.decisions.byId.get(decision.id);
   const questions = [{
@@ -127,13 +140,43 @@ export function DecisionAskCard({ decision }: { decision: DecisionAskedData }): 
     ? () => dismissQuestion(sessionId, decision.id).catch((err: unknown) => console.error('Dismissing the question failed:', err))
     : undefined;
 
+  // A normal chat message settles an open question. Keep it in sight for
+  // the composer dock, but leave free-text entry to the composer.
+  if (open && !decision.action && decision.options.length === 0) {
+    return (
+      <div ref={sightRef} className="flex items-start gap-2">
+        <div className="min-w-0 flex-1 whitespace-pre-wrap break-words text-[15px] leading-relaxed">
+          <p>{decision.question}</p>
+          {decision.detail && <p className="mt-2">{decision.detail}</p>}
+          <p className="mt-1 text-sm text-muted-foreground">Type your answer in the reply box</p>
+        </div>
+        {onDismiss && (
+          <button type="button" onClick={onDismiss} aria-label="Dismiss the question" title="Dismiss" className="p-1 rounded text-muted-foreground hover:bg-black/5 dark:hover:bg-white/10">
+            <X size={14} />
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  const pictures = decision.artifact?.images?.length ? decision.artifact : undefined;
+
   return (
     <div ref={sightRef}>
       <DecisionCard
+        draftKey={decision.id}
         questions={questions}
         answered={state?.answer != null || state?.settled ? {} : undefined}
         closed={closedLabel(state)}
         canChange={state?.latest && state.answer != null && !state.actionRan}
+        material={pictures && (
+          <div className="flex flex-col gap-3">
+            {picturesFirst && <ArtifactBlock artifact={pictures} inRow />}
+            <ContextBlock bullets={decision.context} />
+            <MetricsBlock metrics={decision.metrics} />
+            {!picturesFirst && <ArtifactBlock artifact={pictures} inRow />}
+          </div>
+        )}
         onAnswer={onAnswer}
         onDismiss={onDismiss}
         held={state?.held && sessionId ? { answer: state.held.answer, onUndo: () => undoHeld(sessionId, state.held!.id) } : undefined}

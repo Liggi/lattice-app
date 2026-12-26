@@ -462,6 +462,23 @@ function buildProfileChangeBlock(conversationId: string, workingDirectory: strin
   ], SERVER_NOTE_END);
 }
 
+/** The coordinator's preamble, for a solo session made a project (promotion.ts) since its last input. */
+function buildPromotionBlock(conversationId: string, workingDirectory: string): string {
+  const promotedAt = ConversationService.getInstance().getPromotedAt(conversationId);
+  if (promotedAt === null) return '';
+  for (const event of iterateEventsNewestFirst(conversationId, ['input:sent'])) {
+    if ((event.data as { source?: string }).source === 'command') continue;
+    if (event.timestamp > promotedAt) return '';
+    break;
+  }
+  return buildCoordinatorRestoreBlock(conversationId, workingDirectory, getEvents(conversationId), [
+    `${SERVER_NOTE_PREFIX} ${userName()} has made this session a project, and you are now its coordinator. It is the same conversation:`,
+    'what was said, agreed and done in it still stands, and you carry on with it. Below is your standing preamble as a',
+    'coordinator, which holds where it differs from what you were given before. The project record starts empty, so note',
+    'the outcome and any decisions already agreed here. The message after the end marker is the one to act on.]',
+  ], SERVER_NOTE_END);
+}
+
 /**
  * The block to put in front of a conversation's next input after it
  * compacted: a coordinator gets its preamble, roster and project state; a
@@ -473,7 +490,8 @@ export function buildCoordinatorRestore(conversationId: string): string {
   const conversation = ConversationService.getInstance().getConversation(conversationId);
   if (!conversation) return '';
   if (!compactedNewestFirst(iterateEventsNewestFirst(conversationId, ['input:sent', 'turn:end']))) {
-    return conversation.coordinator ? buildProfileChangeBlock(conversationId, conversation.workingDirectory) : '';
+    if (!conversation.coordinator) return '';
+    return buildPromotionBlock(conversationId, conversation.workingDirectory) || buildProfileChangeBlock(conversationId, conversation.workingDirectory);
   }
   const events = getEvents(conversationId);
 

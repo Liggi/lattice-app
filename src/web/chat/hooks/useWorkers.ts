@@ -19,10 +19,18 @@
  * and asking it once on waking is what makes the card true again.
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../services/api';
 import { useActivityStream, useActivityStreamSubscription } from '../contexts/ActivityStreamContext';
 import type { WorkersResponse } from '@/types/worker-events';
+import { hearPlaces } from '../components/Visualiser/Scenes/use-place';
+
+export interface Workers extends WorkersResponse {
+  /** Whether the server has ever said, for this page. What it said last may be from when this was last open. */
+  known: boolean;
+  /** Asks again, for a change made from this page. */
+  refresh: () => void;
+}
 
 const EMPTY: WorkersResponse = { workers: [], history: [], project: null, senders: {}, references: {}, repliedAt: {} };
 
@@ -46,7 +54,7 @@ export function useWorkers(
   // above are all derived from events, so an answer read at or after this seq
   // already reflects whatever moved them.
   lastEventSeq: number | null = null,
-): WorkersResponse {
+): Workers {
   const [response, setResponse] = useState<WorkersResponse>(() => (conversationId ? lastSeen.get(conversationId) : undefined) ?? EMPTY);
   // A worker's activity line changes inside the worker's own session, so no
   // coordinator event and no status change marks it. The server pushes a
@@ -86,13 +94,19 @@ export function useWorkers(
   // its window hydrates, just after the opening request has read past them;
   // asking again for each made three serial requests per switch (2026-09-29).
   // A switch, a worker's activity frame, a reconnect and a wake always ask.
+  //
+  // A reconnect and a wake also give up on the request in flight. It may be on
+  // a connection that died in a phone's sleep, and the next one would wait for
+  // it to fail: 14s, twice on 2026-12-25.
   const current = useRef(conversationId);
   current.current = conversationId;
-  const inFlight = useRef<string | null>(null);
+  const inFlight = useRef<{ conversationId: string; abort: AbortController } | null>(null);
   const stale = useRef<{ always: boolean; seq: number } | null>(null);
   const answeredAt = useRef<{ conversationId: string; seq: number } | null>(null);
-  const alwaysKey = `${conversationId}|${activitySeen}|${streamConnectedAt}|${wokeUp}`;
+  const alwaysKey = `${conversationId}|${activitySeen}`;
   const lastAlwaysKey = useRef<string | null>(null);
+  const lineKey = `${streamConnectedAt}|${wokeUp}`;
+  const lastLineKey = useRef(lineKey);
   // Read, not a trigger: every streamed event moves it.
   const newestSeq = useRef(lastEventSeq);
   newestSeq.current = lastEventSeq;
@@ -102,25 +116,30 @@ export function useWorkers(
       setResponse(EMPTY);
       return;
     }
-    const always = alwaysKey !== lastAlwaysKey.current;
+    const newLine = lineKey !== lastLineKey.current;
+    const always = newLine || alwaysKey !== lastAlwaysKey.current;
     lastAlwaysKey.current = alwaysKey;
+    lastLineKey.current = lineKey;
     const needSeq = newestSeq.current ?? Number.POSITIVE_INFINITY;
     const covered = (): boolean =>
       answeredAt.current?.conversationId === conversationId && answeredAt.current.seq >= needSeq;
     const load = (): void => {
-      if (inFlight.current === conversationId) {
+      if (inFlight.current?.conversationId === conversationId) {
         stale.current = {
           always: always || (stale.current?.always ?? false),
           seq: Math.max(needSeq, stale.current?.seq ?? 0),
         };
         return;
       }
-      inFlight.current = conversationId;
+      const mine = { conversationId, abort: new AbortController() };
+      inFlight.current = mine;
       stale.current = null;
-      api.getWorkers(conversationId)
+      api.getWorkers(conversationId, mine.abort.signal)
         .then((next) => {
-          const seen = { workers: next.workers, history: next.history ?? [], project: next.project ?? null, senders: next.senders ?? {}, references: next.references ?? {}, repliedAt: next.repliedAt ?? {}, ...(next.profile ? { profile: next.profile } : {}) };
+          if (mine.abort.signal.aborted) return;
+          const seen = { workers: next.workers, history: next.history ?? [], project: next.project ?? null, place: next.place ?? null, character: next.character ?? null, people: next.people ?? {}, senders: next.senders ?? {}, references: next.references ?? {}, repliedAt: next.repliedAt ?? {}, ...(next.profile ? { profile: next.profile } : {}) };
           lastSeen.set(conversationId, seen);
+          hearPlaces(conversationId, seen);
           answeredAt.current = typeof next.asOfSeq === 'number' ? { conversationId, seq: next.asOfSeq } : null;
           if (current.current === conversationId) setResponse(seen);
         })
@@ -128,7 +147,7 @@ export function useWorkers(
           // The panel simply keeps what it had; the next event or status change retries.
         })
         .finally(() => {
-          if (inFlight.current !== conversationId) return;
+          if (inFlight.current !== mine) return;
           inFlight.current = null;
           const pending = stale.current;
           stale.current = null;
@@ -138,10 +157,15 @@ export function useWorkers(
         });
     };
     if (!always && covered()) return;
+    if (newLine && inFlight.current) {
+      inFlight.current.abort.abort();
+      inFlight.current = null;
+    }
     load();
-  }, [conversationId, lastWorkerEventSeq, coordinatorStatus, activitySeen, seenSenders, streamConnectedAt, wokeUp, alwaysKey]);
+  }, [conversationId, lastWorkerEventSeq, coordinatorStatus, activitySeen, seenSenders, alwaysKey, lineKey]);
 
-  return response;
+  const refresh = useCallback(() => setActivitySeen((value) => value + 1), []);
+  return useMemo(() => ({ ...response, known: response !== EMPTY, refresh }), [response, refresh]);
 }
 
 /** How often an open panel says so; matches `WATCH_HEARTBEAT_MS` in services/sessions/worker-activity.ts. */

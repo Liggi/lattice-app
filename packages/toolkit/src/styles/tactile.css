@@ -5,23 +5,23 @@
  *
  * Positions that follow a pointer are CSS variables written straight from the
  * pointer handlers (`tactile/pointer.ts`); the rules below turn them into
- * transforms. A surface being dragged carries `data-dragging`, which switches
- * its transition off so it tracks the finger exactly; on release the
- * transition returns and the spring carries it home.
+ * transforms. They are registered as not inheriting and written on the element
+ * that moves, so a move restyles that element and not its contents. A surface
+ * being dragged carries `data-dragging`, which switches its transition off so
+ * it tracks the finger exactly; on release the transition returns and the
+ * spring carries it home.
  */
 
 :root {
-  --tac-spring: cubic-bezier(0.2, 0.9, 0.3, 1.25);
-  --tac-spring-soft: cubic-bezier(0.2, 0.85, 0.25, 1.04);
+  /*
+   * Damped springs, one overshooting 8% and a soft one 2%, each fitted to a
+   * cubic-bezier: within 2.4% and 0.9% of the travel at every moment. They are
+   * not written as linear() because Safari (measured in 27.0) runs a linear()
+   * with points on the main thread, where it stutters whenever the page is busy.
+   */
+  --tac-spring: cubic-bezier(0.355, 0.48, 0.128, 1.356);
+  --tac-spring-soft: cubic-bezier(0.248, 0.175, 0.222, 1.206);
   --tac-out: cubic-bezier(0.2, 0.8, 0.3, 1);
-}
-
-/* Real damped springs, sampled: a quick one that overshoots 8%, and a soft one that overshoots 2%. */
-@supports (transition-timing-function: linear(0, 1)) {
-  :root {
-    --tac-spring: linear(0, 0.035 4.2%, 0.123 8.3%, 0.243 12.5%, 0.378 16.7%, 0.514 20.8%, 0.642 25%, 0.756 29.2%, 0.853 33.3%, 0.931 37.5%, 0.99 41.7%, 1.033 45.8%, 1.061 50%, 1.077 54.2%, 1.083 58.3%, 1.082 62.5%, 1.076 66.7%, 1.066 70.8%, 1.055 75%, 1.044 79.2%, 1.033 83.3%, 1.023 87.5%, 1.015 91.7%, 1.008 95.8%, 1);
-    --tac-spring-soft: linear(0, 0.034 4.5%, 0.117 9.1%, 0.226 13.6%, 0.345 18.2%, 0.464 22.7%, 0.574 27.3%, 0.672 31.8%, 0.757 36.4%, 0.826 40.9%, 0.882 45.5%, 0.926 50%, 0.959 54.5%, 0.983 59.1%, 0.999 63.6%, 1.01 68.2%, 1.016 72.7%, 1.019 77.3%, 1.02 81.8%, 1.019 86.4%, 1.017 90.9%, 1.015 95.5%, 1);
-  }
 }
 
 /* ── Press: sinks to 0.97 under the pointer, springs back on release ───────── */
@@ -163,9 +163,10 @@
 
 /* ── Sheet: one variable for the panel, one for how far open it is ────────── */
 
+@property --tac-sheet-y { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --tac-sheet-p { syntax: '<number>'; inherits: false; initial-value: 1; }
+
 .tac-sheet-root {
-  --tac-sheet-y: 0px;
-  --tac-sheet-p: 1;
   --tac-sheet-ms: 420ms;
 }
 .tac-sheet-backdrop {

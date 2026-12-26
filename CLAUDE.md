@@ -195,6 +195,7 @@ Key endpoints (registered under `/api/debug`):
 ```bash
 pnpm test              # Behavioral tests (Playwright)
 pnpm test:behavioral   # Same thing, explicit
+pnpm check:browser <file>  # Try a change in a real browser, on a private Lattice (test/browser/README.md)
 pnpm typecheck         # Always use this, not bare tsc --noEmit (silent on success)
 pnpm lint
 ```

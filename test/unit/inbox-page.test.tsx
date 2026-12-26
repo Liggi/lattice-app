@@ -226,6 +226,13 @@ describe('InboxView', () => {
     await waitFor(() => expect(calls[0]?.body).toEqual({ target: { kind: 'answer', decision: 'dec-1' }, text: 'Keep 5m cap' }));
   });
 
+  it('leaves the decision alone when Enter is held from the page before, or presses a tab', () => {
+    renderInbox();
+    fireEvent.keyDown(document.body, { key: 'Enter', repeat: true });
+    fireEvent.keyDown(screen.getByRole('tab', { name: /All/ }), { key: 'Enter' });
+    expect(calls).toEqual([]);
+  });
+
   it('shows an open-ended card as context and a reply box, with no options, and sends the words as its answer', async () => {
     renderInbox();
     fireEvent.click(screen.getByRole('tab', { name: /All/ }));

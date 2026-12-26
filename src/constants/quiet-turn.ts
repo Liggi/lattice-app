@@ -17,3 +17,14 @@ export function isQuietTurnMarker(text: string): boolean {
   const parts = text.split(/\s+/).map((part) => part.replace(/^`+|`+$/g, '')).filter(Boolean);
   return parts.length > 0 && parts.every((part) => QUIET_TURN_PART.test(part));
 }
+
+/**
+ * The marker on lines of its own at the end of a reply, which Claude sometimes adds after real words (25 Dec 2026).
+ * One in a sentence, in code formatting or introduced by a colon is being talked about, so it stays.
+ */
+const TRAILING_MARKER = new RegExp(`(?<![:\\s])\\s*\\n(?:${QUIET_TURN_MARKER}[A-Z]{0,3}\\s*)+$`);
+
+/** What a reply says to the user: `text` without the marker, and empty when that is all there was. */
+export function withoutQuietTurnMarker(text: string): string {
+  return isQuietTurnMarker(text) ? '' : text.replace(TRAILING_MARKER, '');
+}

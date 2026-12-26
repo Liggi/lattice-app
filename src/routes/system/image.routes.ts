@@ -3,6 +3,7 @@ import * as fsSync from 'fs';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
+import sharp from 'sharp';
 import { asyncHandler } from '@/middleware/error-handler.js';
 import { LatticeError } from '@/types/index.js';
 import { configDirNow } from '@/utils/constants.js';
@@ -14,6 +15,7 @@ import {
   persistTempImage,
   type TempImageCacheOptions,
 } from '@/services/images/temp-image-cache.js';
+import { picturesFolder } from '@/services/sessions/reference-files.js';
 
 const WORKING_DIRS_TTL_MS = 10_000;
 
@@ -35,6 +37,7 @@ export function defaultAgentImageRoots(): string[] {
     path.join(home, '.claude', 'projects'),
     path.join(latticeConfigDir, 'attachments'),
     path.join(latticeConfigDir, 'evidence'),
+    picturesFolder(),
   ];
 }
 
@@ -81,7 +84,9 @@ async function phoneLayout(desktop: string, isAllowed: (f: string) => Promise<bo
   return p.isFile() && p.mtimeMs >= d.mtimeMs ? phone : desktop;
 }
 
-async function sendImage(res: Response, file: string, type: { mime: string; matches: (head: Buffer) => boolean }): Promise<void> {
+type ImageType = (typeof IMAGE_TYPES)[string];
+
+async function sendImage(res: Response, file: string, type: ImageType): Promise<void> {
   const handle = await fs.open(file, 'r');
   try {
     const stat = await handle.stat();
@@ -122,8 +127,8 @@ export function createImageRoutes(deps: ImageRoutesDeps): Router {
     return roots;
   }
 
-  router.get('/', asyncHandler(async (req, res) => {
-    const requested = typeof req.query.path === 'string' ? req.query.path : '';
+  /** The file to serve for a requested path, once it is known to be allowed. */
+  async function resolveImage(requested: string, phone: boolean): Promise<{ file: string; type: ImageType }> {
     if (!path.isAbsolute(requested)) {
       throw new LatticeError('INVALID_PATH', 'path must be an absolute file path', 400);
     }
@@ -133,10 +138,9 @@ export function createImageRoutes(deps: ImageRoutesDeps): Router {
     }
     const desktop = await realpathOrNull(requested);
     if (!desktop) {
-      const kept = cachedCopy(requested, req.query.variant === 'phone');
+      const kept = cachedCopy(requested, phone);
       if (!kept) throw new LatticeError('NOT_FOUND', 'Image not found', 404);
-      await sendImage(res, kept, type);
-      return;
+      return { file: kept, type };
     }
 
     const candidateRoots = ['/tmp', os.tmpdir(), ...(deps.listAgentImageRoots ?? defaultAgentImageRoots)()];
@@ -148,8 +152,31 @@ export function createImageRoutes(deps: ImageRoutesDeps): Router {
       throw new LatticeError('PATH_NOT_ALLOWED', 'Images are served only from a temp directory, a session working directory, or an agent output directory', 403);
     }
     if (isTempPath(requested, cacheOpts)) persistTempImage(requested, cacheOpts);
-    const file = req.query.variant === 'phone' ? await phoneLayout(desktop, isAllowed) : desktop;
+    return { file: phone ? await phoneLayout(desktop, isAllowed) : desktop, type };
+  }
+
+  router.get('/', asyncHandler(async (req, res) => {
+    const requested = typeof req.query.path === 'string' ? req.query.path : '';
+    const { file, type } = await resolveImage(requested, req.query.variant === 'phone');
     await sendImage(res, file, type);
+  }));
+
+  // How big each image will be, so the page can hold its space before the
+  // file arrives. One answer per path, in order; null for one it can't serve.
+  router.get('/sizes', asyncHandler(async (req, res) => {
+    // Read from the URL itself: the query parser stops making arrays past 20 repeats.
+    const paths = new URL(req.originalUrl, 'http://localhost').searchParams.getAll('path');
+    const phone = req.query.variant === 'phone';
+    const sizes = await Promise.all(paths.map(async (requested) => {
+      try {
+        const { file } = await resolveImage(requested, phone);
+        const { autoOrient } = await sharp(file).metadata();
+        return { width: autoOrient.width, height: autoOrient.height };
+      } catch {
+        return null;
+      }
+    }));
+    res.set('Cache-Control', 'private, no-cache').json({ sizes });
   }));
 
   // The kept copy of a temp image whose original has gone; for a phone, the

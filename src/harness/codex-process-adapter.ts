@@ -97,7 +97,7 @@ export interface CodexAppServerLike {
   }): Promise<{ goal: CodexThreadGoal }>;
 }
 
-type CodexClientFactory = (key: string, cwd: string, options?: { coordinator?: boolean }) => CodexAppServerLike;
+type CodexClientFactory = (key: string, cwd: string, options?: { coordinator?: boolean; threadId?: string }) => CodexAppServerLike;
 
 const logger = createLogger('CodexProcessAdapter');
 const DEFAULT_CODEX_MODEL = DEFAULT_CODEX_MODEL_ID;
@@ -307,6 +307,7 @@ export class CodexProcessAdapter implements ProcessAdapter {
     /** The service tier a conversation was created on, read on every spawn so a resume keeps it. */
     private readonly resolveServiceTier: (sessionId: string) => string | null = () => null,
     private readonly isCoordinator: (sessionId: string) => boolean = () => false,
+    private readonly resolveWorkspace: (sessionId: string) => string | undefined = () => undefined,
   ) {}
 
   hasActiveThread(threadId: string): boolean {
@@ -315,7 +316,6 @@ export class CodexProcessAdapter implements ProcessAdapter {
 
   async spawn(config: SpawnConfig): Promise<ProcessHandle> {
     const cwd = config.cwd ?? process.cwd();
-    const workspaceKey = stringExtra(config, 'workspace') ?? cwd;
     const model = argValue(config.args, '--model=') ?? stringExtra(config, 'model') ?? DEFAULT_CODEX_MODEL;
     const reasoningEffort = stringExtra(config, 'reasoningEffort') ?? DEFAULT_REASONING_EFFORT;
     const sessionId = stringExtra(config, 'sessionId');
@@ -326,7 +326,10 @@ export class CodexProcessAdapter implements ProcessAdapter {
       ? config.resume
       : undefined;
 
-    const client = this.clientFactory(workspaceKey, cwd, { coordinator: this.isCoordinator(sessionId) });
+    // A replacement run can omit extra.workspace. The shared app-server still
+    // owns the thread's writer lock after the old handle has been retired.
+    const workspaceKey = stringExtra(config, 'workspace') ?? this.resolveWorkspace(sessionId) ?? cwd;
+    const client = this.clientFactory(workspaceKey, cwd, { coordinator: this.isCoordinator(sessionId), threadId: resumeThreadId });
     const handle = new CodexProcessHandle({
       client,
       cwd,

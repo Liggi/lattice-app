@@ -24,6 +24,11 @@ describe('plugin-sidebar-placement', () => {
     expect(resolvePluginSidebarSection(link('pr-timeline', 'hidden'))).toBe('hidden');
   });
 
+  it('keeps Pulse under More when it asks for the top, and hidden when it asks for that', () => {
+    expect(resolvePluginSidebarSection(link('pulse', 'top'))).toBe('more');
+    expect(resolvePluginSidebarSection(link('pulse', 'hidden'))).toBe('hidden');
+  });
+
   it('partitions links cleanly by section', () => {
     const grouped = partitionPluginLinks([
       link('agent-messages'),
@@ -31,8 +36,10 @@ describe('plugin-sidebar-placement', () => {
       link('run-monitor'),
       link('local-models'),
       link('pinned-thing', 'top'),
+      link('pulse', 'top'),
     ]);
     expect(grouped.top.map((l) => l.pluginId)).toEqual(['pinned-thing']);
+    expect(grouped.more.map((l) => l.pluginId)).toEqual(['pulse']);
     expect(grouped.inbox.map((l) => l.pluginId)).toEqual(['agent-messages']);
     expect(grouped.tools.map((l) => l.pluginId)).toEqual(['pr-timeline']);
     expect(grouped.experimental.map((l) => l.pluginId)).toEqual(['local-models']);

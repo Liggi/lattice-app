@@ -1,9 +1,11 @@
 /**
  * A bottom sheet whose position is one CSS variable. A drag writes the
- * variable and nothing else, so the sheet, and the backdrop tied to it, move
+ * variable on the panel, and how far open it is on the backdrop, so both move
  * without a React render; the release velocity decides between settling open
- * and leaving. Needs `tactile.css`: the root carries `tac-sheet-root`, the
- * panel `tac-sheet`, and a backdrop, if there is one, `tac-sheet-backdrop`.
+ * and leaving. Neither variable inherits (`tactile.css`), so a move restyles
+ * those two elements and nothing the sheet holds. The root carries
+ * `tac-sheet-root`, the panel `tac-sheet`, and a backdrop, if there is one,
+ * `tac-sheet-backdrop`.
  */
 
 import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
@@ -16,7 +18,7 @@ const OPEN_MS = 420;
 const CLOSE_MS = 240;
 
 export interface SheetOptions {
-  /** Holds the variables; the backdrop and the panel are inside it. */
+  /** Holds the state (`data-dragging`, `data-settle`, `data-rest`); the backdrop and the panel are inside it. */
   root: RefObject<HTMLElement | null>;
   /** The panel that moves. */
   sheet: RefObject<HTMLElement | null>;
@@ -44,11 +46,12 @@ export function useSheet({ root, sheet, handle, onClose }: SheetOptions): { clos
   done.current = onClose;
 
   const place = (y: number) => {
-    const node = root.current;
-    const height = sheet.current?.offsetHeight || 1;
-    if (!node) return;
-    node.style.setProperty('--tac-sheet-y', `${y}px`);
-    node.style.setProperty('--tac-sheet-p', String(Math.max(0, Math.min(1, 1 - y / height))));
+    const panel = sheet.current;
+    if (!panel) return;
+    const height = panel.offsetHeight || 1;
+    panel.style.setProperty('--tac-sheet-y', `${y}px`);
+    root.current?.querySelector<HTMLElement>('.tac-sheet-backdrop')
+      ?.style.setProperty('--tac-sheet-p', String(Math.max(0, Math.min(1, 1 - y / height))));
   };
 
   const settle = (to: 'open' | 'closed', ms: number) => {
@@ -70,15 +73,15 @@ export function useSheet({ root, sheet, handle, onClose }: SheetOptions): { clos
   };
   const settleNow = useRef(settle);
   settleNow.current = settle;
+  const placeNow = useRef(place);
+  placeNow.current = place;
 
   // Mounted below the screen, then let go: the opening is the same settle a drag ends with.
   useLayoutEffect(() => {
     const node = root.current;
-    const height = sheet.current?.offsetHeight ?? 0;
     if (!node) return;
     node.dataset.dragging = '';
-    node.style.setProperty('--tac-sheet-y', `${height + 24}px`);
-    node.style.setProperty('--tac-sheet-p', '0');
+    placeNow.current((sheet.current?.offsetHeight ?? 0) + 24);
     void node.offsetHeight;
     settleNow.current('open', OPEN_MS);
     return () => window.clearTimeout(resting.current);

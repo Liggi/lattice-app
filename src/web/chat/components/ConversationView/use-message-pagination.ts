@@ -6,8 +6,15 @@ import {
   type Dispatch,
   type SetStateAction,
 } from 'react';
+import { MAX_CLIENT_EVENTS } from '@liggi/agent-ui-harness/client';
 import type { ChatMessage, Turn } from '../../types';
 import type { JumpResult, MessageTarget } from './message-jump';
+
+/**
+ * The list asks again as soon as a load ends with the reader still near the
+ * top, so a failing server would be asked in a tight loop without a pause.
+ */
+const RETRY_AFTER_MS = 2000;
 
 export function useMessagePagination(params: {
   conversationId?: string;
@@ -16,6 +23,9 @@ export function useMessagePagination(params: {
   releaseHistory?: () => boolean;
   /** Seq of the oldest loaded event. */
   firstEventSeq?: number | null;
+  /** How many events are loaded, and whether the reader is at the newest. */
+  loadedCount?: number;
+  atLiveEnd?: boolean;
   initialMessageLimit: number;
 }): {
   hasMoreMessages: boolean;
@@ -33,7 +43,7 @@ export function useMessagePagination(params: {
   /** For the message list: the reader is back at the live end. */
   onFollowLive: () => void;
 } {
-  const { conversationId, fetchHistory, releaseHistory, firstEventSeq, initialMessageLimit } = params;
+  const { conversationId, fetchHistory, releaseHistory, firstEventSeq, loadedCount = 0, atLiveEnd = false, initialMessageLimit } = params;
   // Start with hasMore=true — the SSE initial replay only sends the current turn,
   // so there are almost always older events in storage.
   const [hasMoreMessages, setHasMoreMessages] = useState(true);
@@ -85,6 +95,21 @@ export function useMessagePagination(params: {
     if (releaseHistory?.()) setHasMoreMessages(true);
   }, [releaseHistory]);
 
+  // A chat reads some history to fill the screen as it opens, and that too is
+  // held past the cap. The reader is at the live end already, so nothing says
+  // they came back to it, and a busy chat left open would keep every event.
+  // What the screen needed stays; what has arrived since is held to the cap.
+  const neededRef = useRef(0);
+  const loadedCountRef = useRef(loadedCount);
+  loadedCountRef.current = loadedCount;
+  useEffect(() => { neededRef.current = 0; }, [conversationId]);
+  useEffect(() => { if (!isLoadingMore) neededRef.current = loadedCountRef.current; }, [isLoadingMore]);
+  useEffect(() => {
+    if (!atLiveEnd || loadedCount <= neededRef.current + MAX_CLIENT_EVENTS) return;
+    neededRef.current = 0;
+    onFollowLive();
+  }, [atLiveEnd, loadedCount, onFollowLive]);
+
   // Older events can leave the window without the reader asking: a reconnect
   // after the tab was hidden while a long reply streamed rebuilds it from the
   // newest events alone, and the cap trims the front as a live reply grows.
@@ -115,6 +140,7 @@ export function useMessagePagination(params: {
       setHasMoreMessages(result.hasMore);
     } catch (err) {
       console.error('Failed to load more messages:', err);
+      await new Promise((resolve) => setTimeout(resolve, RETRY_AFTER_MS));
     } finally {
       isLoadingMoreRef.current = false;
       setIsLoadingMore(false);

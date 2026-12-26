@@ -2,6 +2,7 @@ import React, { type JSX, useRef, useState } from 'react';
 import { parseGalleryBlock, type GalleryImage as GalleryImageData } from '@/utils/gallery-block';
 import { ViewableImage } from './ImageViewer';
 import { MissingImage } from './MissingImage';
+import { useReservedSize } from './use-reserved-size';
 
 type ImageUrl = (path: string) => string | undefined;
 
@@ -29,12 +30,14 @@ const notesLabel = (count: number) => (count === 1 ? '1 note' : `${count} notes`
 
 function GalleryList({ images, imageUrl }: { images: GalleryImageData[]; imageUrl: ImageUrl }): JSX.Element {
   return (
-    <div className="not-prose my-3 flex flex-col gap-4" data-gallery-block>
+    <div className="not-prose my-3 flex flex-col gap-4" data-gallery-block
+      data-portraits={images.length > 1 && images.every(({ size }) => size && size.h > 1.45 * size.w) || undefined}>
       {images.map((image, i) => {
         const url = imageUrl(image.path);
         const count = image.notes.length;
         return (
-          <figure key={`${i}-${image.path}`} className="m-0 flex flex-col gap-1.5">
+          <figure key={`${i}-${image.path}`} className="m-0 flex flex-col gap-1.5"
+            style={image.size ? { '--image-ratio': `${image.size.w} / ${image.size.h}` } as React.CSSProperties : undefined}>
             <GalleryImage url={url} image={image} />
             {(image.caption || count > 0) && (
               <figcaption className="text-[13px] leading-snug text-fg-2">
@@ -74,12 +77,13 @@ function GalleryPicture({ url, path, alt, className, onError, onLoad, loading = 
   onLoad?: (img: HTMLImageElement) => void;
   loading?: 'lazy' | 'eager';
 }): JSX.Element {
+  const reserved = useReservedSize(url);
   return (
     <picture>
       {url?.startsWith('/api/images?') && /\.png$/i.test(path) && (
         <source media="(max-width: 639px)" srcSet={`${url}&variant=phone`} />
       )}
-      <img src={url} alt={alt} loading={loading} draggable={false} onError={onError} onLoad={(e) => onLoad?.(e.currentTarget)} className={className} />
+      <img src={url} alt={alt} loading={loading} draggable={false} onError={onError} onLoad={(e) => { reserved.onLoad(); onLoad?.(e.currentTarget); }} style={reserved.style} className={className} />
     </picture>
   );
 }
@@ -173,7 +177,7 @@ function GalleryStepper({ images, imageUrl }: { images: GalleryImageData[]; imag
                   loading="eager"
                   onError={() => setBroken(true)}
                   onLoad={(img) => setLoaded((all) => ({ ...all, [i]: `${img.naturalWidth}x${img.naturalHeight}` }))}
-                  className="block h-auto w-full max-w-full rounded-md border border-line sm:w-auto sm:max-h-[70vh]"
+                  className="block h-auto w-full max-w-full rounded-md border border-line max-sm:!w-full sm:w-auto sm:max-h-[70vh]"
                 />
               </ViewableImage>
             </div>

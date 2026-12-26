@@ -1,29 +1,21 @@
 /* oxlint-disable react-doctor/no-cascading-set-state, react-doctor/no-giant-component, react-doctor/prefer-useReducer, react-doctor/no-render-in-render, react-doctor/no-effect-event-handler */
-import { type JSX, useEffect } from 'react';
+import { type JSX, lazy, Suspense, useEffect } from 'react';
 import { Routes, Route, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Layout } from './components/Layout/Layout';
 import { ConversationView } from './components/ConversationView/ConversationView';
+import { HomePage } from './components/Home/HomePage';
+import { LandscapeKeeper } from './components/Landscape/LandscapeKeeper';
 import { NewSessionView } from './components/NewSessionView/NewSessionView';
 import { CrossSessionSidebar } from './components/CrossSessionSidebar';
 import { useConversations } from './contexts/ConversationsContext';
-import { DevHub } from './components/DevHub/DevHub';
-import { ChangelogPage } from './components/Changelog/ChangelogPage';
-import { CollapsedGroupLab } from './components/CollapsedGroupCard/CollapsedGroupLab';
-import { QueuedMessagesLab } from './components/ConversationView/QueuedMessagesLab';
-import { AnnotatedMessageLab } from './components/MessageList/AnnotatedMessageLab';
-import { GalleryLab } from './components/MessageList/GalleryLab';
-import { MapIndexPage } from './components/LearningMap/MapIndexPage';
-import { MapCanvasPage } from './components/LearningMap/MapCanvasPage';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { InboxPage } from './components/Inbox/InboxPage';
 import { RunningPage } from './components/Running/RunningPage';
-import { RunningLab } from './components/Running/RunningLab';
-import { SpatialMotionLab } from './components/Lab/SpatialMotionLab';
-import { CarveLab } from './components/shared/carve/CarveLab';
-import { SettingsIndexRedirect, SettingsPage } from './components/Settings/SettingsPage';
 import { PluginsProvider } from './plugins/PluginsContext';
 import { PluginPageView } from './plugins/PluginPageView';
 import { CommandPaletteProvider } from './components/CommandPalette/CommandPalette';
+import { NavigationKeys } from './navigation/NavigationKeys';
 import { AnnotationsProvider } from './components/Annotations/AnnotationsProvider';
 
 import { ConversationsProvider } from './contexts/ConversationsContext';
@@ -37,6 +29,7 @@ import { InboxChangeSync } from './hooks/useInboxFeed';
 import { useSessionTabNavigation } from './hooks/useSessionTabNavigation';
 import { useViewingPresence } from './hooks/useViewingPresence';
 import { useSidebarLists } from './hooks/useSidebarLists';
+import { usePixels } from './utils/pixels';
 import { sidebarOrderedIds } from './utils/sidebar-ordering';
 import { useSessionsSidebarState } from './hooks/useSessionsSidebarState';
 import './styles/global.css';
@@ -44,6 +37,26 @@ import './styles/global.css';
 // Initialize debug logger - captures console.warn to ~/lattice-debug.log
 import './services/debug-logger';
 import { api } from './services/api';
+
+/**
+ * Pages most visits never open, each fetched when it is. Bundled in, they and
+ * their libraries (elkjs alone is 1.5MB) were over half of what a phone had to
+ * download and parse before showing a conversation.
+ */
+const DevHub = lazy(() => import('./components/DevHub/DevHub').then((page) => ({ default: page.DevHub })));
+const ChangelogPage = lazy(() => import('./components/Changelog/ChangelogPage').then((page) => ({ default: page.ChangelogPage })));
+const CollapsedGroupLab = lazy(() => import('./components/CollapsedGroupCard/CollapsedGroupLab').then((page) => ({ default: page.CollapsedGroupLab })));
+const QueuedMessagesLab = lazy(() => import('./components/ConversationView/QueuedMessagesLab').then((page) => ({ default: page.QueuedMessagesLab })));
+const AnnotatedMessageLab = lazy(() => import('./components/MessageList/AnnotatedMessageLab').then((page) => ({ default: page.AnnotatedMessageLab })));
+const GalleryLab = lazy(() => import('./components/MessageList/GalleryLab').then((page) => ({ default: page.GalleryLab })));
+const MapIndexPage = lazy(() => import('./components/LearningMap/MapIndexPage').then((page) => ({ default: page.MapIndexPage })));
+const MapCanvasPage = lazy(() => import('./components/LearningMap/MapCanvasPage').then((page) => ({ default: page.MapCanvasPage })));
+const RunningLab = lazy(() => import('./components/Running/RunningLab').then((page) => ({ default: page.RunningLab })));
+const SpatialMotionLab = lazy(() => import('./components/Lab/SpatialMotionLab').then((page) => ({ default: page.SpatialMotionLab })));
+const CarveLab = lazy(() => import('./components/shared/carve/CarveLab').then((page) => ({ default: page.CarveLab })));
+const loadSettings = () => import('./components/Settings/SettingsPage');
+const SettingsPage = lazy(() => loadSettings().then((page) => ({ default: page.SettingsPage })));
+const SettingsIndexRedirect = lazy(() => loadSettings().then((page) => ({ default: page.SettingsIndexRedirect })));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -104,7 +117,7 @@ function ConversationViewWrapper(): JSX.Element {
   const resolvingLegacy = !!conversationId && !conversationId.startsWith('conv-');
 
   return (
-    <div className="h-full flex overflow-hidden">
+    <div className="relative h-full flex overflow-hidden">
       <CrossSessionSidebar
         currentSessionId={conversationId}
         isOpen={sidebarOpen}
@@ -129,10 +142,11 @@ function ConversationViewWrapper(): JSX.Element {
   );
 }
 
-// Redirect from / to the sidebar's top row, or show empty state with sidebar.
+// /sessions opens the sidebar's top row, or shows the empty state with the sidebar.
+// It is where archiving a session goes next.
 // The top row, not the newest conversation: coordinators dispatch workers all
 // the time, so the newest was usually a worker the sidebar does not even list.
-function HomeRedirect(): JSX.Element {
+function FirstSessionRedirect(): JSX.Element {
   const navigate = useNavigate();
   const { conversations, loading } = useConversations();
   const sidebarLists = useSidebarLists();
@@ -160,7 +174,7 @@ function HomeRedirect(): JSX.Element {
   }
 
   return (
-    <div className="h-full flex overflow-hidden">
+    <div className="relative h-full flex overflow-hidden">
       <CrossSessionSidebar
         currentSessionId={undefined}
         isOpen={sidebarOpen}
@@ -181,7 +195,7 @@ function NewSessionWrapper(): JSX.Element {
   const { sidebarOpen, openSidebar, closeSidebar, toggleSidebar } = useSessionsSidebarState();
 
   return (
-    <div className="h-full flex overflow-hidden">
+    <div className="relative h-full flex overflow-hidden">
       <CrossSessionSidebar
         currentSessionId={undefined}
         isOpen={sidebarOpen}
@@ -196,13 +210,36 @@ function NewSessionWrapper(): JSX.Element {
   );
 }
 
+/** Home is a landscape. With pixel art off the app opens on the first session, as it did before there was one. */
+const AppStart = (): JSX.Element => (usePixels() ? <HomeWrapper /> : <FirstSessionRedirect />);
+
+function HomeWrapper(): JSX.Element {
+  useSessionTabNavigation(undefined);
+
+  const { sidebarOpen, openSidebar, closeSidebar, toggleSidebar } = useSessionsSidebarState();
+
+  return (
+    <div className="relative h-full flex overflow-hidden">
+      <CrossSessionSidebar
+        currentSessionId={undefined}
+        isOpen={sidebarOpen}
+        onClose={closeSidebar}
+        onOpen={openSidebar}
+      />
+      <ErrorBoundary name="Home">
+        <HomePage sidebarOpen={sidebarOpen} onToggleSidebar={toggleSidebar} />
+      </ErrorBoundary>
+    </div>
+  );
+}
+
 function InboxWrapper(): JSX.Element {
   useSessionTabNavigation(undefined);
 
   const { sidebarOpen, openSidebar, closeSidebar, toggleSidebar } = useSessionsSidebarState();
 
   return (
-    <div className="h-full flex overflow-hidden">
+    <div className="relative h-full flex overflow-hidden">
       <CrossSessionSidebar
         currentSessionId={undefined}
         isOpen={sidebarOpen}
@@ -220,7 +257,7 @@ function RunningWrapper(): JSX.Element {
   const { sidebarOpen, openSidebar, closeSidebar, toggleSidebar } = useSessionsSidebarState();
 
   return (
-    <div className="h-full flex overflow-hidden">
+    <div className="relative h-full flex overflow-hidden">
       <CrossSessionSidebar
         currentSessionId={undefined}
         isOpen={sidebarOpen}
@@ -238,7 +275,7 @@ function PluginPageWrapper(): JSX.Element {
   const { sidebarOpen, openSidebar, closeSidebar, toggleSidebar } = useSessionsSidebarState();
 
   return (
-    <div className="h-full flex overflow-hidden">
+    <div className="relative h-full flex overflow-hidden">
       <CrossSessionSidebar
         currentSessionId={undefined}
         isOpen={sidebarOpen}
@@ -260,19 +297,21 @@ function ChatApp(): JSX.Element {
                   <ToastProvider>
                   <PluginsProvider>
                   <CommandPaletteProvider>
+                    <NavigationKeys />
                     <AttentionFaviconController />
                     <InboxChangeSync />
+                    <LandscapeKeeper />
                     <AnnotationsProvider>
+                    <Suspense fallback={null}>
                     <Routes>
-                      {/* Home is the most recent session. */}
                       <Route path="/" element={
                         <Layout>
-                          <HomeRedirect />
+                          <AppStart />
                         </Layout>
                       } />
                       <Route path="/sessions" element={
                         <Layout>
-                          <HomeRedirect />
+                          <FirstSessionRedirect />
                         </Layout>
                       } />
                       <Route path="/new" element={
@@ -378,6 +417,7 @@ function ChatApp(): JSX.Element {
                         </div>
                       } />
                     </Routes>
+                    </Suspense>
                     </AnnotationsProvider>
                   </CommandPaletteProvider>
                   </PluginsProvider>

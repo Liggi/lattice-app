@@ -9,7 +9,8 @@
 import { createContext, type JSX, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Activity, Archive, ArrowRight, Bot, CircleCheck, FileText, GitPullRequest, Image as ImageIcon, Inbox, Plus, Settings, StickyNote, UserRound } from 'lucide-react';
+import { Activity, Archive, ArrowRight, Bot, Box, CalendarCheck2, Boxes, CircleCheck, FileText, GitPullRequest, House, Image as ImageIcon, Inbox, PanelLeft, PanelRight, Pencil, Plus, Search, Settings, StickyNote, UserRound, X } from 'lucide-react';
+import { hasDraft, leftAt } from '../../navigation/visits';
 import { useConversations } from '../../contexts/ConversationsContext';
 import { useArchivedSidebarSessions } from '../../hooks/useArchivedSidebarSessions';
 import { usePlugins, pluginPagePath } from '../../plugins/PluginsContext';
@@ -19,7 +20,9 @@ import { useFeatureOn } from '../../contexts/PreferencesContext';
 import { useOpenSettings } from '../Settings/settings-route';
 import { SessionStateIcon } from '../shared/session-state-icon/SessionStateIcon';
 import { Kbd } from '../shared/StateGlyph';
-import { conversationItem, conversationTitle, pastWorkItem, searchPalette, type PaletteItem, type PastWorkHit } from './command-palette-search';
+import { conversationItem, conversationTitle, pastWorkItem, searchPalette, type PaletteItem, type PaletteScope, type PastWorkHit } from './command-palette-search';
+import { KEYS, modifier, spendEnter, usePageParts } from '../../navigation/shortcuts';
+import { conversationIn, useVisited } from '../../navigation/useWayBack';
 import type { JobsFeedResponse } from '@/types/jobs';
 import { useInboxFeed } from '../../hooks/useInboxFeed';
 import { whenLabel } from './command-palette-search';
@@ -27,13 +30,17 @@ import { messageHref } from '../ConversationView/message-jump';
 import { jobHref } from '../Running/job-links';
 import type { ProjectShipping } from '@/services/sessions/project-shipping';
 import { useVisualViewport } from '../../hooks/useVisualViewport';
+import { usePixels } from '../../utils/pixels';
 import { computeKeyboardInset } from '../../utils/annotation-viewport';
 
+interface OpenWith { scope?: PaletteScope; /** Typed before it opened. */ typed?: string }
 interface CommandPaletteApi {
-  open: () => void;
+  open: (how?: OpenWith) => void;
+  close: () => void;
+  isOpen: boolean;
 }
 
-const CommandPaletteContext = createContext<CommandPaletteApi>({ open: () => {} });
+const CommandPaletteContext = createContext<CommandPaletteApi>({ open: () => {}, close: () => {}, isOpen: false });
 
 /** Opens the palette from a trigger (the sidebar's Search row, the phone header). */
 export function useCommandPalette(): CommandPaletteApi {
@@ -41,16 +48,17 @@ export function useCommandPalette(): CommandPaletteApi {
 }
 
 export function CommandPaletteProvider({ children }: { children: ReactNode }): JSX.Element {
-  const [isOpen, setIsOpen] = useState(false);
+  const [how, setHow] = useState<OpenWith | null>(null);
+  const isOpen = how !== null;
   const openSettings = useOpenSettings();
   const returnFocus = useRef<HTMLElement | null>(null);
 
-  const open = useCallback(() => {
+  const open = useCallback((next: OpenWith = {}) => {
     returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    setIsOpen(true);
+    setHow(next);
   }, []);
   const close = useCallback((restoreFocus: boolean) => {
-    setIsOpen(false);
+    setHow(null);
     const target = returnFocus.current;
     returnFocus.current = null;
     if (restoreFocus && target?.isConnected) requestAnimationFrame(() => target.focus());
@@ -69,18 +77,13 @@ export function CommandPaletteProvider({ children }: { children: ReactNode }): J
     return () => window.removeEventListener('keydown', onKey, true);
   }, [close, isOpen, open]);
 
-  const api = useMemo(() => ({ open }), [open]);
+  const api = useMemo(() => ({ open, close: () => close(false), isOpen }), [close, isOpen, open]);
   return (
     <CommandPaletteContext.Provider value={api}>
       {children}
-      {isOpen && <CommandPalette onClose={close} onOpenSettings={() => openSettings()} />}
+      {how && <CommandPalette how={how} onClose={close} onOpenSettings={() => openSettings()} />}
     </CommandPaletteContext.Provider>
   );
-}
-
-function currentConversationId(pathname: string): string | null {
-  const match = /^\/c\/([^/]+)/.exec(pathname);
-  return match?.[1] ? decodeURIComponent(match[1]) : null;
 }
 
 interface PastWorkResponse {
@@ -141,13 +144,17 @@ function usePastWork(query: string): { items: PaletteItem[]; pending: boolean; c
   return { items, pending: typing || (enabled && isFetching), coverage: enabled ? data?.coverage ?? null : null };
 }
 
+const NEW = { project: '/new?coordinator=1&mode=bypassPermissions', session: '/new?provider=claude&mode=bypassPermissions' };
+
 function usePaletteItems(): PaletteItem[] {
   const { conversations } = useConversations();
   const { links } = usePlugins();
   const feedbackInbox = useFeedbackStatus()?.inbox === true;
   const { archivedSessions } = useArchivedSidebarSessions({ enabled: true });
   const { pathname } = useLocation();
-  const currentId = currentConversationId(pathname);
+  const currentId = conversationIn(pathname);
+  const parts = usePageParts();
+  const pixels = usePixels();
   const current = conversations.find((conversation) => conversation.conversationId === currentId);
   const shippingId = current?.coordinator ? current.conversationId : null;
   const { data: shipping } = useQuery({
@@ -178,6 +185,11 @@ function usePaletteItems(): PaletteItem[] {
       .filter((conversation) => !conversation.archived && !conversation.conversationId.startsWith('pending-'))
       .filter((conversation) => conversation.coordinator || !(conversation.pickedUpFrom && ids.has(conversation.pickedUpFrom)))
       .map((conversation) => conversationItem(conversation));
+    // The workers of the project you are in, found once you type. Everyone else's are reached through their project.
+    const home = conversations.find((conversation) => conversation.coordinator && (conversation.conversationId === currentId || conversation.conversationId === current?.pickedUpFrom));
+    const workers = home ? conversations
+      .filter((conversation) => conversation.pickedUpFrom === home.conversationId && !conversation.archived && !conversation.coordinator && conversation.conversationId !== currentId)
+      .map((conversation) => conversationItem(conversation, false, home)) : [];
     const archived = archivedSessions.map((conversation) => conversationItem(conversation, true));
     const prs: PaletteItem[] = (shipping?.items ?? [])
       .filter((item) => item.href && item.stage !== 'closed')
@@ -199,6 +211,8 @@ function usePaletteItems(): PaletteItem[] {
           group: 'Go to',
           kind: 'page',
           title: link.label,
+          // Home calls the Planner's page Today.
+          ...(link.pluginId === 'commitments' && { keywords: 'today backlog commitments' }),
           target: {
             type: 'navigate',
             to: section === 'inbox' ? `/inbox?tab=${encodeURIComponent(link.pluginId)}` : pluginPagePath(link.pluginId, link.path),
@@ -214,11 +228,20 @@ function usePaletteItems(): PaletteItem[] {
         target: { type: 'navigate', to: '/inbox?tab=feedback' },
       });
     }
+    const { panel, sidebar } = parts;
+    const goTo = (id: string, title: string, target: PaletteItem['target'], keywords?: string): PaletteItem => ({ id: `action:${id}`, group: 'Go to', kind: 'action', title, keywords, target });
     const actions: PaletteItem[] = [
-      { id: 'action:inbox', group: 'Actions', kind: 'action', title: 'Open Inbox', keywords: 'inbox decisions calls waiting priority messages feedback', target: { type: 'navigate', to: '/inbox' } },
-      { id: 'action:new-project', group: 'Actions', kind: 'action', title: 'New project', target: { type: 'navigate', to: '/new?coordinator=1&mode=bypassPermissions' } },
-      { id: 'action:new-session', group: 'Actions', kind: 'action', title: 'New session', target: { type: 'navigate', to: '/new?provider=claude&mode=bypassPermissions' } },
-      { id: 'action:settings', group: 'Actions', kind: 'action', title: 'Settings', target: { type: 'settings' } },
+      goTo('projects', 'All projects', { type: 'scope', scope: 'project' }),
+      goTo('sessions', 'All sessions', { type: 'scope', scope: 'session' }),
+      ...(pixels ? [goTo('home', 'Home', { type: 'navigate', to: '/' }, 'landscape map start')] : []),
+      goTo('inbox', 'Inbox', { type: 'navigate', to: '/inbox' }, 'decisions calls waiting priority messages feedback'),
+      ...pages,
+      goTo('jobs', 'Jobs', { type: 'navigate', to: '/running' }, 'running background'),
+      goTo('settings', 'Settings', { type: 'settings' }),
+      ...(panel ? [{ id: 'action:panel', group: 'This page' as const, kind: 'action' as const, title: panel.open ? 'Hide the right panel' : 'Show the right panel', keywords: 'side panel right-hand sidebar workers outputs', keys: [modifier(), KEYS.panel], target: { type: 'run' as const, run: panel.toggle } }] : []),
+      ...(sidebar ? [{ id: 'action:sidebar', group: 'This page' as const, kind: 'action' as const, title: sidebar.open ? 'Hide the sessions sidebar' : 'Show the sessions sidebar', keywords: 'left-hand menu', target: { type: 'run' as const, run: sidebar.toggle } }] : []),
+      { id: 'action:new-project', group: 'New', kind: 'action', title: 'New project', target: { type: 'navigate', to: NEW.project } },
+      { id: 'action:new-session', group: 'New', kind: 'action', title: 'New session', target: { type: 'navigate', to: NEW.session } },
     ];
     const jobs: PaletteItem[] = (jobsFeed?.jobs ?? []).map((job) => ({
       id: `job:${job.id}`,
@@ -242,8 +265,16 @@ function usePaletteItems(): PaletteItem[] {
         lastUsed: item.since,
         target: { type: 'navigate', to: `/inbox?item=${encodeURIComponent(item.id)}` },
       }));
-    return [...live, ...waiting, ...prs, ...jobs, ...pages, ...actions, ...archived];
-  }, [archivedSessions, conversations, feedbackInbox, inboxFeed, jobsFeed, links, shipping]);
+    return [...live, ...workers, ...waiting, ...prs, ...jobs, ...actions, ...archived];
+  }, [archivedSessions, conversations, current, currentId, parts, feedbackInbox, inboxFeed, jobsFeed, links, pixels, shipping]);
+}
+
+const ACTION_ICONS: Record<string, typeof Plus> = {
+  home: House, inbox: Inbox, jobs: Activity, settings: Settings, projects: Boxes, sessions: Box, panel: PanelRight, sidebar: PanelLeft, everything: Search,
+};
+function ActionIcon({ id, className }: { id: string; className: string }): JSX.Element {
+  const Icon = ACTION_ICONS[id.replace('action:', '')] ?? Plus;
+  return <Icon size={15} className={className} />;
 }
 
 function ItemIcon({ item }: { item: PaletteItem }): JSX.Element {
@@ -251,6 +282,8 @@ function ItemIcon({ item }: { item: PaletteItem }): JSX.Element {
   switch (item.kind) {
     case 'project':
       return <span className={tone}><SessionStateIcon state={{ kind: 'idle' }} variant="project" size={17} /></span>;
+    case 'worker':
+      return <UserRound size={15} className={tone} />;
     case 'session':
       return <span className={tone}><SessionStateIcon state={{ kind: 'idle' }} variant="session" size={17} /></span>;
     case 'archived':
@@ -258,10 +291,9 @@ function ItemIcon({ item }: { item: PaletteItem }): JSX.Element {
     case 'pr':
       return <GitPullRequest size={15} className={tone} />;
     case 'page':
-      return <ArrowRight size={15} className={tone} />;
+      return item.id.startsWith('page:commitments:') ? <CalendarCheck2 size={15} className={tone} /> : <ArrowRight size={15} className={tone} />;
     case 'action':
-      if (item.target.type === 'settings') return <Settings size={15} className={tone} />;
-      return item.id === 'action:inbox' ? <Inbox size={15} className={tone} /> : <Plus size={15} className={tone} />;
+      return <ActionIcon id={item.id} className={tone} />;
     case 'job':
       return <Activity size={15} className={tone} />;
     case 'inbox':
@@ -356,6 +388,10 @@ function NoteDetail({ note, onOpen, onBack }: { note: { conversationId: string; 
   );
 }
 
+function NewButton({ scope, onClick }: { scope: PaletteScope; onClick: () => void }): JSX.Element {
+  return <button type="button" onClick={onClick} className="-my-1 flex items-center gap-1 rounded-md px-1.5 py-1 text-[13px] text-fg-2 hover:bg-surface-2 hover:text-fg cursor-pointer"><Plus size={13} aria-hidden />New {scope}</button>;
+}
+
 /** The excerpt with the matched words picked out in the full text colour. */
 function Excerpt({ text }: { text: string }): JSX.Element {
   const parts = text.split(/(\u0001[^\u0002]*\u0002)/);
@@ -379,19 +415,33 @@ function fromTheThumb(): boolean {
  * the field sits at the bottom, just above the keyboard, and the list reads
  * upward from it, so the best match is the row nearest the field.
  */
-function CommandPalette({ onClose, onOpenSettings }: { onClose: (restoreFocus: boolean) => void; onOpenSettings: () => void }): JSX.Element {
+function CommandPalette({ how, onClose, onOpenSettings }: { how: OpenWith; onClose: (restoreFocus: boolean) => void; onOpenSettings: () => void }): JSX.Element {
   const navigate = useNavigate();
   const items = usePaletteItems();
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(how.typed ?? '');
+  const [scope, setScope] = useState<PaletteScope | null>(how.scope ?? null);
   const [cursor, setCursor] = useState(0);
   // A decision or finding chosen from past work, shown whole in place of the list.
   const [note, setNote] = useState<{ conversationId: string; seq: number; where: string } | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const highlightRef = useRef<HTMLDivElement | null>(null);
   const pastWork = usePastWork(query);
-  const results = useMemo(() => searchPalette(items, query, pastWork.items), [items, query, pastWork.items]);
+  const visitedConversations = useVisited();
+  const { conversations } = useConversations();
+  const here = conversationIn(useLocation().pathname);
+  const visited = useMemo(() => visitedConversations.map((conversation, n) => ({
+    ...conversationItem(conversation, false, conversation.coordinator ? undefined : conversations.find((other) => other.coordinator && other.conversationId === conversation.pickedUpFrom)),
+    passage: leftAt(conversation.conversationId).reading?.passage,
+    draft: hasDraft(conversation.conversationId),
+    ...(n === 0 && { keys: [modifier(), KEYS.back] }),
+  })), [conversations, visitedConversations]);
+  const results = useMemo(
+    () => searchPalette(items, query, pastWork.items, { visited, here: here && `conv:${here}`, scope }),
+    [here, items, pastWork.items, query, scope, visited],
+  );
   // A quiet line under the results: still searching, or older history not indexed yet.
-  const searching = query.trim().length >= 2;
+  const searching = !scope && query.trim().length >= 2;
   const pastWorkNote = !searching ? null
     : pastWork.pending && pastWork.items.length === 0 ? 'Searching past work…'
     : pastWork.coverage && !pastWork.coverage.complete ? 'Indexing older history'
@@ -421,8 +471,12 @@ function CommandPalette({ onClose, onOpenSettings }: { onClose: (restoreFocus: b
     if (jump) { void bar.offsetHeight; delete bar.dataset.jump; }
   }, [active, results, thumb]);
 
-  const choose = (item: PaletteItem | undefined) => {
+  const goNew = (kind: PaletteScope) => { onClose(false); void navigate(NEW[kind]); };
+  const choose = (item: PaletteItem | undefined, byKey: boolean) => {
     if (!item) return;
+    if (item.target.type === 'scope') { setScope(item.target.scope); if (item.target.scope) setQuery(''); setCursor(0); inputRef.current?.focus(); return; }
+    if (byKey) spendEnter();
+    if (item.target.type === 'run') { onClose(true); item.target.run(); return; }
     if (item.target.type === 'navigate') {
       onClose(false);
       void navigate(item.target.to);
@@ -447,7 +501,8 @@ function CommandPalette({ onClose, onOpenSettings }: { onClose: (restoreFocus: b
     const move = (by: number) => setCursor(Math.max(0, Math.min(results.length - 1, active + by)));
     if (event.key === 'ArrowDown') { event.preventDefault(); move(down); }
     else if (event.key === 'ArrowUp') { event.preventDefault(); move(-down); }
-    else if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); choose(results[active]); }
+    else if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); if (!event.repeat) choose(results[active], true); }
+    else if (event.key === 'Backspace' && scope && !query) { event.preventDefault(); setScope(null); setCursor(0); }
     else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(true); }
   };
 
@@ -471,12 +526,18 @@ function CommandPalette({ onClose, onOpenSettings }: { onClose: (restoreFocus: b
         style={thumb ? { maxHeight: `calc(${Math.round(viewport.height)}px - var(--app-safe-area-top, 0px) - 28px)` } : undefined}
       >
         <div className={`flex h-[54px] shrink-0 items-center gap-3 px-4 ${thumb ? 'border-t border-line' : 'border-b border-line'}`}>
+          {scope && (
+            <button type="button" onClick={() => { setScope(null); setCursor(0); inputRef.current?.focus(); }} aria-label={`${scope === 'project' ? 'Projects' : 'Sessions'} only. Search everything instead`} className="flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-surface-2 px-2 text-[13px] text-fg-2 hover:text-fg cursor-pointer">
+              {scope === 'project' ? 'Projects' : 'Sessions'}<X size={12} aria-hidden />
+            </button>
+          )}
           <input
+            ref={inputRef}
             autoFocus
             value={query}
             onChange={(event) => { setQuery(event.target.value); setCursor(0); setNote(null); }}
             onKeyDown={onKeyDown}
-            placeholder="Jump to anything, or search past work…"
+            placeholder={scope ? `Find a ${scope}…` : 'Jump to anything, or search past work…'}
             aria-label="Search projects, sessions, jobs and past work"
             aria-activedescendant={results[active] ? `palette-row-${active}` : undefined}
             className="min-w-0 flex-1 bg-transparent text-[15.5px] text-fg placeholder:text-fg-3 outline-none"
@@ -487,7 +548,7 @@ function CommandPalette({ onClose, onOpenSettings }: { onClose: (restoreFocus: b
         {note && <NoteDetail note={note} onOpen={(to) => { onClose(false); void navigate(to); }} onBack={() => setNote(null)} />}
         <div ref={listRef} role="listbox" hidden={note !== null} className={`tac-palette-list flex overflow-y-auto overscroll-contain p-2 ${thumb ? 'flex-col-reverse' : 'flex-col'}`}>
           <div ref={highlightRef} className="tac-palette-hi" aria-hidden="true" />
-          {results.length === 0 && !pastWork.pending && <div className="px-3 py-6 text-[14px] text-fg-3">No match for “{query.trim()}”</div>}
+          {(scope ? results.every((item) => item.group === 'Search everything') : results.length === 0 && !pastWork.pending) && <div className="px-3 py-6 text-[14px] text-fg-3">No match for “{query.trim()}”</div>}
           {results.map((item, index) => {
             // A group's name sits above its rows either way; read upward, that is on the group's last row.
             const edge = thumb ? results[index + 1] : results[index - 1];
@@ -496,7 +557,12 @@ function CommandPalette({ onClose, onOpenSettings }: { onClose: (restoreFocus: b
             const on = index === active;
             return (
               <div key={`${item.group}:${item.id}`} className="shrink-0">
-                {head && <div className={`px-3 pb-1.5 text-[12.5px] text-fg-3 ${topmost ? 'pt-1.5' : 'pt-4'}`}>{head}</div>}
+                {head && head !== 'Search everything' && (
+                  <div className={`flex items-center justify-between px-3 pb-1.5 text-[12.5px] text-fg-3 ${topmost ? 'pt-1.5' : 'pt-4'}`}>
+                    {head}
+                    {scope && <NewButton scope={scope} onClick={() => goNew(scope)} />}
+                  </div>
+                )}
                 <button
                   type="button"
                   id={`palette-row-${index}`}
@@ -506,7 +572,7 @@ function CommandPalette({ onClose, onOpenSettings }: { onClose: (restoreFocus: b
                   data-palette-kind={item.kind}
                   // A resting mouse must not take the highlight back when the list scrolls under it: only a real move does.
                   onPointerMove={(event) => { if (event.pointerType === 'mouse' && !on) setCursor(index); }}
-                  onClick={() => choose(item)}
+                  onClick={(event) => choose(item, event.detail === 0)}
                   className={`relative z-[1] flex w-full gap-3 rounded-lg px-3 text-left ${item.hit ? 'items-start py-2.5' : on && item.subtitle ? 'items-center py-2' : 'items-center min-h-[40px] py-2'}`}
                 >
                   <span className="flex w-[18px] shrink-0 justify-center"><ItemIcon item={item} /></span>
@@ -524,11 +590,16 @@ function CommandPalette({ onClose, onOpenSettings }: { onClose: (restoreFocus: b
                   ) : (
                     <span className="min-w-0 flex-1">
                       <span className={`block break-words text-[14.5px] leading-snug ${on ? 'text-fg' : 'text-fg-2'}`}>{item.title}</span>
+                      {item.where && <span className="block break-words pt-0.5 text-[12px] text-fg-3 md:hidden">{item.where}</span>}
+                      {item.passage && <span className="block break-words pt-0.5 text-[12.5px] leading-snug text-fg-3">{item.passage}</span>}
                       {on && item.subtitle && <span className="block break-words pt-0.5 text-[12px] text-fg-3">{item.subtitle}</span>}
                     </span>
                   )}
-                  {item.keys && <span className="flex shrink-0 gap-1">{item.keys.map((key) => <Kbd key={key}>{key}</Kbd>)}</span>}
-                  {on && !item.keys && !item.hit && <span className="hidden shrink-0 md:inline-flex"><Kbd>↵</Kbd></span>}
+                  {item.draft && <span className="flex shrink-0 items-center gap-1.5 text-[12.5px] text-fg-2"><Pencil size={12} aria-hidden />Draft</span>}
+                  {item.where && <span className="hidden max-w-[42%] shrink-0 break-words text-right text-[12.5px] text-fg-3 md:block">{item.where}</span>}
+                  {item.ago && !item.keys && item.kind !== 'archived' && <span className="w-8 shrink-0 text-right text-[12.5px] tabular-nums text-fg-3">{item.ago}</span>}
+                  {item.keys && <span className="hidden shrink-0 gap-1 md:flex">{item.keys.map((key) => <Kbd key={key}>{key}</Kbd>)}</span>}
+                  {on && !item.keys && !item.hit && !item.where && <span className="hidden shrink-0 md:inline-flex"><Kbd>↵</Kbd></span>}
                 </button>
               </div>
             );

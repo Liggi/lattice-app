@@ -22,27 +22,6 @@ export function formatSessionFailureMessage(provider: ConversationProvider, rawE
   return `${provider === 'codex' ? 'Codex' : 'Claude'} session failed: ${message}`;
 }
 
-/**
- * Put the text of a refused send back as the composer's draft. The composer
- * clears itself on submit and keeps what it cleared as a raw backup; its
- * draft is stored JSON-encoded, so the backup is encoded on the way back.
- * Returns whether there was anything to restore.
- */
-export function restoreComposerDraft(conversationId: string | undefined): boolean {
-  const draftKey = conversationId ? `composer-draft-${conversationId}` : 'composer-draft-home';
-  const backupKey = `${draftKey}-backup`;
-  try {
-    const backup = localStorage.getItem(backupKey);
-    if (!backup) return false;
-    localStorage.setItem(draftKey, JSON.stringify(backup));
-    localStorage.removeItem(backupKey);
-    return true;
-  } catch {
-    // Storage unavailable (private mode, quota): nothing was restored.
-    return false;
-  }
-}
-
 interface ConversationSendSession {
   messages: ChatMessage[];
   isActive: boolean;
@@ -68,7 +47,6 @@ export function useConversationSendHandlers(params: {
   session: ConversationSendSession;
   setSessionOptimisticOngoing: (sessionId: string, provider?: ConversationProvider) => void;
   invalidateConversations: () => Promise<void>;
-  restoreDraftFromBackup: () => void;
   setSessionFailureError: (value: string | null) => void;
   nextStepsDismissedRef: MutableRefObject<boolean>;
   /**
@@ -87,6 +65,7 @@ export function useConversationSendHandlers(params: {
    */
   onAnnotationsSent?: (sentIds: string[]) => void;
 }): {
+  /** Resolves false when the message was not accepted. */
   handleSendMessage: (
     message: string,
     workingDirectory?: string,
@@ -95,7 +74,7 @@ export function useConversationSendHandlers(params: {
     attachments?: ContentBlockParam[],
     reasoningEffort?: string,
     pastes?: PastedSpan[],
-  ) => Promise<void>;
+  ) => Promise<boolean>;
 } {
   const {
     conversationId,
@@ -104,7 +83,6 @@ export function useConversationSendHandlers(params: {
     session,
     setSessionOptimisticOngoing,
     invalidateConversations,
-    restoreDraftFromBackup,
     setSessionFailureError,
     nextStepsDismissedRef,
     getPendingAnnotations,
@@ -128,7 +106,7 @@ export function useConversationSendHandlers(params: {
     const pendingAnnotations = getPendingAnnotations?.() ?? [];
     // A notes-only submit whose notes are already on an unresolved send is a
     // repeat click: there is nothing left to send.
-    if (!message.trim() && !attachments?.length && pendingAnnotations.length === 0) return;
+    if (!message.trim() && !attachments?.length && pendingAnnotations.length === 0) return false;
     const annotationIds = pendingAnnotations.map((annotation) => annotation.id);
     onAnnotationsSending?.(annotationIds);
 
@@ -143,6 +121,7 @@ export function useConversationSendHandlers(params: {
       void api.unifiedUpdateConversation(conversationId, { pausedReason: null });
     }
 
+    let accepted = false;
     try {
       // Notes on screenshots go out as a marked copy of each, attached after the user's own images.
       const userImages = attachments?.filter((block) => block.type === 'image').length ?? 0;
@@ -157,12 +136,12 @@ export function useConversationSendHandlers(params: {
       if (conversationId) {
         setSessionOptimisticOngoing(conversationId, provider);
       }
-      // A refused send has already shown its reason; the text goes back in
-      // the composer and the notes stay pending for the next attempt.
-      if (!await session.sendMessage(outgoingMessage, model, permissionMode, attachments, reasoningEffort, pastes)) {
+      // A refused send has already shown its reason; the composer puts its
+      // draft back and the notes stay pending for the next attempt.
+      accepted = await session.sendMessage(outgoingMessage, model, permissionMode, attachments, reasoningEffort, pastes);
+      if (!accepted) {
         onAnnotationsReleased?.(annotationIds);
-        restoreDraftFromBackup();
-        return;
+        return false;
       }
       if (annotationIds.length > 0) {
         onAnnotationsSent?.(annotationIds);
@@ -172,8 +151,8 @@ export function useConversationSendHandlers(params: {
       console.error('[ConversationView] Send failed:', error);
       onAnnotationsReleased?.(annotationIds);
       setSessionFailureError(formatSessionFailureMessage(provider, error));
-      restoreDraftFromBackup();
     }
+    return accepted;
   }, [
     conversationId,
     conversationPausedReason,
@@ -181,7 +160,6 @@ export function useConversationSendHandlers(params: {
     session,
     setSessionOptimisticOngoing,
     invalidateConversations,
-    restoreDraftFromBackup,
     setSessionFailureError,
     nextStepsDismissedRef,
     getPendingAnnotations,

@@ -22,11 +22,11 @@ import { act, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkersResponse } from '../../src/types/worker-events.js';
 
-const getWorkers = vi.fn<(conversationId: string) => Promise<WorkersResponse>>();
+const getWorkers = vi.fn<(conversationId: string, signal: AbortSignal) => Promise<WorkersResponse>>();
 
 vi.mock('../../src/web/chat/services/api.js', () => ({
   api: {
-    getWorkers: (conversationId: string) => getWorkers(conversationId),
+    getWorkers: (conversationId: string, signal: AbortSignal) => getWorkers(conversationId, signal),
   },
 }));
 
@@ -95,6 +95,28 @@ describe('useWorkers freshness after a gap in the stream', () => {
     });
 
     expect(getWorkers).toHaveBeenCalledTimes(2);
+  });
+
+  it('gives up on a request that a sleep cut off, and shows the answer to the next one', async () => {
+    const asked: { signal: AbortSignal; answer: (response: WorkersResponse) => void }[] = [];
+    getWorkers.mockImplementation((_, signal) => new Promise((answer) => { asked.push({ signal, answer }); }));
+    const view = render(<Harness />);
+    expect(asked).toHaveLength(1);
+
+    await act(async () => { setVisibility('hidden'); setVisibility('visible'); });
+    expect(asked).toHaveLength(2);
+    expect(asked[0].signal.aborted).toBe(true);
+    connectedAt = new Date(2_000);
+    await act(async () => { view.rerender(<Harness />); });
+    expect(asked).toHaveLength(3);
+
+    const one = { ...EMPTY_RESPONSE, workers: [{ worker: 'conv-one' }] } as unknown as WorkersResponse;
+    await act(async () => { asked[2].answer(one); });
+    expect(view.getByTestId('count').textContent).toBe('1');
+    // One that comes in late says how things were before.
+    await act(async () => { asked[0].answer(EMPTY_RESPONSE); });
+    expect(view.getByTestId('count').textContent).toBe('1');
+    expect(asked).toHaveLength(3);
   });
 
   it('does not refetch while nothing has changed', async () => {

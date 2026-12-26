@@ -1,0 +1,154 @@
+/* The button sits in a notch cut from the reply box's lower left corner. The two
+   share a grid cell; only the toolbar makes room, so the draft keeps its full width. */
+[data-composer-box]:has(> .phone-switch) {
+  display:grid; grid-template-columns:minmax(0,1fr);
+  --switch-width:44px; --switch-height:44px; --switch-radius:14px; --switch-gap:6px;
+  --slot-x:calc(var(--switch-width) + var(--switch-gap));
+  --slot-y:calc(var(--switch-height) + var(--switch-gap));
+  --slot-r:calc(var(--switch-radius) + var(--switch-gap));
+  /* Since and the scene follow the footer's content height, including this space. */
+  margin-bottom:max(0px, var(--switch-keyboard,0px) - var(--app-composer-dock-bottom-gap) - var(--app-safe-area-bottom));
+}
+.phone-switch, .phone-switch + .lattice-dock { grid-area:1/1; }
+.phone-switch + .lattice-dock [data-testid="composer-status-bar"] {
+  margin-left:var(--slot-x);
+  padding-top:16px;
+}
+.phone-switch {
+  position:relative; z-index:1; align-self:end; justify-self:start;
+  display:flex; align-items:center; justify-content:center;
+  width:var(--switch-width); height:var(--switch-height); border-radius:var(--switch-radius);
+  color:var(--color-fg); padding:0;
+  background:var(--color-composer-surface); border:1px solid var(--color-line);
+  pointer-events:auto; cursor:pointer; touch-action:manipulation;
+  -webkit-tap-highlight-color:transparent; -webkit-user-select:none; user-select:none;
+}
+.phone-switch svg { color:var(--color-composer-active); }
+.scene + .lattice-chat-footer .phone-switch {
+  color:#faf9ff; background:rgb(17 19 32 / 73%); border-color:#f5f2ff33;
+  box-shadow:var(--shade); -webkit-backdrop-filter:var(--frost); backdrop-filter:var(--frost);
+}
+.scene + .lattice-chat-footer .phone-switch svg { color:#98e8fa; }
+.lattice-chat-column:has(.since[data-page]) .phone-switch { background:#242537; }
+.phone-switch:active { filter:brightness(1.4); }
+.phone-switch:focus-visible { outline:2px solid var(--color-composer-active); outline-offset:2px; }
+
+/* Use the question tab's outline for the two shoulders and the inward arc.
+   Insetting the fill makes its convex radii 1px smaller and its concave radius 1px bigger. */
+.phone-switch + .lattice-dock::before,
+.phone-switch + .lattice-dock > :is(.lattice-dock__ring,.lattice-dock__fill) {
+  --corner:var(--slot-r);
+  --switch-corner:
+    hline to calc(var(--slot-x) + var(--r)),
+    arc to var(--slot-x) calc(100% - var(--r)) of var(--r) cw,
+    vline to calc(100% - var(--slot-y) + var(--corner)),
+    arc to calc(var(--slot-x) - var(--corner)) calc(100% - var(--slot-y)) of var(--corner) ccw,
+    hline to var(--r),
+    arc to 0 calc(100% - var(--slot-y) - var(--r)) of var(--r) cw;
+}
+.phone-switch + .lattice-dock .lattice-dock__fill { --corner:calc(var(--slot-r) + 1px); }
+.phone-switch + .lattice-dock .lattice-dock__ring {
+  --switch-inner:
+    hline to calc(var(--slot-x) + var(--r)),
+    arc to calc(var(--slot-x) + 1px) calc(100% - var(--r)) of var(--in) cw,
+    vline to calc(100% - var(--slot-y) + var(--slot-r)),
+    arc to calc(var(--slot-x) - var(--slot-r)) calc(100% - var(--slot-y) - 1px) of calc(var(--slot-r) + 1px) ccw,
+    hline to var(--r),
+    arc to 1px calc(100% - var(--slot-y) - var(--r)) of var(--in) cw;
+}
+/* Keep the gap clear of the picture's glass backing as well as its colour. */
+.phone-switch + .lattice-dock::before {
+  clip-path:shape(from 0 0, hline to 100%, vline to 100%, var(--switch-corner), close);
+}
+@media (max-width:443px) {
+  .phone-switch + .lattice-dock [data-testid="session-model"] { padding-inline:3px; gap:4px; }
+  .phone-switch + .lattice-dock [data-testid="goal-action-button"] { flex-shrink:0; }
+}
+@media (max-width:374px) {
+  .phone-switch + .lattice-dock [data-testid="session-model"] > span[aria-hidden] { display:none; }
+}
+@media (max-width:356px) {
+  .phone-switch + .lattice-dock [data-testid="session-model"] .truncate > span {
+    position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%);
+  }
+}
+/* With Stop and Working present, leave the effort in the model menu. */
+@media (max-width:429px) {
+  .phone-switch + .lattice-dock [data-composer-status="active"] [data-testid="session-model"] .truncate > span {
+    position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%);
+  }
+}
+@media (max-width:379px) {
+  .phone-switch + .lattice-dock [data-composer-status="active"] [data-testid="session-model"] > span[aria-hidden] { display:none; }
+}
+@media (max-width:362px) {
+  .phone-switch + .lattice-dock [data-composer-status="active"] [data-testid="composer-status-bar"] > div:first-child > div:has(> .whitespace-nowrap) {
+    position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%);
+  }
+}
+
+/* With the context gauge there as well, Stop says it is working; on the smallest phones the model's arrow goes too. */
+@media (max-width:429px) {
+  .phone-switch + .lattice-dock [data-composer-status="active"] [data-testid="composer-status-bar"]:has([data-testid="token-usage"]) > div:first-child > div:has(> .whitespace-nowrap) {
+    position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%);
+  }
+}
+@media (max-width:335px) {
+  .phone-switch + .lattice-dock [data-composer-status="active"] [data-testid="composer-status-badges"]:has([data-testid="token-usage"]) [data-testid="model-selector"] { min-width:0; }
+  .phone-switch + .lattice-dock [data-composer-status="active"] [data-testid="composer-status-badges"]:has([data-testid="token-usage"]) [data-testid="session-model"] > svg { display:none; }
+}
+
+/* The scene column already measures its own height. Allow for the bottom toolbar
+   and the closed catch-up strip, keeping both accessible on a short keyboard viewport.
+   Let the editor scroll a row earlier if necessary. */
+.lattice-chat-column:has(> .since) > .lattice-chat-footer [data-composer-box]:has(.phone-switch) .cm-scroller {
+  --room:calc(100cqh - var(--switch-keyboard,0px) - 132px - var(--file-row,0px));
+  max-height:clamp(50px, calc(round(down, var(--room) - 4px, 22.75px) + 4px), 186px);
+}
+.phone-switch + .lattice-dock:has([data-composer-status] > div > .overflow-x-auto) { --file-row:36px; }
+.lattice-chat-column:not(:has(> .scene)) .phone-switch + .lattice-dock .cm-scroller {
+  --room:calc(var(--switch-room,100dvh) - 96px - var(--file-row,0px));
+  max-height:clamp(50px, calc(round(down, var(--room) - 16px, 22.75px) + 16px), 198px);
+}
+
+.phone-picker {
+  --ice:var(--color-composer-active); --ink:var(--color-fg); --quiet:var(--color-fg-2);
+  --hair:var(--color-line-2); --sheet:var(--color-surface); --field:var(--color-bg);
+  color:var(--ink); background:var(--sheet); -webkit-user-select:none; user-select:none;
+  position:fixed; inset:auto 0 max(16px, calc(var(--app-safe-area-bottom,0px) + 12px));
+  width:calc(100% - 24px); max-width:510px; margin:0 auto; padding:0;
+  border:0; border-radius:23px; outline:none; box-shadow:0 18px 62px #03040d66; overflow:hidden;
+}
+.phone-picker[data-over-scene] {
+  --ice:#98e8fa; --ink:#faf9ff; --quiet:#c4c5d7; --hair:#edeaff25; --sheet:#1d1e31; --field:#1010219c;
+}
+.phone-picker[open] { display:flex; flex-direction:column; }
+.phone-picker::backdrop { background:rgb(6 7 20 / 55%); }
+.phone-picker button, .phone-search label, .phone-note { display:flex; align-items:center; }
+.phone-picker svg, .phone-row .ssi-box { flex:none; }
+.phone-picker button { color:inherit; line-height:1.25; cursor:pointer; touch-action:manipulation; -webkit-tap-highlight-color:transparent; }
+.phone-picker button:active { background-color:#bdedf61c; }
+.phone-picker button:focus-visible { outline:2px solid var(--ice); outline-offset:-3px; }
+.phone-sheet { min-height:0; display:flex; flex-direction:column; border:1px solid var(--hair); border-radius:inherit; overflow:hidden; }
+.phone-sheet h2 { font-size:17px; font-weight:580; line-height:1.25; letter-spacing:-.32px; margin:0; padding:19px 19px 14px; }
+.phone-choices { max-height:208px; display:flex; flex-direction:column-reverse; overflow-y:auto; scrollbar-width:none; overscroll-behavior:contain; padding:0 8px; }
+.phone-choices::-webkit-scrollbar { display:none; }
+.phone-choices > * { flex:none; }
+.phone-row { width:100%; min-height:52px; padding:8px 11px; gap:12px; font-size:15px; text-align:left; border-radius:11px; }
+.phone-name { flex:1; min-width:0; overflow-wrap:anywhere; }
+.phone-row .ssi-box { color:var(--quiet); }
+.phone-note { flex:none; gap:6px; color:var(--quiet); font-size:12.5px; font-weight:490; }
+.phone-ask { color:#ffe3a2; }
+.phone-failed { color:#ffaaa4; }
+.phone-back { color:var(--ice); }
+.phone-row[data-previous] { background:#8edadf17; font-weight:535; }
+.phone-search { display:flex; flex:none; align-items:center; gap:7px; padding:12px 8px 13px 13px; color:var(--quiet); }
+.phone-search label { padding:0 13px; gap:9px; flex:1; min-width:0; background:var(--field); border-radius:14px; }
+.phone-search input { width:100%; min-width:0; height:46px; font-size:16px; color:var(--ink); outline:none; caret-color:var(--ice); -webkit-user-select:text; user-select:text; }
+.phone-search input::placeholder { color:var(--quiet); }
+.phone-search button { width:44px; min-height:44px; justify-content:center; border-radius:16px; }
+.phone-none { padding:10px 12px 20px; color:var(--quiet); }
+@media (max-width:389px) {
+  .phone-row { gap:8px; font-size:14px; padding-inline:9px; }
+  .phone-note:not(.phone-back) { font-size:12px; }
+}

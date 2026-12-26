@@ -1,0 +1,42 @@
+/* The card of whatever the project's jobs run on, in the reply box's dark glass. */
+.scene-card:has(.press-jobs) {
+  --color-fg: #fffaf4; --color-fg-2: #d1cfdd; --color-surface-2: #ffffff0d;
+  background: #171727f7; border-color: #ffebcd38; border-radius: 14px;
+  box-shadow: 0 6px 18px #0b071b57, inset 0 1px #fff9cd0d;
+  padding: 10px 13px;
+}
+.press-jobs { width: 100%; min-width: 0; text-align: left; }
+.press-jobs > strong { display: block; font-size: 15px; margin: 4px 0 6px; }
+.press-jobs svg { flex: none; }
+.press-jobs button:hover { background-color: #ffffff0d; }
+
+.press-owner {
+  display: flex; align-items: center; gap: 7px; width: 100%; min-height: 38px; padding-block: 3px;
+  text-align: left; font-size: 13.5px; font-weight: 550; line-height: 1.2; color: var(--color-fg);
+}
+button.press-owner { min-height: 44px; }
+.press-owner > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.press-owner small { font-size: 13px; font-weight: 450; color: var(--color-fg-2); }
+.press-owner small[data-outcome=done] { color: #96f6c2; }
+.press-owner small[data-outcome=stopped] { color: #ffa29b; }
+.scene .press-owner canvas { flex: none; width: 32px; height: 32px; }
+
+/* Short enough on a phone to sit over the machine without covering anyone. The Moon's stands lower. */
+.press-list, .press-roster { max-height: 96px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+[data-world=moon] :is(.press-list, .press-roster) { max-height: 167px; }
+@container scene (min-width: 520px) { .press-list, .press-roster { max-height: 220px; } }
+
+/* The whole row opens the job, past the words. */
+.press-row { position: relative; display: flex; align-items: center; gap: 7px; min-height: 44px; border-top: 1px solid #faf8ff19; }
+.press-row > :first-child { flex: 1; min-width: 0; min-height: 44px; margin: 0; padding: 7px 0; }
+.press-row button::after { content: ''; position: absolute; inset: 0; }
+.press-row > svg, .press-owner svg { color: #a9a6bc; pointer-events: none; }
+
+.press-roster { display: grid; grid-template-columns: repeat(auto-fill, minmax(62px, 1fr)); }
+.press-roster button { min-height: 48px; border-radius: 10px; gap: 3px; }
+.press-roster button:active { background-color: #fff2; }
+.press-roster .press-owner canvas { width: 40px; height: 40px; }
+.press-roster .press-owner small { font-size: 15px; font-weight: 520; color: var(--color-fg); }
+/* A face is enough to pick by. Its name is for hovering and for a screen reader. */
+.press-roster .press-owner:has(canvas) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.press-roster .press-owner:not(:has(canvas)) { grid-column: 1 / -1; min-height: 44px; gap: 7px; }

@@ -17,11 +17,19 @@ export interface ReplayMeta {
   replayedCount: number
 }
 
+/**
+ * Why there is no connection: the server ended it, nothing arrived for too
+ * long, it broke, a new one could not be opened, or it was replaced because the
+ * page woke or the device came back online.
+ */
+export type DisconnectCause = 'closed' | 'silent' | 'broken' | 'unreachable' | 'woke' | 'online'
+
 export interface SSEClientOptions {
   url: string
   onEvent: (event: SessionEvent) => void
   onConnected: () => void
-  onDisconnected: () => void
+  /** A connection was lost, or an attempt to open one failed. */
+  onDisconnected: (cause: DisconnectCause) => void
   onReset: () => void
   onError: (message: string) => void
   getLastSeq: () => number
@@ -39,7 +47,8 @@ const MAX_RETRIES = 10
  * connection is dead and force a reconnect. The server sends heartbeat
  * comments every 10s, so 25s ≈ 2.5× the interval — generous enough to
  * tolerate network jitter, tight enough to catch zombie connections from
- * sleep/wake cycles or network switches.
+ * sleep/wake cycles or network switches. It covers opening a connection too:
+ * a request sent as the network goes away can otherwise hang for minutes.
  */
 const HEARTBEAT_TIMEOUT_MS = 25_000
 
@@ -52,11 +61,16 @@ export class SSEClient {
   private running = false
   private looping = false
   private visibilityHandler: (() => void) | null = null
+  private onlineHandler: (() => void) | null = null
   private connectionEstablished = false
   /** Wall-clock time of the last byte received. The heartbeat watchdog
    *  can't be trusted across a background freeze — timers don't run while
    *  the page is frozen — so the visibility handler checks this instead. */
   private lastDataAt = 0
+  /** Set by whichever of this client's own checks ends a connection. */
+  private endedBy: DisconnectCause | null = null
+  /** Ends the wait before the next attempt; null while not waiting. */
+  private retryNow: (() => void) | null = null
 
   constructor(options: SSEClientOptions) {
     this.options = options
@@ -76,6 +90,7 @@ export class SSEClient {
     this.looping = false
     this.controller?.abort()
     this.controller = null
+    this.retryNow?.()
     this.teardownVisibilityHandler()
   }
 
@@ -88,7 +103,10 @@ export class SSEClient {
 
       while (this.running) {
         this.connectionEstablished = false
+        this.endedBy = null
+        this.lastDataAt = Date.now()
         this.controller = new AbortController()
+        let cause: DisconnectCause = 'closed'
 
         try {
           const result = await this.connect(this.controller.signal)
@@ -107,8 +125,7 @@ export class SSEClient {
               this.running = false
               return
             }
-            const delay = Math.min(INITIAL_RETRY_MS * 2 ** attempt, MAX_RETRY_MS)
-            await sleep(delay)
+            await this.waitToRetry(attempt)
             continue
           }
 
@@ -123,10 +140,13 @@ export class SSEClient {
             return
           }
 
+          cause = this.whyEnded()
+
           // Connection was healthy before interruption (e.g. heartbeat
           // timeout, network glitch mid-stream) — not a sign of a broken
           // server, so forgive the error instead of accumulating retries.
-          if (this.connectionEstablished) {
+          // Nor is one this client gave up on because the network changed.
+          if (this.connectionEstablished || cause === 'woke' || cause === 'online') {
             attempt = 0
           } else {
             attempt++
@@ -137,13 +157,12 @@ export class SSEClient {
             this.running = false
             return
           }
-
-          const delay = Math.min(INITIAL_RETRY_MS * 2 ** attempt, MAX_RETRY_MS)
-          await sleep(delay)
         }
 
         if (this.running) {
-          this.options.onDisconnected()
+          this.options.onDisconnected(cause)
+          // The first attempt after a working connection goes out at once.
+          if (attempt > 0) await this.waitToRetry(attempt)
         }
       }
     } finally {
@@ -151,30 +170,26 @@ export class SSEClient {
     }
   }
 
+  private whyEnded(): DisconnectCause {
+    return this.endedBy ?? (this.connectionEstablished ? 'broken' : 'unreachable')
+  }
+
+  /** Waits 1s after the first failure and twice as long after each one more. */
+  private waitToRetry(attempt: number): Promise<void> {
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer)
+        this.retryNow = null
+        resolve()
+      }
+      const timer = setTimeout(done, Math.min(INITIAL_RETRY_MS * 2 ** (attempt - 1), MAX_RETRY_MS))
+      this.retryNow = done
+    })
+  }
+
   private async connect(signal: AbortSignal): Promise<'ok' | 'no_session'> {
     const afterSeq = this.options.getLastSeq()
     const url = `${this.options.url}?after=${afterSeq}`
-
-    const response = await fetch(url, {
-      headers: { Accept: 'text/event-stream' },
-      signal,
-    })
-
-    if (!response.ok) {
-      throw new Error(`SSE connect failed: ${response.status}`)
-    }
-
-    if (!response.body) {
-      throw new Error('SSE response has no body')
-    }
-
-    // Don't fire onConnected() eagerly on HTTP 200 — the server may
-    // immediately send a no_session reset and close the stream. Firing
-    // onConnected then onDisconnected in rapid succession causes a
-    // visible Connected→Idle flash. Instead, defer until we receive the
-    // first real (non-reset) event, proving the session actually exists.
-    let connectedFired = false
-    let gotNoSession = false
 
     // Heartbeat timeout: if the server stops sending data (heartbeats or
     // events), the TCP connection may be zombie (sleep/wake, network switch).
@@ -183,6 +198,7 @@ export class SSEClient {
     const resetHeartbeat = () => {
       if (heartbeatTimer) clearTimeout(heartbeatTimer)
       heartbeatTimer = setTimeout(() => {
+        this.endedBy = 'silent'
         this.controller?.abort()
       }, HEARTBEAT_TIMEOUT_MS)
     }
@@ -193,7 +209,29 @@ export class SSEClient {
       }
     }
 
+    // Don't fire onConnected() eagerly on HTTP 200 — the server may
+    // immediately send a no_session reset and close the stream. Firing
+    // onConnected then onDisconnected in rapid succession causes a
+    // visible Connected→Idle flash. Instead, defer until we receive the
+    // first real (non-reset) event, proving the session actually exists.
+    let connectedFired = false
+    let gotNoSession = false
+
+    resetHeartbeat()
     try {
+      const response = await fetch(url, {
+        headers: { Accept: 'text/event-stream' },
+        signal,
+      })
+
+      if (!response.ok) {
+        throw new Error(`SSE connect failed: ${response.status}`)
+      }
+
+      if (!response.body) {
+        throw new Error('SSE response has no body')
+      }
+
       await getBytes(
         response.body,
         getLines(
@@ -259,32 +297,36 @@ export class SSEClient {
         // when it sees document.hidden, preserving the retry budget.
         this.controller?.abort()
       } else {
-        // Tab visible again — start a fresh loop (attempt counter resets)
-        if (this.running && !this.looping) {
-          this.connectLoop()
-        } else if (this.running && this.looping && Date.now() - this.lastDataAt > HEARTBEAT_TIMEOUT_MS) {
-          // The loop is still parked on a read from a connection that died
-          // while the page was frozen (phone backgrounding kills the TCP
-          // stream without erroring the fetch). The heartbeat watchdog would
-          // eventually catch it, but its timer was frozen too — abort now so
-          // the catch handler reconnects immediately instead of after the
-          // watchdog thaws.
-          this.controller?.abort()
-        }
+        // The connection may have died while the page was frozen (phone
+        // backgrounding kills the TCP stream without erroring the fetch). The
+        // heartbeat watchdog's timer was frozen too, so check the clock.
+        this.connectNow(Date.now() - this.lastDataAt > HEARTBEAT_TIMEOUT_MS ? 'woke' : null)
       }
     }
+    // Whatever was open belonged to the network the device has left.
+    this.onlineHandler = () => { if (!document.hidden) this.connectNow('online') }
 
     document.addEventListener('visibilitychange', this.visibilityHandler)
+    globalThis.addEventListener?.('online', this.onlineHandler)
+  }
+
+  /** Tries now rather than after the current wait, even if it had given up. `replace` says why an open connection should go too. */
+  private connectNow(replace: DisconnectCause | null): void {
+    if (!this.looping) {
+      this.running = true
+      void this.connectLoop()
+    } else if (this.retryNow) {
+      this.retryNow()
+    } else if (replace) {
+      this.endedBy = replace
+      this.controller?.abort()
+    }
   }
 
   private teardownVisibilityHandler(): void {
-    if (this.visibilityHandler && typeof document !== 'undefined') {
-      document.removeEventListener('visibilitychange', this.visibilityHandler)
-      this.visibilityHandler = null
-    }
+    if (this.visibilityHandler) document.removeEventListener('visibilitychange', this.visibilityHandler)
+    if (this.onlineHandler) globalThis.removeEventListener?.('online', this.onlineHandler)
+    this.visibilityHandler = null
+    this.onlineHandler = null
   }
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
 }

@@ -18,6 +18,9 @@
 import type { ProjectState } from './project-state.js';
 import type { UnreadInboxSummary } from './inbox.js';
 import type { PendingWork } from '../harness/derive-pending-work.js';
+import type { Character, PersonBrief } from './character.js';
+import type { Place } from '../utils/project-places.js';
+import type { Station } from '../utils/worker-stations.js';
 
 export const WORKER_EVENT_TYPES = [
   'worker:started',
@@ -569,6 +572,12 @@ export interface WorkerCardState extends WorkerState {
    */
   contextLimitTokens?: number;
   archived: boolean;
+  /**
+   * When it was last brought back from the archive, however that was done; null
+   * if it never has been. A message or a new assignment for a worker who is
+   * already here leaves it alone. Absent from an older server.
+   */
+  returnedAt?: number | null;
   reportReached: boolean;
   /**
    * What the worker's process is doing now, from the harness — see
@@ -611,6 +620,12 @@ export interface WorkerCardState extends WorkerState {
    * is written; the card shows the worker's own words meanwhile.
    */
   waitPhrase?: string | null;
+  /**
+   * Who this is in the harbour and on the Moon, and which place its work has
+   * put it at: see `services/sessions/worker-stations.ts`. Null for an
+   * archived worker, and for one there is no room for.
+   */
+  station?: Station | null;
   /**
    * What the coordinator's profile calls this worker when it is not the
    * profile's usual kind: "Chief of staff", or a worker role such as "Fable".
@@ -673,6 +688,15 @@ export function workerPendingState(worker: Pick<WorkerCardState, 'runtime' | 'pe
     default:
       return null;
   }
+}
+
+/**
+ * Whether work is happening now. The cube and the activity phrase both claim
+ * it, so this follows the runtime rather than the assignment phase.
+ */
+export function workerIsWorking(worker: Pick<WorkerCardState, 'phase' | 'runtime' | 'queued' | 'pendingWork'>): boolean {
+  return workerPendingState(worker) === 'working' || ((worker.phase === 'working' || workerResumedAfterReport(worker))
+    && worker.runtime !== 'idle' && worker.runtime !== 'exited' && worker.runtime !== 'stopping');
 }
 
 const PENDING_WAIT_WORDS: Record<'background_task' | 'scheduled_wakeup', string> = {
@@ -749,6 +773,20 @@ export interface WorkersResponse {
   history: WorkerHistoryRow[];
   /** The coordinator's written project state (see `project-state.ts`); null when the conversation is not a coordinator. */
   project: ProjectState | null;
+  /**
+   * Where this conversation is in the harbour and on the Moon. A worker is in
+   * its project's place, so there `workersPlace` gives the others in it.
+   * Absent from a server that predates it.
+   */
+  place?: Place | null;
+  /** Who the conversation is with. Null for somebody who works for another session; absent from a server that predates it. */
+  character?: Character | null;
+  /**
+   * Who is here, by conversation: this one, whoever leads its project and its
+   * own workers. Somebody put away is left out. Absent from a server that
+   * predates it.
+   */
+  people?: Record<string, PersonBrief>;
   /**
    * A coordinator's: when the user last replied about each thread (`t:<seq>`)
    * and card (`d:<id>`), read from its whole log (`repliedAt`), for the

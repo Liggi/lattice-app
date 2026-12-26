@@ -205,6 +205,8 @@ export function ImageViewer({ items, start = 0, messageId, onClose, actions }: {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Escape closes the viewer alone, not also the scene's conversation it was opened from.
+      if (e.key === 'Escape') e.stopPropagation();
       if (draftRef.current) {
         if (e.key === 'Escape') setDraft(null);
         return;
@@ -213,11 +215,11 @@ export function ImageViewer({ items, start = 0, messageId, onClose, actions }: {
       else if (e.key === 'ArrowLeft') go(-1);
       else if (e.key === 'ArrowRight') go(1);
     };
-    window.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
     const overflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
       document.body.style.overflow = overflow;
     };
   }, [onClose, go]);

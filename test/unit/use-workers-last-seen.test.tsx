@@ -37,8 +37,8 @@ function roster(...tasks: string[]): WorkersResponse {
 }
 
 function Panel({ id }: { id: string }): JSX.Element {
-  const { workers } = useWorkers(id, 1, 'idle', '');
-  return <div data-testid="tasks">{workers.map((worker) => worker.task).join(',')}</div>;
+  const { workers, known } = useWorkers(id, 1, 'idle', '');
+  return <div data-testid="tasks" data-known={known}>{workers.map((worker) => worker.task).join(',')}</div>;
 }
 
 function deferred(): { promise: Promise<WorkersResponse>; resolve: (value: WorkersResponse) => void } {
@@ -61,14 +61,20 @@ describe('useWorkers on a session switch', () => {
     getWorkers.mockReturnValueOnce(pending.promise);
     const again = render(<Panel id="conv-seen" />);
     expect(again.getByTestId('tasks').textContent).toBe('first');
+    expect(again.getByTestId('tasks').dataset.known).toBe('true');
 
     await act(async () => pending.resolve(roster('first', 'second')));
     expect(again.getByTestId('tasks').textContent).toBe('first,second');
   });
 
-  it('starts empty for a project not seen before', () => {
-    getWorkers.mockReturnValueOnce(deferred().promise);
+  it('starts empty for a project not seen before, and says that nobody is known of yet', async () => {
+    const pending = deferred();
+    getWorkers.mockReturnValueOnce(pending.promise);
     const view = render(<Panel id="conv-new" />);
     expect(view.getByTestId('tasks').textContent).toBe('');
+    expect(view.getByTestId('tasks').dataset.known).toBe('false');
+
+    await act(async () => pending.resolve(roster()));
+    expect(view.getByTestId('tasks').dataset.known).toBe('true');
   });
 });

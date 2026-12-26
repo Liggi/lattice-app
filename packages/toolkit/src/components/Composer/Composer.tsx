@@ -13,6 +13,7 @@ import { storage } from '../../utils/storage.js';
 import { ComposerEditor, type ComposerInputHandle } from './composer-editor.js';
 import { useLocalStorage } from '../../hooks/useLocalStorage.js';
 import { useAttachments } from '../../hooks/useAttachments.js';
+import { restoreUnsent, showsDraft, withUnsent } from './unsent-draft.js';
 import { AutocompleteDropdown } from './AutocompleteDropdown.js';
 import { ModelMenu, resolveModelSelection } from './ModelMenu.js';
 import { isLongPaste, pastedSpansForSubmit, pastedTextAsInserted, shiftPastedRanges, type PastedRange } from './pasted-spans.js';
@@ -653,6 +654,14 @@ export const Composer = forwardRef<ComposerRef, ComposerProps>(function Composer
 
   // ── Submit ──
 
+  const putBackRef = useRef<(text: string) => void>(() => {});
+  putBackRef.current = (text) => {
+    const next = withUnsent(text, inputRef.current?.value ?? value);
+    setValue(next);
+    storage.set(draftStorageKey, next);
+  };
+  useEffect(() => showsDraft(draftStorageKey, (text) => putBackRef.current(text)), [draftStorageKey]);
+
   const handleSubmit = () => {
     const currentValue = inputRef.current?.value ?? value;
     const trimmedValue = currentValue.trim();
@@ -662,15 +671,7 @@ export const Composer = forwardRef<ComposerRef, ComposerProps>(function Composer
     const attachmentBlocks = hasAttachments ? getContentBlocks() : undefined;
     const pastes = pastedSpansForSubmit(currentValue, pastedRangesRef.current);
 
-    // Save draft backup before clearing
-    const backupKey = `${draftStorageKey}-backup`;
-    try {
-      localStorage.setItem(backupKey, currentValue);
-    } catch {
-      /* quota exceeded */
-    }
-
-    void onSubmit(trimmedValue, {
+    const accepted = onSubmit(trimmedValue, {
       workingDirectory: workingDirectory || undefined,
       attachments: attachmentBlocks,
       ...(pastes.length > 0 ? { pastes } : {}),
@@ -682,6 +683,9 @@ export const Composer = forwardRef<ComposerRef, ComposerProps>(function Composer
     storage.set(draftStorageKey, '');
     clearAttachments();
     resetAutocomplete();
+    void Promise.resolve(accepted).then((answer) => {
+      if (answer === false) restoreUnsent(draftStorageKey, currentValue, attachments);
+    });
   };
 
   // ── Keyboard ──
@@ -743,6 +747,8 @@ export const Composer = forwardRef<ComposerRef, ComposerProps>(function Composer
     } else if (e.key === 'Enter') {
       if (e.shiftKey) return; // Allow newline
       e.preventDefault();
+      // One held down is still doing what it did before the composer had the caret.
+      if (e.repeat) return;
       handleSubmit();
     } else if (e.key === 'c' && e.ctrlKey && (isSessionActive || isSessionConnected)) {
       e.preventDefault();
@@ -971,7 +977,8 @@ export const Composer = forwardRef<ComposerRef, ComposerProps>(function Composer
                     {isStatusSpinning && (
                       <Loader2 size={12} className="shrink-0 animate-spin text-composer-caution" />
                     )}
-                    <span className="text-xs text-composer-text-secondary whitespace-nowrap">{statusLabel}</span>
+                    {/* On the narrowest phones Stop already says it is working, and the model's name needs the room. */}
+                    <span className={cn('text-xs text-composer-text-secondary whitespace-nowrap', statusLabel === 'Working' && 'max-[359px]:sr-only')}>{statusLabel}</span>
                     {isSessionActive && !awaitingAnswer && hasSessionStartTime && (
                       <span className="hidden sm:inline text-xs tabular-nums text-composer-text-faint">{elapsedTime}</span>
                     )}

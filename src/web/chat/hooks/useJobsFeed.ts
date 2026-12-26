@@ -53,3 +53,17 @@ export function useJobsFeed(opts: { active?: boolean; keepId?: string | null } =
 
   return { ...query, refresh };
 }
+
+/**
+ * The jobs feed as the sidebar last read it, for a page that shows its total
+ * beside the sidebar. It asks for nothing itself: a second `useJobsFeed` would
+ * read the feed twice for every change.
+ */
+export function useJobsFeedSnapshot(): UseJobsFeedResult {
+  const queryClient = useQueryClient();
+  const query = useQuery<JobsFeedResponse>({ queryKey: JOBS_FEED_QUERY_KEY, queryFn: () => fetchJobsFeed(null), enabled: false });
+  const refresh = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: JOBS_FEED_QUERY_KEY });
+  }, [queryClient]);
+  return { ...query, refresh };
+}

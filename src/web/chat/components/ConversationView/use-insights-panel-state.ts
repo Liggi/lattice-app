@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useState, useSyncExternalStore } from 'react';
 
 const DESKTOP_MIN_WIDTH = 768;
 
@@ -20,12 +20,22 @@ function persistPreference(open: boolean): void {
   }
 }
 
-export function useInsightsPanelState(): {
+/** At these widths both side panels leave the conversation under 330 pixels, down to 70, so only one is docked at a time. */
+const ROOM_FOR_ONE = '(min-width: 768px) and (max-width: 1023px)';
+function watchRoom(watcher: () => void): () => void {
+  const query = window.matchMedia?.(ROOM_FOR_ONE);
+  query?.addEventListener('change', watcher);
+  return () => query?.removeEventListener('change', watcher);
+}
+const roomForOne = (): boolean => window.matchMedia?.(ROOM_FOR_ONE).matches ?? false;
+
+/** `sidebar` is the sessions sidebar on the other side. Where there is room for one, it covers this panel's choice while open, and opening this panel closes it. */
+export function useInsightsPanelState(sidebar: { open: boolean; toggle?: () => void }): {
   insightsPanelOpen: boolean;
   toggleInsightsPanel: () => void;
   closeInsightsPanel: () => void;
 } {
-  const [insightsPanelOpen, setInsightsPanelOpen] = useState(() => {
+  const [wanted, setInsightsPanelOpen] = useState(() => {
     if (!isDesktopViewport()) return false;
     try {
       const stored = localStorage.getItem('insightsPanelOpen');
@@ -36,13 +46,22 @@ export function useInsightsPanelState(): {
     return true;
   });
 
+  const { open: sidebarOpen, toggle: toggleSidebar } = sidebar;
+  const givesWay = useSyncExternalStore(watchRoom, roomForOne) && sidebarOpen;
+
   const toggleInsightsPanel = useCallback(() => {
+    if (givesWay && toggleSidebar) {
+      persistPreference(true);
+      setInsightsPanelOpen(true);
+      toggleSidebar();
+      return;
+    }
     setInsightsPanelOpen((prev) => {
       const next = !prev;
       persistPreference(next);
       return next;
     });
-  }, []);
+  }, [givesWay, toggleSidebar]);
 
   const closeInsightsPanel = useCallback(() => {
     persistPreference(false);
@@ -50,7 +69,7 @@ export function useInsightsPanelState(): {
   }, []);
 
   return {
-    insightsPanelOpen,
+    insightsPanelOpen: wanted && !givesWay,
     toggleInsightsPanel,
     closeInsightsPanel,
   };

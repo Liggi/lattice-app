@@ -4,6 +4,7 @@
  * shipping watcher's last snapshot.
  */
 
+import { withoutQuietTurnMarker } from '../../constants/quiet-turn.js';
 import { ConversationService } from './conversation-service.js';
 import { SessionInfoService } from './session-info-service.js';
 import { openDecision } from './open-decision.js';
@@ -71,7 +72,7 @@ export function assistantTextFromEvent(data: unknown): string {
 
 /** The opening of the asking turn's message, cut at a sentence end rather than mid-word. Exported for tests. */
 export function summarizeAssistantTurn(raw: string): string | null {
-  const cleaned = raw
+  const cleaned = withoutQuietTurnMarker(raw)
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')

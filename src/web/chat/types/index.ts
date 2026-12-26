@@ -3,6 +3,7 @@ import type { FeedbackProposedData } from '@/types/feedback';
 import type { DecisionAskedData } from '@/types/decisions';
 import type { ExplainAskedData } from '@/types/explain';
 import type { Provider } from '@/types/unified-messages';
+import type { Place } from '@/utils/project-places';
 import type { PastedSpan } from '@liggi/agent-ui-harness/protocol';
 import type { WorkerStartedData, WorkerReassignedData, WorkerAnsweredData, WorkerReportedData, WorkerReportSummaryData, WorkerMovedData } from '@/types/worker-events';
 // Re-export necessary types from backend
@@ -362,6 +363,8 @@ export interface UnifiedConversationSummary {
   pickedUpFrom?: string | null;
   /** Started as `front`, the coordinator persona. Optional: older servers omit it. */
   coordinator?: boolean;
+  /** Where it is in the harbour and on the Moon. Absent for an archived one, and for a worker whose project hasn't been opened yet. */
+  place?: Place;
   insights?: SessionInsights;
   liveStatus?: StreamStatus;
 }

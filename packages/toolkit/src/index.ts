@@ -192,5 +192,5 @@ export type {
 
 // ── Hooks ──
 export { useLocalStorage } from './hooks/useLocalStorage.js';
-export { useAttachments } from './hooks/useAttachments.js';
+export { hasUnsentAttachments, useAttachments } from './hooks/useAttachments.js';
 export type { Attachment, UseAttachmentsReturn } from './hooks/useAttachments.js';

@@ -10,7 +10,7 @@ import { getHarnessSessionManager } from '../../harness/setup.js';
 import { appendCustomHarnessEvent } from '../../harness/harness-custom-events.js';
 import { createLogger } from '../infrastructure/logger.js';
 import { appendProjectNote, readProjectState } from './project-state.js';
-import { getEvent } from '../../session-history/repository.js';
+import { getEvent, seqsOfTypes } from '../../session-history/repository.js';
 import { DatabaseProvider } from '../infrastructure/database-provider.js';
 import { cachedFold } from './fold-cache.js';
 import {
@@ -111,12 +111,13 @@ export function latestWorkerReportText(coordinator: string, worker: string, db: 
   return row?.text ?? null;
 }
 
+const REPORT_TYPES = ['worker:reported', 'worker:asked'];
 /** Each worker's reports and questions in the coordinator's log, oldest first, as seq and time. */
 export function workerReportTimes(coordinator: string, db: Database.Database = DatabaseProvider.getInstance().getDb()): Map<string, Array<{ seq: number; at: number }>> {
   const rows = db.prepare(
     `SELECT json_extract(data, '$.worker') AS worker, seq, timestamp FROM harness_events
-       WHERE session_id = ? AND type IN ('worker:reported', 'worker:asked') ORDER BY seq`,
-  ).all(coordinator) as Array<{ worker: string | null; seq: number; timestamp: number }>;
+       WHERE session_id = ? AND seq IN (${seqsOfTypes('session_id = ?', REPORT_TYPES)}) ORDER BY seq`,
+  ).all(coordinator, coordinator, ...REPORT_TYPES) as Array<{ worker: string | null; seq: number; timestamp: number }>;
   const byWorker = new Map<string, Array<{ seq: number; at: number }>>();
   for (const row of rows) {
     if (!row.worker) continue;

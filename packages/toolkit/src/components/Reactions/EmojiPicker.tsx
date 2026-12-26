@@ -10,6 +10,15 @@ export interface EmojiPickerProps {
 }
 
 /**
+ * Leaves a section out of styling and layout until it is scrolled near, at the
+ * height its rows of eight will have (32px, 2px apart). All 1,900 emoji at once
+ * held the picker's first frame up for most of its opening.
+ */
+function skipUnseen(count: number): React.CSSProperties {
+  return { contentVisibility: 'auto', containIntrinsicHeight: `${Math.ceil(count / 8) * 34 - 2}px` };
+}
+
+/**
  * Every emoji, searchable by Slack shortcode or keyword, in category
  * sections with a jump row. Enter picks the first result of a search. The
  * line under the grid names the emoji under the pointer, as Slack's does.
@@ -93,7 +102,7 @@ export function EmojiPicker({ onPick, autoFocus = true }: EmojiPickerProps): Rea
         {!results && sections.map((section) => (
           <section key={section.id} data-group={section.id}>
             <div className="sticky top-0 z-[1] bg-reaction-surface px-1 pb-1 pt-1.5 text-[11px] font-medium text-reaction-text-faint">{section.label}</div>
-            <div className="grid grid-cols-8 gap-0.5">{section.items.map(cell)}</div>
+            <div className="grid grid-cols-8 gap-0.5" style={skipUnseen(section.items.length)}>{section.items.map(cell)}</div>
           </section>
         ))}
       </div>

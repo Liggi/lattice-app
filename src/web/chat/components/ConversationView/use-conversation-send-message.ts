@@ -1,6 +1,8 @@
 import { useCallback } from 'react';
 import type { ContentBlockParam } from '../../types';
+import { refusal } from '@liggi/agent-ui-harness/client';
 import type { PastedSpan } from '@liggi/agent-ui-harness/protocol';
+import { refusalReason } from '../../utils/send-refusal';
 import { markUserSend } from '../shared/user-send-marks';
 
 /** Signature of the view's send: resolves true when the server accepted the message. */
@@ -102,15 +104,14 @@ export function useConversationSendMessage({
           }),
         });
         if (!resp.ok) {
-          const body = await resp.json().catch(() => ({ error: 'Start failed' })) as { error?: string };
-          throw new Error(body.error || 'Start failed');
+          throw await refusal(resp, 'Start failed');
         }
         if (conversationId) markUserSend(conversationId);
         harnessReconnect();
       }
       return true;
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Send failed');
+      setLocalError(refusalReason(err) ?? "Lattice didn't answer, so this message may have been sent. Check above before sending it again.");
       return false;
     }
   }, [conversationId, harnessCompact, harnessConnected, harnessSend, harnessReconnect, setLocalError]);

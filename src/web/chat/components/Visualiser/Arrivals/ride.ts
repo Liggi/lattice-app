@@ -1,0 +1,143 @@
+/**
+ * The boat or the shuttle that brings whoever has just been sent out, and when
+ * everything about it happens, in seconds on the scene's own clock. It is only
+ * for show: the work began before it set off. Nothing here draws.
+ */
+import type { Point } from '../Walking/ground';
+
+/** Where a ride comes in, in picture pixels at the feet. */
+interface Berth {
+  /** The way off it: the last footings in the cabin or on the deck, the steps or the plank, and the first on firm ground. */
+  off: readonly Point[];
+  shore: Point;
+  /** How many of those are still inside, or behind the boat's side. */
+  inside: number;
+  /** Where whoever the conversation is with stands to meet somebody, and where they come to. */
+  welcome: Point;
+  met: Point;
+  /** Where a newcomer stops for a word at the table. */
+  desk: Point;
+}
+/** Which drawing it comes into. In the phone's harbour with something large at the back of it, it comes to the side of the quay rather than the front, which a question covers. */
+type Shore = 'phone' | 'cove' | 'desktop';
+interface Where { phone: boolean; lived?: boolean }
+const shoreOf = ({ phone, lived }: Where): Shore => (!phone ? 'desktop' : lived ? 'cove' : 'phone');
+const BERTHS: Record<'harbour' | 'moon', Partial<Record<Shore, Berth>> & Record<'phone' | 'desktop', Berth>> = {
+  harbour: {
+    phone: { off: [[99, 368], [90, 361], [88, 351]], inside: 1, shore: [88, 341], welcome: [119, 305], met: [89, 315], desk: [93, 230] },
+    cove: { off: [[52, 332], [62, 331], [72, 330], [82, 329]], inside: 1, shore: [92, 328], welcome: [119, 305], met: [90, 313], desk: [93, 230] },
+    desktop: { off: [[195, 301], [194, 291], [194, 282], [194, 273]], inside: 1, shore: [194, 264], welcome: [148, 224], met: [118, 236], desk: [185, 212] },
+  },
+  moon: {
+    phone: { off: [[187, 109], [176, 109], [166, 109], [165, 112], [165, 119], [165, 127]], inside: 3, shore: [165, 136], welcome: [128, 126], met: [164, 150], desk: [160, 232] },
+    desktop: { off: [[473, 103], [462, 103], [451, 103], [450, 107], [450, 114], [450, 123], [450, 132], [450, 141]], inside: 3, shore: [450, 149], welcome: [307, 166], met: [350, 158], desk: [281, 161] },
+  },
+};
+export const berthOf = (it: Where & { moon: boolean }): Berth => { const all = BERTHS[it.moon ? 'moon' : 'harbour']; return all[shoreOf(it)] ?? all.phone; };
+
+/** The boat's middle once it is alongside, and where they sit from there, the nearest to the plank first. */
+/** The water goes on further on the desktop, so it takes the boat longer to be out of the picture. */
+const AWAY = { phone: 1, cove: 1, desktop: 1.36 } as const;
+const MOORED = { phone: [125, 368], cove: [19, 332], desktop: [183, 302] } as const;
+const SEATS = { phone: [-26, -4, 18], cove: [22, 1, -14], desktop: [12, -10, -32] } as const;
+/** How far off it is when it is first and last seen, and how much that is up or down. The way back is backwards from the cove. */
+const COURSE = { phone: { from: [164, 19], to: [-250, 52] }, cove: { from: [-132, 9], to: [-140, 10] }, desktop: { from: [175, 175], to: [-280, 118] } } as const;
+/** Between one and the next on the way off, so that nobody treads on anybody. */
+export const APART_SECONDS = 1;
+/** How long the signal takes, what the two of them have to say, and how long whoever welcomes them goes on. */
+export const SIGNAL = { harbour: 2.52, moon: 1.67 };
+export const GREETING = { guest: 1.55, host: 2.02 };
+/** The boat from out of sight to alongside, and the plank down. By `seen` anyone in it can be made out. */
+const BOAT = { comes: 0.35, seen: 0.7, docks: 2.35, plank: 0.55, plankUp: 0.4, leaves: 2.2 };
+/** The shuttle from out of sight to the ground, and its door. Once it is there it stays, and `calls` is how soon it answers the next signal. */
+const SHUTTLE = { comes: 0.5, docks: 2.35, calls: 0.4, door: 1.4, shuts: 1.2 };
+/** How long its legs take to give and come back under it. */
+export const SETTLES = 0.42;
+
+export interface Ride {
+  moon: boolean;
+  phone: boolean;
+  lived?: boolean;
+  /** It comes for somebody who is done, and nobody has signalled to it. */
+  leaving?: boolean;
+  /** The shuttle is there already, and only opens. */
+  parked: boolean;
+  /** When the signal is given. Everything else follows from it. */
+  signal: number;
+  /** When the signal is over, and everyone on it knows where they are going. */
+  told: number;
+  /** When to look again for a way for whoever had none. */
+  again?: number;
+  /** Alongside, or on the ground. */
+  docks: number;
+  /** The first anyone can set foot on the way off. */
+  ready: number;
+  /** When the last of them is off it or on it, and when nothing is left to see of it. */
+  clear: number;
+  over: number;
+  /** Who it brings or takes, in the order they go. */
+  aboard: { who: number; joined: number; leaves: number }[];
+}
+
+export function rideAt({ moon, phone, lived }: Where & { moon: boolean }, signal: number, parked: boolean): Ride {
+  const docks = signal + (parked ? SHUTTLE.calls : (moon ? SHUTTLE : BOAT).docks), ready = docks + (moon ? SHUTTLE.door : BOAT.plank);
+  return { moon, phone, lived, parked, signal, told: signal + SIGNAL[moon ? 'moon' : 'harbour'], docks, ready, clear: Infinity, over: Infinity, aboard: [] };
+}
+/** The last of them is off at `at`. */
+export const clearAt = (ride: Ride, at: number): void => { ride.clear = at; ride.over = at + (ride.moon ? SHUTTLE.shuts : BOAT.plankUp + BOAT.leaves * AWAY[shoreOf(ride)]); };
+
+const clamp = (n: number): number => Math.min(1, Math.max(0, n));
+export const ease = (n: number): number => clamp(n) ** 2 * (3 - 2 * clamp(n));
+
+/** Where the boat's middle is, or null while there is none to see. */
+export function hullAt(ride: Ride, sec: number): Point | null {
+  const { phone, signal, docks, clear } = ride, shore = shoreOf(ride);
+  const out = Math.max(0, (sec - clear - BOAT.plankUp) / BOAT.leaves);
+  if (sec < signal + BOAT.comes || out >= AWAY[shore]) return null;
+  const [x, y] = MOORED[shore], { from, to } = COURSE[shore], since = sec - docks;
+  const left = 1 - clamp((sec - signal - BOAT.comes) / (docks - signal - BOAT.comes)), far = phone ? left ** 2.35 : left ** 1.8 + 0.55 * left ** 5;
+  // It rides up as it comes alongside, and never lies quite still.
+  const nudge = 2.8 * Math.sin(9 * since) * Math.exp(-5 * Math.abs(since));
+  return [
+    Math.round(x + from[0] * far + to[0] * out ** 1.72),
+    Math.round(y + from[1] * far + to[1] * out ** 1.5 + 0.9 * Math.sin(sec * 4.2) + nudge),
+  ];
+}
+/** Which seat is whose. Whoever gets on first goes through to the far one. */
+function seatOf({ aboard, leaving }: Ride, who: number): number {
+  const i = aboard.findIndex((each) => each.who === who) % 3;
+  return leaving ? 2 - i : i;
+}
+/** The way off for somebody, from where they sit or stand in it. */
+export function footings(ride: Ride, who: number): Point[] {
+  const { off } = berthOf(ride);
+  if (ride.moon) return [...off];
+  const i = seatOf(ride, who), [door, y] = off[0], from = MOORED[shoreOf(ride)][0] + SEATS[shoreOf(ride)][i], n = Math.ceil(Math.abs(from - door) / 11);
+  return [...Array.from({ length: n }, (_, k): Point => [from + (door - from) * k / n, y]), ...off];
+}
+/** How fast it is going, from 0 to 1. */
+export const underway = ({ signal, docks, clear }: Ride, sec: number): number => clamp((docks - sec) * 1.6) * clamp((sec - signal) * 4) + clamp((sec - clear - BOAT.plankUp) * 1.3);
+/** How far the plank has been run out to the quay. */
+export const plankAt = ({ docks, clear }: Ride, sec: number): number => ease((sec - docks - 0.12) / (BOAT.plank - 0.16)) * (1 - ease((sec - clear) / BOAT.plankUp));
+
+/** Where somebody is in the boat, and how far down out of sight behind its side. Whoever joins late, or finds no room, gets up when there is some. */
+export function seatAt(ride: Ride, who: number, sec: number): { at: Point; low: number } | null {
+  const hull = hullAt(ride, sec), seats = SEATS[shoreOf(ride)], i = ride.aboard.findIndex((each) => each.who === who), { joined } = ride.aboard[i], before = ride.aboard[i - seats.length];
+  const since = Math.max(joined > ride.signal + BOAT.seen ? Math.max(joined, ride.docks) : -Infinity, before ? before.leaves + 0.5 : -Infinity);
+  return !hull || sec < since ? null : { at: [hull[0] + seats[seatOf(ride, who)], hull[1]], low: 1 - ease((sec - since) / 0.4) };
+}
+
+export interface Flight { x: number; y: number; high: number; power: number; standing: boolean }
+/** Where the shuttle is from its pad: how far along and how high, and whether it is standing there quite still. Null while it is out of sight. */
+export function flightAt({ phone, parked, signal, docks }: Ride, sec: number): Flight | null {
+  const down = sec - docks, up = 1 - clamp((sec - signal - SHUTTLE.comes) / (docks - signal - SHUTTLE.comes)), power = 1 - ease((down + 0.1) / 0.4);
+  if (parked || down >= SETTLES) return { x: 0, y: 0, high: 0, power: 0, standing: true };
+  if (down >= 0) return { x: 0, y: Math.round((phone ? 1.6 : 2.4) * Math.sin(Math.PI * (down / SETTLES) ** 0.7)), high: 0, power, standing: false };
+  return up >= 1 ? null : { x: (phone ? 85 : 160) * up ** 2.2, y: -(phone ? 183 : 272) * up ** 1.86, high: up, power, standing: false };
+}
+/** It settles on its legs before anything opens. Then the window goes up, the steps come down, and it lights the way. */
+export function doorAt({ docks, clear }: Ride, sec: number): { lit: number; top: number; bottom: number; steps: number } {
+  const t = sec - docks, out = sec - clear;
+  if (out > 0) return { lit: 1 - ease((out - 0.95) / 0.2), top: 1 - clamp((out - 0.5) / 0.45), bottom: 1 - clamp((out - 0.3) / 0.45), steps: 1 - clamp(out / 0.3) };
+  return { lit: ease((t - SETTLES) / 0.12), top: clamp((t - 0.56) / 0.46), bottom: clamp((t - 0.74) / 0.42), steps: clamp((t - 1.12) / 0.28) };
+}
