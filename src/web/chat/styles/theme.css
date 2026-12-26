@@ -25,6 +25,8 @@
   --color-fg: #e7e5e4;          /* primary text */
   --color-fg-2: #a8a29e;        /* secondary text, labels */
   --color-fg-3: #78716c;        /* tertiary text, meta, placeholders */
+  --color-solid: #ece9e6;           /* a filled neutral button, and its label */
+  --color-on-solid: #1c1917;
   --color-accent: #22d3ee;      /* the one accent: interactive, live, focus */
   --color-accent-soft: rgba(34, 211, 238, 0.12);
 
