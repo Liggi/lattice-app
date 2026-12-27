@@ -12,8 +12,7 @@ const held = (run: string, n: number, over: Partial<Claim> = {}): Claim[] => Arr
 const broad = { broad: 1 } as const;
 const next = (claims: Claim[], spare = SPARE_CORES): string | undefined => nextTurn(claims, NOW, spare)?.run;
 
-// A small machine, as a hosted one is, has too few turns to share out in these ways.
-describe.skipIf(TURNS < 6)('whose browser test goes next', () => {
+describe('whose browser test goes next', () => {
   it('puts a focused check before a suite that asked first', () => {
     expect(next([...held('suite', 1, broad), claim('suite', broad), claim('focused')])).toBe('focused');
   });
@@ -24,7 +23,8 @@ describe.skipIf(TURNS < 6)('whose browser test goes next', () => {
     expect(next([...suites, claim('suite', broad), claim('focused')])).toBe('focused');
   });
 
-  it('gives a suite one turn whatever else is waiting, and more only when there are cores to spare', () => {
+  // A small machine never has a second turn for a suite.
+  it.skipIf(TURNS - KEPT_FOR_FOCUSED < 2)('gives a suite one turn whatever else is waiting, and more only when there are cores to spare', () => {
     expect(next([...held('focused', TURNS - 1), claim('focused'), claim('suite', broad)], 0)).toBe('suite');
     const going = [...held('suite', 1, broad), claim('suite', broad)];
     expect(next(going, SPARE_CORES - 0.1)).toBeUndefined();
@@ -45,7 +45,8 @@ describe.skipIf(TURNS < 6)('whose browser test goes next', () => {
     expect(next([...held('focused', TURNS), claim('other'), claim('suite', broad)], 99)).toBeUndefined();
   });
 
-  it('shares turns between runs of a kind, and passes over one that has stopped looking', () => {
+  // Two are held already, so there has to be a third.
+  it.skipIf(TURNS < 3)('shares turns between runs of a kind, and passes over one that has stopped looking', () => {
     expect(next([...held('first', 2), claim('first'), claim('second')])).toBe('second');
     expect(next([claim('suspended', { seen: NOW - 10_000 }), claim('second')])).toBe('second');
   });
