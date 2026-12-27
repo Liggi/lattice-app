@@ -14,13 +14,16 @@ export type {
   RunStartData,
   RunReadyData,
   RunEndData,
+  StopRequestedData,
   LostTask,
   RunErrorData,
   ContentData,
   ResultData,
   TurnEndData,
   TurnError,
+  TurnFailure,
   ContextCompactionData,
+  ContextUnsavedData,
   ContextCompactionPhase,
   InputSentData,
   PastedSpan,
@@ -28,11 +31,12 @@ export type {
   TaskUpdatedData,
   TaskNotificationData,
   ApiUsage,
+  TurnUsageData,
 } from './events.js'
 
-export { EVENT_TYPES, ATTACHMENTS_EXTRA_KEY, attachmentBlocksFromExtra, PASTES_EXTRA_KEY, parsePastedSpans, pastedSpansFromExtra } from './events.js'
+export { EVENT_TYPES, TURN_FAILURES, turnFailure, ATTACHMENTS_EXTRA_KEY, attachmentBlocksFromExtra, PASTES_EXTRA_KEY, parsePastedSpans, pastedSpansFromExtra, SKILL_REQUESTS_EXTRA_KEY, COMMAND_START_EXTRA_KEY } from './events.js'
 
-export { deriveStatus, deriveActivity, deriveProcessAlive, deriveUsage, deriveBackgroundTasks, deriveBackgroundTaskStates, deriveUnfinishedTasks, hasRunningBackgroundTasks, deriveScheduledWakeup, derivePlanOutcomes } from './derive.js'
+export { deriveStatus, isDeliberateStop, deriveActivity, deriveProcessAlive, deriveUsage, deriveBackgroundTasks, deriveBackgroundTaskStates, deriveUnfinishedTasks, hasRunningBackgroundTasks, deriveScheduledWakeup, derivePlanOutcomes } from './derive.js'
 export type { Status, Activity, TurnUsage, BackgroundTask, BackgroundTaskState, DerivedScheduledWakeup } from './derive.js'
 
 export { createRunScopedCoalescer } from './coalesce.js'

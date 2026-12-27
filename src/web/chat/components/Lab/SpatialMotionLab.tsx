@@ -278,7 +278,7 @@ const INBOX: InboxItem[] = [
 
 function InboxLab(): JSX.Element {
   const [items, setItems] = useState(INBOX);
-  const feed: InboxFeedResponse = useMemo(() => ({ items, priorityCount: items.length, totalCount: items.length, generatedAt: NOW }), [items]);
+  const feed: InboxFeedResponse = useMemo(() => ({ items, decisions: [], priorityCount: items.length, totalCount: items.length, generatedAt: NOW }), [items]);
   const drop = (index: number) => setItems((all) => all.filter((_, i) => i !== index));
   return (
     <div className="flex h-full w-full flex-col overflow-hidden">

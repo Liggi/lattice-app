@@ -1,15 +1,16 @@
 import { useEffect } from 'react';
 
 export function useDocumentTitle(params: {
-  conversationSummary: { customName?: string | null } | null;
+  conversationSummary: { customName?: string | null; projectName?: string | null } | null;
   insights?: { context?: { mission?: string } | null; purpose?: string | null } | null;
   conversationTitle: string;
 }): void {
   const { conversationSummary, insights, conversationTitle } = params;
 
   useEffect(() => {
-    // Priority: custom name > mission > purpose > default
+    // Priority, as on the sidebar card: custom name > project name > mission > purpose > default
     const title = conversationSummary?.customName
+      || conversationSummary?.projectName
       || insights?.context?.mission
       || insights?.purpose
       || (conversationTitle !== 'Conversation' ? conversationTitle : null);

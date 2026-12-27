@@ -8,6 +8,7 @@ import { BrandCard, ShowMore, Avatar } from './BrandCard.js';
 import { unwrapResult } from './unwrapResult.js';
 import { MarkdownView } from './McpResultBody.js';
 import { PrStateIcon, PR_COLOR, REVIEW_STATE, BranchChip, type PrState } from './github-glyphs.js';
+import { ink } from '../../../utils/ink.js';
 
 /**
  * GitHub cards.
@@ -276,7 +277,7 @@ function UserLine({ user, when }: { user?: User; when?: string }): React.JSX.Ele
     <span className="inline-flex items-center gap-1.5 min-w-0">
       <Avatar name={user.login} url={user.avatar} size={16} />
       <span className={cn('text-[12px] truncate', tk.text.secondary)}>{user.login.replace(/\[bot\]$/, '')}</span>
-      {user.isBot && <BrandLabel label="bot" color="#8B949E" />}
+      {user.isBot && <BrandLabel label="bot" color={ink('#8B949E')} />}
       {when && <span className={cn('text-[11px]', tk.text.faint)}>{when.slice(0, 10)}</span>}
     </span>
   );
@@ -319,7 +320,7 @@ function PrHeader({ pr }: { pr: PR }): React.JSX.Element {
             target="_blank"
             rel="noopener noreferrer"
             className="text-[11px] no-underline hover:underline"
-            style={{ color: '#58A6FF' }}
+            style={{ color: ink('#58A6FF') }}
           >
             open on GitHub
           </a>
@@ -521,9 +522,9 @@ export function GitHubCard({ toolName, input, result, isError }: GitHubCardProps
                 </span>
                 <BrandLabel
                   label={t.resolved ? 'resolved' : 'unresolved'}
-                  color={t.resolved ? '#3FB950' : '#D29922'}
+                  color={t.resolved ? ink('#3FB950') : ink('#D29922')}
                 />
-                {t.outdated && <BrandLabel label="outdated" color="#8B949E" />}
+                {t.outdated && <BrandLabel label="outdated" color={ink('#8B949E')} />}
               </div>
               {t.comments.map((c) => <CommentRow key={c.id} c={c} />)}
             </div>
@@ -553,7 +554,7 @@ export function GitHubCard({ toolName, input, result, isError }: GitHubCardProps
               <span className={cn('text-[13px] truncate min-w-0 flex-1', tk.text.heading)}>{r.fullName ?? r.name}</span>
               {r.visibility === 'private' && <Lock size={11} className={tk.text.faint} />}
               {r.defaultBranch && <BranchChip name={r.defaultBranch} />}
-              {r.admin && <BrandLabel label="admin" color="#8B949E" />}
+              {r.admin && <BrandLabel label="admin" color={ink('#8B949E')} />}
             </div>
           ))}
         </div>

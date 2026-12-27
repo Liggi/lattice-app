@@ -83,8 +83,8 @@ const NODE_TYPES = { kmNode: MapNode };
  */
 const EDGE_LABEL_MAX = 64;
 
-const EDGE_LABEL_STYLE = { fill: '#a8a29e', fontSize: 11 };
-const EDGE_LABEL_BG_STYLE = { fill: '#1c1917', fillOpacity: 0.92 };
+const EDGE_LABEL_STYLE = { fill: 'var(--color-fg-2)', fontSize: 11 };
+const EDGE_LABEL_BG_STYLE = { fill: 'var(--color-bg)', fillOpacity: 0.92 };
 const EDGE_LABEL_PADDING: [number, number] = [6, 3];
 
 function toFlowEdge(edge: KmEdge): Edge {
@@ -105,7 +105,7 @@ function toFlowEdge(edge: KmEdge): Edge {
 /** A quiet neutral line — the edge is structure, not decoration. */
 const DEFAULT_EDGE_OPTIONS = {
   animated: false,
-  style: { stroke: '#78716c', strokeWidth: 2 },
+  style: { stroke: 'var(--color-fg-3)', strokeWidth: 2 },
 };
 
 export interface MapCanvasProps {
@@ -399,7 +399,7 @@ export function MapCanvas({
             colorMode="dark"
             // React Flow paints its own pane colour over the wrapper, so the
             // embedded canvas surface has to be set here, not on the parent.
-            style={embedded ? { backgroundColor: '#201d1b' } : undefined}
+            style={embedded ? { backgroundColor: 'var(--color-bg-2)' } : undefined}
             proOptions={{ hideAttribution: true }}
             defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
             minZoom={0.1}
@@ -409,7 +409,7 @@ export function MapCanvas({
             elementsSelectable
             deleteKeyCode={null}
           >
-            <Background color="#44403c" gap={24} size={1} />
+            <Background color="var(--color-map-dots, #44403c)" gap={24} size={1} />
             {/* The original canvas carries neither; beside the article pane they
                 just crowd the map, so they only appear on the standalone view. */}
             {embedded ? null : <Controls showInteractive={false} position="bottom-left" />}
@@ -418,10 +418,10 @@ export function MapCanvas({
               pannable
               zoomable
               position="bottom-right"
-              maskColor="rgba(28, 25, 23, 0.72)"
+              maskColor="color-mix(in srgb, var(--color-bg) 72%, transparent)"
               style={{
-                background: 'rgba(38, 35, 34, 0.9)',
-                border: '1px solid rgba(255, 255, 255, 0.08)',
+                background: 'color-mix(in srgb, var(--color-surface) 90%, transparent)',
+                border: '1px solid var(--color-line)',
                 borderRadius: 6,
                 height: 92,
                 width: 148,

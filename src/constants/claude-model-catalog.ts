@@ -1,3 +1,4 @@
+import { CLAUDE_MODELS } from './claude-models.js';
 import { supersededModelRefusal } from './superseded-models.js';
 
 /** One model as the Claude CLI's `initialize` handshake lists it. */
@@ -96,5 +97,31 @@ export function catalogFromCliModels(cliModels: ClaudeCliModel[]): { models: Cla
       other: aliasedFamilies.has(family(id)) && !aliasTargets.has(baseId(id)),
     });
   }
+  addModelsNewerThanCli(models, seen, aliasTargets);
   return { models: sortClaudeCatalogModels(models), defaultModel };
+}
+
+function isNewer(a: string, b: string): boolean {
+  const [majA, minA] = claudeVersion(a);
+  const [majB, minB] = claudeVersion(b);
+  return majA !== majB ? majA > majB : minA > minB;
+}
+
+/**
+ * A model can ship before the CLI lists it (Opus 5.6 ran on 2.1.353 while its
+ * `opus` alias still meant 5.5). Lattice's own entry for a family the CLI
+ * offers, newer than the CLI's pick for it, becomes that family's common model
+ * and the CLI's pick moves under Other. Once the CLI lists it, this adds nothing.
+ */
+function addModelsNewerThanCli(models: ClaudeCatalogModel[], seen: Set<string>, aliasTargets: Set<string>): void {
+  for (const entry of CLAUDE_MODELS) {
+    if (!entry.composerSelectable || entry.other || entry.supersededBy || seen.has(entry.id)) continue;
+    const target = [...aliasTargets].find((id) => family(id) === family(entry.id));
+    if (!target || !isNewer(entry.id, target)) continue;
+    seen.add(entry.id);
+    models.push({ id: entry.id, label: entry.label, description: entry.description, other: false });
+    for (const model of models) {
+      if (model.id !== entry.id && family(model.id) === family(entry.id)) model.other = true;
+    }
+  }
 }

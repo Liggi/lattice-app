@@ -5,16 +5,17 @@
  */
 
 import type { JSX } from 'react';
+import { ink } from '@liggi/agent-ui-toolkit';
 import { SessionStateIcon, type StateIconState } from './session-state-icon/SessionStateIcon';
 
 /** Six dark-canvas tints: a low-alpha fill with a light ink of the same hue. */
 const TINTS = [
-  { bg: 'rgba(167, 139, 250, 0.16)', fg: '#c4b5fd' }, // lavender
-  { bg: 'rgba(56, 189, 248, 0.15)', fg: '#7dd3fc' }, // sky
-  { bg: 'rgba(163, 190, 120, 0.17)', fg: '#bfd89a' }, // sage
-  { bg: 'rgba(245, 180, 90, 0.15)', fg: '#f5c98a' }, // warm amber
-  { bg: 'rgba(232, 150, 170, 0.15)', fg: '#f0b3c4' }, // dusty rose
-  { bg: 'rgba(45, 200, 180, 0.15)', fg: '#7fdccc' }, // warm teal
+  { bg: 'rgba(167, 139, 250, 0.16)', fg: ink('#c4b5fd') }, // lavender
+  { bg: 'rgba(56, 189, 248, 0.15)', fg: ink('#7dd3fc') }, // sky
+  { bg: 'rgba(163, 190, 120, 0.17)', fg: ink('#bfd89a') }, // sage
+  { bg: 'rgba(245, 180, 90, 0.15)', fg: ink('#f5c98a') }, // warm amber
+  { bg: 'rgba(232, 150, 170, 0.15)', fg: ink('#f0b3c4') }, // dusty rose
+  { bg: 'rgba(45, 200, 180, 0.15)', fg: ink('#7fdccc') }, // warm teal
 ] as const;
 
 /** The tint a key always gets, so a project keeps its colour on every page and visit. */
@@ -54,7 +55,7 @@ export function ProjectMark({ seed, kind = 'project', state = { kind: 'idle' }, 
       aria-hidden="true"
       data-project-mark
       className={`flex shrink-0 select-none items-center justify-center ${size <= 22 ? 'rounded-[6px]' : 'rounded-[8px]'} ${dim ? 'opacity-60' : ''}`}
-      style={{ width: size, height: size, background: tint.bg, color: tint.fg, boxShadow: 'inset 0 0 0 1px rgba(255,255,255,0.05)' }}
+      style={{ width: size, height: size, background: tint.bg, color: tint.fg, boxShadow: 'inset 0 0 0 1px rgb(var(--edge-rgb) / 0.05)' }}
     >
       <SessionStateIcon state={state} variant={variant} size={Math.round(size * (size <= 22 ? 0.7 : 0.62))} />
     </span>

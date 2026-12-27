@@ -21,7 +21,7 @@ import { createLogger } from '../services/infrastructure/logger.js';
 
 const logger = createLogger('AdoptRunningProcesses');
 
-type RunReadyStore = Pick<SqliteEventStorageAdapter, 'findLatestRunReady'>;
+type RunStore = Pick<SqliteEventStorageAdapter, 'findLatestRunReady' | 'readRun'>;
 
 /** Busy processes first, then idle ones, then ones that exited while no server listened. */
 function adoptionOrder(p: ActiveSession): number {
@@ -35,7 +35,7 @@ function adoptionOrder(p: ActiveSession): number {
  * this a process taken over mid-turn could not take a message into that turn
  * until its next one started.
  */
-function storedCapabilities(storage: RunReadyStore, sessionId: string, runId: string): string[] | null {
+function storedCapabilities(storage: RunStore, sessionId: string, runId: string): string[] | null {
   const ready = storage.findLatestRunReady(sessionId);
   if (!ready || ready.runId !== runId) return null;
   const capabilities = (ready.data as { capabilities?: unknown }).capabilities;
@@ -53,7 +53,7 @@ export function adoptRunningProcesses(
   adapter: DaemonProcessAdapter,
   sessionManager: SessionManager,
   registry: ActiveConversationRegistry,
-  storage: RunReadyStore,
+  storage: RunStore,
 ): Set<string> {
   const adopted = new Set<string>();
   const conversations = ConversationService.getInstance();

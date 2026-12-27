@@ -1,10 +1,10 @@
 import { EventLog } from './event-log.js'
 import { JsonLinesParser } from './json-lines-parser.js'
-import { normalizeClaude, isIgnoredClaudeEvent } from './normalize-claude.js'
-import { deriveStatus, deriveActivity, deriveUnfinishedTasks } from '../protocol/derive.js'
+import { describeClaudeEvent, isIgnoredClaudeEvent, normalizeClaude } from './normalize-claude.js'
+import { deriveStatus, deriveActivity, deriveUnfinishedTasks, isDeliberateStop } from '../protocol/derive.js'
 import type { Status, Activity } from '../protocol/derive.js'
-import { ATTACHMENTS_EXTRA_KEY, attachmentBlocksFromExtra, PASTES_EXTRA_KEY, pastedSpansFromExtra } from '../protocol/events.js'
-import type { SessionEvent, EventType, RunReadyData, ContentData, ToolUseBlock, TaskStartedData, InputSentData } from '../protocol/events.js'
+import { ATTACHMENTS_EXTRA_KEY, attachmentBlocksFromExtra, PASTES_EXTRA_KEY, pastedSpansFromExtra, SKILL_REQUESTS_EXTRA_KEY, COMMAND_START_EXTRA_KEY } from '../protocol/events.js'
+import type { SessionEvent, EventType, RunReadyData, ContentData, ToolUseBlock, TaskStartedData, InputSentData, StopRequestedData } from '../protocol/events.js'
 import type {
   ProcessAdapter,
   ProcessHandle,
@@ -41,6 +41,8 @@ function stripTransientTurnData(config: StartConfig): StartConfig {
   const extra = { ...config.extra }
   delete extra[ATTACHMENTS_EXTRA_KEY]
   delete extra[PASTES_EXTRA_KEY]
+  delete extra[SKILL_REQUESTS_EXTRA_KEY]
+  delete extra[COMMAND_START_EXTRA_KEY]
   delete extra.internalCommand
   delete extra.inputSource
   if (Object.keys(extra).length === Object.keys(config.extra).length) return config
@@ -61,6 +63,14 @@ function configModel(config: StartConfig): string | undefined {
     if (arg.startsWith('--model=')) return arg.slice('--model='.length)
   }
   return typeof config.extra?.model === 'string' ? config.extra.model : undefined
+}
+
+/** Whether the stop a `stopping` session is on is one somebody asked for, not idle retirement. */
+function stoppingDeliberately(events: readonly SessionEvent[]): boolean {
+  for (let i = events.length - 1; i >= 0; i--) {
+    if (events[i].type === 'stop:requested') return isDeliberateStop(events[i])
+  }
+  return false
 }
 
 // ---- Session ----
@@ -112,12 +122,18 @@ export interface SessionManagerOptions {
    *  events survive server restarts and in-memory eviction. */
   storage?: EventStorageAdapter
   onEvent?: (event: SessionEvent) => void
+  /** What the log keeps of an event's data, for something that is not to be recorded as
+   *  it came. Asked before the event is stored or sent to anyone; most return `data`. */
+  recordAs?: (type: EventType, data: unknown) => unknown
   /** Fired when send() spawns a fresh process for a follow-up turn (the
    *  previous process had exited). Lets consumers update any external state
    *  keyed by processId — e.g. a registry mapping streamingId → conversation —
    *  that the initial start()'s return value seeded. Not fired for the first
    *  spawn or for stdin-write follow-ups against a still-alive process. */
   onFollowUpSpawn?: (info: FollowUpSpawnInfo) => void
+  /** Asked before every run is launched, whichever call wants it. A returned
+   *  reason refuses the launch: start() throws it, with nothing recorded. */
+  refuseStart?: (sessionId: string) => string | null
 }
 
 // ---- Diagnostics ----
@@ -138,6 +154,10 @@ export interface SessionDiagnostics {
   runId: string | null
   resumeId: string | null
   processAlive: boolean
+  /** Authoritative provider turn state when exposed by the adapter; null otherwise. */
+  providerTurnActive?: boolean | null
+  /** True when derived status is 'streaming' while a live provider reports no active turn. */
+  runtimeMismatch?: boolean
   pid: number | undefined
   eventCount: number
   lastEventAt: number | null
@@ -163,7 +183,9 @@ export class SessionManager {
   private maxLogSize: number
   private storage: EventStorageAdapter | null
   private onEvent?: (event: SessionEvent) => void
+  private recordAs?: SessionManagerOptions['recordAs']
   private onFollowUpSpawn?: (info: FollowUpSpawnInfo) => void
+  private refuseStart?: (sessionId: string) => string | null
 
   constructor(adapter: ProcessAdapter, options?: SessionManagerOptions) {
     this.adapter = adapter
@@ -171,10 +193,15 @@ export class SessionManager {
     this.maxLogSize = options?.maxLogSize ?? 2000
     this.storage = options?.storage ?? null
     this.onEvent = options?.onEvent
+    this.recordAs = options?.recordAs
     this.onFollowUpSpawn = options?.onFollowUpSpawn
+    this.refuseStart = options?.refuseStart
   }
 
   async start(sessionId: string, config: StartConfig): Promise<{ runId: string; processId?: string }> {
+    const refusal = this.refuseStart?.(sessionId)
+    if (refusal) throw new Error(refusal)
+
     let session = this.sessions.get(sessionId)
     if (!session) {
       session = {
@@ -266,16 +293,28 @@ export class SessionManager {
     return { runId, processId: handle.processId }
   }
 
-  async stop(sessionId: string): Promise<void> {
+  /**
+   * Stop the session. `reason: 'idle_timeout'` retires an idle process instead:
+   * the same shutdown, recorded so that nobody reads it as a Stop.
+   */
+  async stop(sessionId: string, data: StopRequestedData = {}): Promise<void> {
     const session = this.sessions.get(sessionId)
     if (!session?.process?.alive) return
 
-    const status = deriveStatus(session.log.all())
-    if (status === 'stopping') return
+    const events = session.log.all()
+    if (deriveStatus(events) === 'stopping') {
+      // A Stop that arrives while the idle process is being retired still has
+      // to be on record; the shutdown it asks for is already running.
+      if (!data.reason && !stoppingDeliberately(events)) {
+        this.appendEvent(session, 'stop:requested', data, session.runId!, sessionId)
+        this.logger.info('Stop requested while the idle process was being retired', { sessionId })
+      }
+      return
+    }
 
     this.cancelWakeup(session, sessionId)
-    this.appendEvent(session, 'stop:requested', {}, session.runId!, sessionId)
-    this.logger.info('Stop requested', { sessionId })
+    this.appendEvent(session, 'stop:requested', data, session.runId!, sessionId)
+    this.logger.info('Stop requested', { sessionId, ...data })
 
     const process = session.process
 
@@ -751,12 +790,20 @@ export class SessionManager {
     const session = this.sessions.get(sessionId)
     if (!session) return null
     const events = session.log.all()
+    const status = deriveStatus(events)
+    const processAlive = session.process?.alive ?? false
+    const providerTurnActive = processAlive && typeof session.process?.turnActive === 'boolean'
+      ? session.process.turnActive
+      : null
+    const runtimeMismatch = processAlive && !session.spawning && status === 'streaming' && providerTurnActive === false
     return {
-      status: deriveStatus(events),
+      status,
       activity: deriveActivity(events),
       runId: session.runId,
       resumeId: session.resumeId,
-      processAlive: session.process?.alive ?? false,
+      processAlive,
+      providerTurnActive,
+      runtimeMismatch,
       pid: session.process?.pid,
       eventCount: session.log.length,
       lastEventAt: session.log.latest()?.timestamp ?? null,
@@ -772,6 +819,28 @@ export class SessionManager {
           }
         : null,
     }
+  }
+
+  /**
+   * Close a phantom 'streaming' state when the live provider authoritatively
+   * reports no active turn (and no spawn is in flight). Appends an inferred
+   * `turn:end` so drains, sends and status views recover cleanly without
+   * killing the keep-alive process.
+   */
+  reconcileProviderTurn(sessionId: string): boolean {
+    const session = this.sessions.get(sessionId)
+    if (!session || session.spawning || !session.process?.alive) return false
+    if (session.process.turnActive !== false) return false
+    const events = session.log.all()
+    if (deriveStatus(events) !== 'streaming') return false
+    const runId = session.runId ?? session.log.latest()?.runId
+    if (!runId) return false
+    this.appendEvent(session, 'turn:end', {}, runId, sessionId, {
+      inferred: true,
+      source: 'recovery',
+    })
+    this.logger.warn('Reconciled streaming event log against idle provider', { sessionId, runId })
+    return true
   }
 
   /**
@@ -841,7 +910,7 @@ export class SessionManager {
     sessionId: string,
     meta?: SessionEvent['meta'],
   ): SessionEvent {
-    const event = session.log.append(type, data, runId, sessionId, meta)
+    const event = session.log.append(type, this.recordAs ? this.recordAs(type, data) : data, runId, sessionId, meta)
     this.onEvent?.(event)
     this.logger.debug('Event appended', { sessionId, seq: event.seq, type })
     return event
@@ -868,10 +937,14 @@ export class SessionManager {
                   subtype: (raw as Record<string, unknown>).subtype,
                 })
               } else {
-                this.logger.warn('Normalizer skipped event', { sessionId, raw })
+                this.logger.warn('Normalizer skipped event', { sessionId, ...describeClaudeEvent(raw) })
               }
               continue
             }
+
+            // Claude can say it twice, on stdout and on stderr.
+            if (normalized.type === 'context:unsaved'
+              && session.log.all().some((event) => event.type === 'context:unsaved' && event.runId === runId)) continue
 
             // Store resumeId from run:ready
             if (normalized.type === 'run:ready') {
@@ -1131,7 +1204,7 @@ export class SessionManager {
         lost
           ? 'process_lost'
           : status === 'stopping'
-            ? 'stopped'
+            ? stoppingDeliberately(events) ? 'stopped' : 'idle_timeout'
             : code === 0
               ? 'completed'
               : 'process_exit'

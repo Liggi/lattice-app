@@ -10,6 +10,7 @@
  * opens, pressing a place's artwork does the same, and the last train ends at
  * the camp with a link to Sessions.
  */
+import { OpenerIcon } from '../Notifications/NotificationsProvider';
 import { type CSSProperties, type JSX, type MouseEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, ChevronRight, PanelLeft, Search } from 'lucide-react';
@@ -28,7 +29,7 @@ import { SceneControls } from './SceneControls';
 import { useActivity } from './useActivity';
 import './home.css';
 
-const SESSIONS = '/new?provider=claude&mode=bypassPermissions';
+const SESSIONS = '/new?mode=bypassPermissions';
 /** Today is the commitments plugin's own page, so it is on the map only where that is installed. */
 const TODAY = pluginPagePath('commitments');
 const TO: Record<Place, string> = { today: TODAY, projects: '/new?coordinator=1&mode=bypassPermissions', sessions: SESSIONS, inbox: '/inbox', jobs: '/running' };
@@ -184,7 +185,7 @@ export function HomePage({ sidebarOpen, onToggleSidebar }: { sidebarOpen: boolea
                   key={place} to={TO[place]} aria-label={spoken(place, totals, lost)} data-below={below || undefined} data-testid={`home-${place}`}
                   ref={(el) => { if (el) labels.current.set(place, el); else labels.current.delete(place); }}
                   className={`home-chip home-label ${riding || !spot || spot.cut ? 'home-away' : ''}`}
-                  style={{ left: spot?.left ?? `${x / 6}%`, '--y': y, '--tip': `${spot?.tip ?? 0}px` } as CSSProperties}
+                  style={{ left: spot?.left ?? `${x / 6}%`, '--y': y, '--tip': `${spot?.tip ?? 0}px`, '--down': `${spot?.down ?? 0}px` } as CSSProperties}
                   onClick={(event) => { if (!event.metaKey && !event.ctrlKey && !event.shiftKey && lists(place)) event.preventDefault(); }}
                   {...lighting(place)}
                 >
@@ -215,7 +216,7 @@ export function HomePage({ sidebarOpen, onToggleSidebar }: { sidebarOpen: boolea
       </div>
       {!sidebarOpen && (
         <button type="button" onClick={onToggleSidebar} aria-label="Open sessions sidebar" className="home-chip home-corner absolute left-3 top-3">
-          <PanelLeft size={18} />
+          <OpenerIcon><PanelLeft size={18} /></OpenerIcon>
         </button>
       )}
       {!sidebarOpen && <button type="button" onClick={() => palette.open()} data-testid="search-button" className="home-chip home-corner absolute right-3 top-3 px-3.5"><Search size={16} aria-hidden />Search</button>}

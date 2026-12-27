@@ -7,7 +7,8 @@
 .talk[data-moon] { --color-fg: #f0fbff; --color-fg-2: #daebff; --color-fg-3: #b7cde6; }
 .talk-body { position: relative; flex: 1; min-width: 0; overflow-anchor: none; }
 /* What is being read is kept in its place by Talk.tsx, in Safari too. */
-.talk-list { --under: 0px; --over: 0px; overflow: auto; overflow-anchor: none; overscroll-behavior: contain; scrollbar-width: thin; outline: none; }
+:is(.talk-list, .talk-unread) { --under: 0px; --over: 0px; }
+.talk-list { overflow: auto; overflow-anchor: none; overscroll-behavior: contain; scrollbar-width: thin; outline: none; }
 .talk-list:focus-visible { box-shadow: inset 0 0 0 2px var(--color-accent); }
 .talk-list[data-grows] { transition: height .25s cubic-bezier(.25, .65, .25, 1); }
 .talk-inside { position: relative; }
@@ -26,7 +27,14 @@
 }
 :is(.talk:not([data-phase='voice']), .talk-outbox) .talk-yours { padding: 0; background: none; color: inherit; }
 :is(.talk-unread, .talk-outbox) .talk-line + .talk-line { margin-top: 6px; }
-.talk-unread { display: flex; flex-direction: column-reverse; overflow: auto; scrollbar-width: none; border-radius: 15px 15px 5px 15px; }
+.talk-unread { display: flex; flex-direction: column-reverse; overflow: auto; overscroll-behavior: contain; }
+.talk[data-phase='sent'] .talk-unread { margin-top: 6px; }
+/* One too long to show whole fades where it goes on, and has no scrollbar. */
+.talk:not([data-phase='voice']) .talk-list, .talk-unread {
+  scrollbar-width: none; border-radius: 16px 16px 5px 16px;
+  -webkit-mask-image: linear-gradient(transparent, #000 var(--over), #000 calc(100% - var(--under)), transparent);
+  mask-image: linear-gradient(transparent, #000 var(--over), #000 calc(100% - var(--under)), transparent);
+}
 .talk-unread > div { flex-shrink: 0; }
 .talk-outbox, .talk-asked { position: absolute; z-index: 20; bottom: 8px; right: max(16px, calc(50% - 23rem)); }
 .talk-outbox { width: min(calc(100% - 32px), 46rem); font-size: 15px; line-height: 1.5; user-select: text; -webkit-user-select: text; pointer-events: none; }
@@ -69,9 +77,9 @@
   -webkit-mask-image: linear-gradient(transparent calc(var(--over) * .42), #000 var(--over), #000 calc(100% - var(--under)), transparent calc(100% - var(--under) * .7));
   mask-image: linear-gradient(transparent calc(var(--over) * .42), #000 var(--over), #000 calc(100% - var(--under)), transparent calc(100% - var(--under) * .7));
 }
-.talk-list[data-more] { --under: 20px; }
+:is(.talk-list, .talk-unread)[data-more] { --under: 20px; }
 .talk-list[data-more='little'] { --under: 12px; }
-.talk-list[data-past] { --over: 14px; }
+:is(.talk-list, .talk-unread)[data-past] { --over: 14px; }
 .talk[data-phase='voice'] .talk-inside { padding: 0 17px 15px; }
 .talk[data-phase='voice'] .talk-yours { max-width: 86%; margin-left: auto; }
 /* Notes and what is selected, dark enough for paper. */
@@ -89,13 +97,13 @@
 .talk[data-phase='voice'] .prose th { font-weight: 600; color: var(--color-accent); }
 .talk[data-phase='voice'] .prose > :first-child { margin-top: 0; }
 .talk[data-phase='voice'] .prose > :last-child { margin-bottom: 0; }
-/* A question is drawn in the colours of a dark page, so it brings a piece of one with it. */
-.talk[data-phase='voice'] .talk-line[data-card] {
+/* A question is written on the letter itself: Decision/paper-question.css. A plugin draws its own card in the colours of a dark page, so that brings a piece of one with it. */
+.talk[data-phase='voice'] .talk-line[data-card='plugin'] {
   --color-fg: #fff7ef; --color-fg-2: #e2d6d6; --color-fg-3: #c0b2b8; --color-accent: #93edff; --color-bg: #221b2c;
   --color-surface: #2f2739; --color-surface-2: #3b3246; --color-line: #ffffff1f; --color-line-2: #ffffff33; --color-cool-rgb: 34 211 238;
 }
-.talk[data-phase='voice'][data-moon] .talk-line[data-card] { --color-bg: #17203a; --color-surface: #212c49; --color-surface-2: #2c3857; }
-.talk[data-phase='voice'] .talk-line[data-card] [data-testid^='decision-card']:is(.rounded-lg) { background: var(--color-bg); color: var(--color-fg); }
+.talk[data-phase='voice'][data-moon] .talk-line[data-card='plugin'] { --color-bg: #17203a; --color-surface: #212c49; --color-surface-2: #2c3857; }
+.talk[data-phase='voice'] .talk-line[data-card='plugin'] [data-testid^='decision-card']:is(.rounded-lg) { background: var(--color-bg); color: var(--color-fg); }
 .talk[data-phase='voice'] [data-diagram] > iframe { border-radius: 8px; background: #1c1917; }
 /* Over the first reply that was new, as in Since your message. */
 .talk-fresh { display: flex; align-items: center; gap: 10px; height: 50px; margin-bottom: -11px; color: var(--color-accent); font-size: 13px; font-weight: 550; line-height: 1; white-space: nowrap; }
@@ -133,7 +141,7 @@
 .scene .talk[data-expanded][data-tools-right] .talk-who { left: auto; right: 0; }
 .talk[data-side-tools] .talk-tools { top: calc(100% + 12px); left: 0; right: auto; }
 .talk[data-side-tools][data-tools-right] .talk-tools { left: auto; right: 0; }
-.talk-more { position: absolute; right: 9px; bottom: 8px; display: flex; align-items: center; justify-content: center; gap: 4px; min-width: 44px; height: 32px; padding: 0 8px; border: 1px solid var(--color-line-2); border-radius: 16px; background: var(--color-bg); color: var(--color-fg); font-size: 13px; }
+.talk-more { position: absolute; right: 9px; bottom: calc(8px + var(--waits, 0px)); display: flex; align-items: center; justify-content: center; gap: 4px; min-width: 44px; height: 32px; padding: 0 8px; border: 1px solid var(--color-line-2); border-radius: 16px; background: var(--color-bg); color: var(--color-fg); font-size: 13px; }
 .talk[data-phase='voice'] > .talk-more { top: calc(100% + 12px); right: 0; bottom: auto; border: 0; }
 .talk[data-tools-right][data-side-tools] > .talk-more { left: 0; right: auto; }
 /* Beside what has been sent, on the side it leaves free. */
@@ -153,6 +161,8 @@
 /* Only their face, over a keyboard. */
 .scene .talk[data-low][data-phase='voice'] .talk-who { top: calc(100% + 6px); left: 106px; right: auto; gap: 0; padding: 0 5px; font-size: 0; }
 .talk[data-low][data-phase='voice'] .talk-who svg { display: none; }
+/* While a reply is typed there, the letter has their room. Scrolling it still works, and putting the keyboard away brings them back. */
+.scene .talk[data-typing] :is(.talk-tools, .talk-who, .letter-reply), .scene .talk[data-typing][data-phase='voice'].talk[data-tight] > .talk-more, .talk[data-typing] .talk-tail { display: none; }
 /* On a phone held sideways who it is goes beside the letter, which leaves them room for the longest name anybody is given. */
 @container scene (min-width: 660px) {
   .talk[data-low][data-phase='voice'] { max-width: min(32rem, calc(100cqw - 248px)); }
@@ -177,5 +187,5 @@
   @keyframes talk-unfolds { from { opacity: .62; transform: scale(.79, .56); } }
   @keyframes talk-joins { from { opacity: .7; } }
 }
-/* The row under a message keeps room for buttons that only show under a pointer. On the letter they can lie over the space before the next line. A card has no such row. Off it, a line has a dark bubble of its own, whose foot would show behind the next. */
-@media (pointer: fine) { .talk[data-phase='voice'] .talk-line[data-by='them']:not([data-card]) { margin-bottom: -15px; } }
+/* The row under a message keeps room for buttons that only show under a pointer. On the letter they can lie over the space before the next line. A card has no such row, and a hint's lamp is always in its row. Off it, a line has a dark bubble of its own, whose foot would show behind the next. */
+@media (pointer: fine) { .talk[data-phase='voice'] .talk-line[data-by='them']:not([data-card], :has(.study-lamp)) { margin-bottom: -15px; } }

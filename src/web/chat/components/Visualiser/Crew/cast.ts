@@ -11,6 +11,10 @@ import { type Pen, lamp, light, surface } from '../Quayside/paint'
 import { measure } from '../Quayside/work'
 import { type Frame, pose } from './acting'
 import { person,grip } from './crew'
+import { headroom } from './portrait'
+import { lookOf } from '../Elsewhere/dress'
+import { isGesture } from '@/utils/work-gestures'
+import { paintFlight, type Flight } from '../Deskwork/fleet'
 import { proof, table, telescope } from './instruments'
 import { question, thought, words } from './thoughts'
 import { gesture, heldSignal } from '../Arrivals/hello'
@@ -50,6 +54,8 @@ function shutLedger(p:Pen,layout:Layout):void{
 
 /** The ledger as it lies for whoever is at the near end of the desk, with its lines running away from us. It stays open while they are off for something. */
 function laidOut(p:Pen,layout:Layout,a:Part,_t:number,f:Frame):void{
+  // What they have taken out stands where it lay.
+  if(isGesture(a.doing?.kind))return
   const activity=a.doing?.on??a.activity,[sx,sy]=layout.stations[1],{moon}=layout
   if(!activity||toolFor({place:1,bearing:'working',activity})!=='ledger'){shutLedger(p,layout);return}
   light(p,sx+20,sy-12,19,16,moon?'#53dedb':'#ffbb43',.34)
@@ -131,7 +137,7 @@ function someone(p:Pen,layout:Layout,a:Part,f:Frame,t:number,screens:readonly Sc
 const FITTINGS:readonly (readonly [place:number,order:number,draw:(p:Pen,layout:Layout,a:Part,t:number,f:Frame)=>void])[]=[[0,-.5,table],[5,-.5,proof],[1,-.5,laidOut],[9,.5,telescope]]
 
 /** What people have put down. */
-export interface Lying {/** What the project's jobs run on, which is always there. */machine?:Press;/** What is on the table, and whether each has been opened. */tray:readonly boolean[];left:readonly {x:number;y:number;shows:number}[];/** What whoever the conversation is with keeps, or the lantern of a new project. `foot` is what it stands on meeting the ground. */kept?:{what:'carving'|'light';animal?:Dweller;x:number;y:number;foot:number;shows:number}}
+export interface Lying {/** What the project's jobs run on, which is always there. */machine?:Press;/** What is on the table, and whether each has been opened. */tray:readonly boolean[];/** What the Fleet's couriers have set off with. */flights?:readonly Flight[];left:readonly {x:number;y:number;shows:number}[];/** What whoever the conversation is with keeps, or the lantern of a new project. `foot` is what it stands on meeting the ground. */kept?:{what:'carving'|'light';animal?:Dweller;x:number;y:number;foot:number;shows:number}}
 /** Draws the boat or the shuttle. `riders` draws whoever is still in it. */
 export type PaintRide=(p:Pen,riders:()=>void)=>void
 
@@ -169,13 +175,14 @@ export function paintCast(p:Pen,layout:Layout,parts:readonly Part[],t:number,scr
   for(const item of items.sort((a,b)=>a.y-b.y))item.draw()
   if(!moon)ride?.(p,()=>riding.forEach(draw))
   off.forEach(draw)
+  for(const flight of lying.flights??[])paintFlight(p,layout,flight)
 }
 
 /** Goes on last, so that neither the light nor the foreground covers it. */
 export function paintThoughts(p:Pen,layout:Layout,parts:readonly Part[]):void{
   for(const a of parts){
-    if(a.bearing==='asking')question(p,...(a.asksAt??[a.x,a.y] as const))
-    else if(a.unheard)words(p,a.x,a.y,layout.moon)
+    if(a.bearing==='asking'){const [x,y]=a.asksAt??[a.x,a.y];question(p,x,y-headroom(lookOf(a.id)))}
+    else if(a.unheard)words(p,a.x,a.y-headroom(lookOf(a.id)),layout.moon)
     else{
       const clear=Math.min(1,...parts.map((b)=>b===a||b.place>=0?1:covered(a,b)))
       if(clear===1){thought(p,a,layout.moon);continue}

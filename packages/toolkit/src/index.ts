@@ -19,6 +19,7 @@ export { tk, PROSE_CLASSES, PROSE_CLASSES_SM } from './tokens.js';
 
 // ── Utilities ──
 export { cn } from './utils/cn.js';
+export { ink } from './utils/ink.js';
 export { detectLanguageFromPath } from './utils/language-detection.js';
 export {
   formatFilePath,

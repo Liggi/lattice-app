@@ -56,10 +56,14 @@ export interface AppConfig {
     port?: number;
     /** How Claude conversations are billed: the CLI's own sign-in, or the saved Anthropic key. */
     claudeAuthMode?: 'cli' | 'api-key';
+    /** How OpenAI (Codex) conversations are billed: the ChatGPT plan sign-in, or the saved OpenAI key. */
     defaultPermissionMode?: string;
     defaultModel?: string;
+    defaultClaudeEffort?: string;
     defaultProvider?: 'claude' | 'codex' | 'antigravity' | 'inkling' | 'endpoint';
     defaultCodexModel?: string;
+    defaultCodexEffort?: string;
+    codexLevels?: import('@/constants/codex-models').CodexLevels;
     defaultAntigravityModel?: string;
     defaultEndpointModel?: string;
     defaultWorkingDirectory?: string;

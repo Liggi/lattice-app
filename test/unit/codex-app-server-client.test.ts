@@ -81,6 +81,7 @@ describe('CodexAppServerClient', () => {
       cwd: '/tmp/workspace',
       approvalPolicy: 'never',
       sandbox: 'danger-full-access',
+      excludeTurns: true,
       persistExtendedHistory: false,
       config: { model_reasoning_effort: 'xhigh' },
     });

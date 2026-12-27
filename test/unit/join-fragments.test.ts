@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SessionEvent } from '@liggi/agent-ui-harness/protocol';
 import { eventsToMessages, eventsToRenderItems, placeWaitingMessages } from '../../src/web/chat/hooks/useHarnessSession.js';
-import { historyOf } from '../../src/web/chat/components/Visualiser/Since/history.js';
+import { historyOf } from '../../src/web/chat/project/history.js';
 import { createFragmentJoiner } from '../../src/web/chat/utils/join-fragments.js';
 import { foldInbox } from '../../src/types/inbox.js';
 

@@ -8,6 +8,7 @@ import { blooms, ivy, pot, tree, tuft } from '../Quayside/garden';
 import { falls, wall } from '../Quayside/harbour';
 import { house } from '../Quayside/houses';
 import { clamp, lamp, lattice, light, mix, noise, random, rgb, rope, type Pen, type Studio } from '../Quayside/paint';
+import { wearing } from './dress';
 import { paperLantern } from './lands';
 import type { Country, Place } from '@/utils/project-places';
 
@@ -93,6 +94,40 @@ function stream(p: Pen, spout: { x: number; y: number; w: number }, up: number, 
     if (y % 9 === 0) for (const side of [-1, 1]) tuft(p, mid + side * (half + 5), y + 3, 7 + lattice(y, side + 3) * 5, side > 0 ? 0 : 3);
   }
 }
+/** The high ground the water comes over in open country, which has no wood to come out of. */
+const BROWS: Partial<Record<Country, readonly [lit: string, body: string, shade: string]>> = {
+  snow: ['#eef6ff', '#a9bce4', '#7f93c8'], rain: ['#2f7f86', '#1a5566', '#12425a'], meadow: ['#cdec8e', '#86c674', '#62a864'], dawn: ['#f0b0a0', '#c88292', '#ac6e8a'],
+};
+function brow({ p, phone }: Studio, spout: { x: number; y: number; w: number }, colours: readonly [lit: string, body: string, shade: string]): void {
+  const mid = spout.x + spout.w / 2, wide = spout.w * (phone ? 1.9 : 1.85), high = phone ? 17 : 25, foot = 96;
+  for (let x = Math.round(mid - wide); x < mid + wide; x++) {
+    const u = Math.abs(x - mid) / wide, y = Math.round(foot - (foot - spout.y + high) * (1 - u ** 3.2) - (noise(x / 17, 6) - .5) * 8 - noise(x / 3.5, 2) * 2);
+    if (y >= foot) continue;
+    p.r(x, y, 1, foot - y, colours[1]);
+    for (let j = 0; j < 11; j++) if (lattice(x + j * 7, y) > j / 11) p.r(x, y + j, 1, 1, colours[0]);
+    for (let j = 11; j < foot - y; j++) if (noise(x / 9, (y + j) / 5) > .6) p.r(x, y + j, 1, 1, colours[2]);
+  }
+  const water = wearing()?.water?.stream ?? [], shine = wearing()?.falls?.lit[0] ?? '#d5fbf0';
+  // Over the top of it, then widening to where it drops.
+  for (let y = spout.y - high + 1; y < spout.y; y++) {
+    const u = (spout.y - y) / high, half = spout.w * (.5 - u * .34), at = mid + Math.sin(u * 3.4) * spout.w * .16;
+    p.r(at - half - 1, y, half * 2 + 2, 1, colours[2]);
+    for (let x = at - half; x < at + half;) { const len = 2 + lattice(Math.round(x), y) * 8; p.r(x, y, Math.min(len, at + half - x), 1, lattice(Math.round(x) + 5, y * 3) > .9 ? shine : water[2 + Math.floor(noise(x / 9, y / 2.5) * 3.99)]); x += len; }
+  }
+}
+/** From the foot of the falls to the stream, which the land would otherwise run across. */
+function race(p: Pen, phone: boolean, from: number): void {
+  const [x, w] = phone ? [152, 32] : [307, 76], to = 104, colours = wearing()?.water?.stream ?? [];
+  for (let y = from; y < to; y++) {
+    // As wide as the pool to begin with, and never quite straight.
+    const out = 9 * (1 - (y - from) / (to - from)) ** 2, near = Math.round(x - out + (noise(y / 5, 3) - .5) * 6), far = Math.round(x + w + out + (noise(y / 6, 11) - .5) * 6);
+    if (p.dry) { p.g.clearRect(near, y, far - near, 1); continue; }
+    for (let a = near; a < far;) { const len = 2 + lattice(a, y) * 7; p.r(a, y, Math.min(len, far - a), 1, colours[1 + Math.floor(noise(a / 14, y / 4) * 3.99)]); a += Math.max(1, Math.round(len)); }
+    // Where it runs along the land it is dark, with a little light on it here and there.
+    p.r(near - 1, y, 2, 1, colours[0]); p.r(far - 1, y, 2, 1, colours[0]);
+    if (lattice(y, 5) > .55) { p.r(near + 1, y, 2 + lattice(y, 6) * 4, 1, colours[5] ?? colours[3]); p.r(far - 5, y, 2 + lattice(y, 7) * 2, 1, colours[5] ?? colours[3]); }
+  }
+}
 /** Where the water comes in, for each layout. */
 const SPOUT = { phone: { x: 148, y: 20, w: 48, h: 43 }, desktop: { x: 312, y: 22, w: 62, h: 46 } };
 
@@ -101,9 +136,12 @@ export function behind(s: Studio, country: Country, open = true): void {
   const { p, phone, padX, padY } = s, { r } = p, from = -padX, to = p.w - padX, R = random(907), spout = SPOUT[phone ? 'phone' : 'desktop'];
   const across = (step: number, draw: (x: number, i: number) => void): void => { for (let x = from, i = 0; x < to; x += step, i++) draw(x + (lattice(i, 71) - .5) * step * .8, i); };
   const gully = (x: number, near = 0): boolean => open && x > spout.x - 8 - near && x < spout.x + spout.w + 8 + near;
+  // It goes in before the trees do, so that they stand on it and in front of it.
+  const high = (): void => { const rise = BROWS[country]; if (open && rise) brow(s, spout, rise); };
   // The paving starts well above where anybody walks, and the land covers it.
   const floor = 95, bank = (a: string, b: string): void => {
-    for (const [x, w] of [[from, spout.x - 1 - from], [spout.x + spout.w + 1, to - spout.x - spout.w]]) for (let y = 58; y < (x === from ? floor : floor + 7); y++) r(x, y, w, 1, y % 7 ? a : b);
+    // Without the water there is nothing to leave room for.
+    for (const [x, w] of open ? [[from, spout.x - 1 - from], [spout.x + spout.w + 1, to - spout.x - spout.w]] : [[from, to - from]]) for (let y = 58; y < (x === from ? floor : floor + 7); y++) r(x, y, w, 1, y % 7 ? a : b);
   };
   if (country === 'maple') {
     r(from, -padY, p.w, padY + 92, '#1d1636');
@@ -116,18 +154,18 @@ export function behind(s: Studio, country: Country, open = true): void {
     // Green light over the peaks.
     for (let x = from; x < to; x += 2) { const y = (phone ? -44 : -88) + Math.sin(x / 41) * 9 + Math.sin(x / 17) * 4, h = 18 + noise(x / 13, 8) * 34; for (let j = 0; j < h; j += 2) { p.g.globalAlpha = .34 * (1 - j / h) * (.4 + noise(x / 7, 3) * .8); r(x, y + j, 2, 2, j < h * .5 ? '#7dffce' : '#7fb8ff'); } p.g.globalAlpha = 1; }
     peaks(s, 46, phone ? 62 : 118, 58, ['#a9bce4', '#6579b4', '#5063a0', '#f4f9ff', '#a4b8e2'], 3.4, 80); peaks(s, 62, phone ? 34 : 56, 37, ['#8ea4d4', '#4d609c', '#3f518c', '#dce8fa', '#8a9fd2'], 9.1, 84);
-    bank('#c4d2ee', '#b2c2e4');
+    bank('#c4d2ee', '#b2c2e4'); high();
     for (let row = 0; row < 3; row++) across(17 + row * 3, (x, i) => { if (!gully(x, 6)) fir(p, x, 64 + row * 13 + lattice(i, row) * 7, 26 + row * 7 + lattice(i, row + 5) * 12, '#141a38', ['#2f4a78', '#27406b', '#20355c'][row], ['#3f6090', '#365682', '#2c4a74'][row], ['#a9bfe4', '#cddcf4', '#eef6ff'][row]); });
   } else if (country === 'rain') {
     sky(s, [[-padY, [10, 20, 46]], [-24, [18, 46, 78]], [20, [34, 92, 112]], [60, [70, 144, 144]]], 74);
     for (let n = 0; n < (phone ? 26 : 70); n++) { const x = R() * p.w - padX, y = R() * (padY + 26) - padY, w = 18 + R() * 46; for (let j = 0; j < 7; j++) { p.g.globalAlpha = .3; p.oval(x + j * 5 - 14, y + (R() - .5) * 7, w * .4 * R() + 6, 3 + R() * 5, j % 3 ? '#1d4a68' : '#4a97a0'); } p.g.globalAlpha = 1; }
     light(p, phone ? 96 : 190, phone ? 8 : -24, phone ? 130 : 260, phone ? 56 : 96, '#7fe0cc', .55);
-    hills(s, 58, phone ? 48 : 84, 47, .4, ['#2a6f7e', '#1c5268', '#153e56'], 5.7, 84); hills(s, 76, phone ? 34 : 52, 29, .3, ['#1f6470', '#154a5c', '#0f364a'], 2.2, 92);
+    hills(s, 58, phone ? 48 : 84, 47, .4, ['#2a6f7e', '#1c5268', '#153e56'], 5.7, 84); hills(s, 76, phone ? 34 : 52, 29, .3, ['#1f6470', '#154a5c', '#0f364a'], 2.2, 92); high();
     for (let y = 74; y < 96; y += 11) across(20, (x, i) => { if (!gully(x, 10)) tree(p, x, y + lattice(i, y) * 8, 13 + lattice(i, y + 9) * 11, [0, 1, 3, 5, 2][Math.floor(lattice(i, y + 2) * 5)], 0); });
   } else if (country === 'meadow') {
     sky(s, [[-padY, [92, 168, 226]], [-24, [132, 204, 238]], [24, [206, 238, 238]], [56, [255, 244, 214]]], 74);
     for (const [x, y, w] of phone ? [[36, -44, 40], [170, -28, 34], [96, -56, 24]] : [[60, -96, 70], [236, -72, 54], [430, -92, 78], [-90, -60, 60], [640, -56, 64], [330, -104, 34]]) for (let j = 0; j < 18; j++) { const u = lattice(j, x) * 2 - 1, v = lattice(j, y + 90); p.oval(x + u * w, y - v * w * .26 * (1 - u * u), 4 + v * w * .28, 3 + v * w * .16, j < 6 ? '#cfe6f0' : '#ffffff'); }
-    hills(s, 48, phone ? 46 : 80, 66, .2, ['#b4e0c0', '#8cc8b4', '#74b4a8'], 6.3, 84); hills(s, 64, phone ? 36 : 56, 44, .1, ['#c0e48a', '#90cc74', '#6cb068'], 1.8, 92); hills(s, 80, phone ? 26 : 36, 31, .1, ['#d4ee90', '#a0d670', '#78bc62'], 7.7, 96);
+    hills(s, 48, phone ? 46 : 80, 66, .2, ['#b4e0c0', '#8cc8b4', '#74b4a8'], 6.3, 84); hills(s, 64, phone ? 36 : 56, 44, .1, ['#c0e48a', '#90cc74', '#6cb068'], 1.8, 92); hills(s, 80, phone ? 26 : 36, 31, .1, ['#d4ee90', '#a0d670', '#78bc62'], 7.7, 96); high();
     for (let y = 60; y < 92; y += 15) across(phone ? 31 : 38, (x, i) => { if (!gully(x, 9) && lattice(i, y) < .7) tree(p, x, y + lattice(i, y) * 9, 10 + lattice(i, y + 9) * 10, [2, 0, 4, 1, 2, 3][Math.floor(lattice(i, y + 2) * 6)], 1); });
   } else if (country === 'lantern') {
     r(from, -padY, p.w, padY + 92, '#1a0e36');
@@ -139,19 +177,21 @@ export function behind(s: Studio, country: Country, open = true): void {
     sky(s, [[-padY, [150, 132, 200]], [-34, [230, 156, 190]], [4, [255, 186, 164]], [40, [255, 226, 166]]], 80);
     const sun = phone ? [74, 2, 27] : [158, -46, 48];
     light(p, sun[0], sun[1], sun[2] * 5, sun[2] * 4, '#fff0c0', .55); p.oval(sun[0], sun[1], sun[2], sun[2], '#fff8dc'); p.oval(sun[0], sun[1], sun[2] - 2, sun[2] - 2, '#fffef4');
-    hills(s, 40, phone ? 34 : 56, 72, .2, ['#f0a8a8', '#d892a8', '#c484a4'], 4.4, 84); hills(s, 58, phone ? 26 : 42, 40, .2, ['#e09a98', '#c47e90', '#a86c88'], 8.8, 92);
-    for (let y = 46; y < 80; y += 4) for (let x = from; x < to; x += 9) { p.g.globalAlpha = .5 * noise(x / 40, y / 6); r(x, y, 14, 2, '#fff2dc'); p.g.globalAlpha = 1; }
+    hills(s, 40, phone ? 34 : 56, 72, .2, ['#f0a8a8', '#d892a8', '#c484a4'], 4.4, 84); hills(s, 58, phone ? 26 : 42, 40, .2, ['#e09a98', '#c47e90', '#a86c88'], 8.8, 92); high();
+    // Mist, in drifts of its own rather than in rows.
+    for (let y = 46; y < 80; y += 4) for (let x = from; x < to; x += 9) { p.g.globalAlpha = .85 * Math.max(0, noise(x / 46, y / 9) - .38); r(x, y + (noise(x / 27, y) - .5) * 9, 16, 2 + lattice(y, 2) * 2, '#fff2dc'); p.g.globalAlpha = 1; }
     // The marsh: still water with tall grass at its edges.
     for (let y = 70; y < floor + 7; y++) for (let x = from; x < to; x += 6) if (!gully(x)) r(x, y, 6, 1, rgb(mix([222, 158, 168], [255, 230, 180], clamp(noise(x / 26, y / 3) * 1.3 - .1))));
     across(14, (x, i) => { if (!gully(x, 2)) reeds(p, x, 80 + lattice(i, 1) * 14, 16, 22 + lattice(i, 2) * 20, ['#a0667c', '#c4847c', '#dca47c', '#f4cc88', '#7a4a5c']); });
   }
   if (!open) return;
-  if (country !== 'snow' && country !== 'dawn' || country === 'dawn' && phone) {
+  if (country !== 'snow' && country !== 'dawn') {
     wall(p, phone ? 131 : 301, phone ? 20 : 22, phone ? 82 : 89, phone ? 46 : 48);
-  } else for (let y = 18; y < 70; y++) { const half = spout.w * .62 + (y - 18) * .24; r(spout.x + spout.w / 2 - half + noise(3, y / 3) * 4, y, half * 2, 1, country === 'snow' ? ['#8496c8', '#a4b6dc', '#c8d6f0'][y % 3] : ['#c48a98', '#d89c98', '#f0b8a4'][y % 3]); }
+  } else for (let y = 18; y < 70; y++) { const half = spout.w * .62 + (y - 18) * .24; r(spout.x + spout.w / 2 - half + noise(3, y / 3) * 4, y, half * 2, 1, country === 'snow' ? ['#8496c8', '#94a8d2', '#a4b6dc'][Math.floor(noise(y / 5, 4) * 2.99)] : ['#c48a98', '#ce9398', '#d89c98'][Math.floor(noise(y / 5, 4) * 2.99)]); }
+  race(p, phone, spout.y + spout.h);
   falls(p, spout.x, spout.y, spout.w, spout.h);
   for (const x of [spout.x - 5, spout.x + spout.w + 4]) { tuft(p, x, spout.y + 5, 12, country === 'maple' ? 2 : 0); if (country !== 'snow') ivy(p, x - 4, spout.y + 9, 10, 24); }
-  if (country === 'snow') for (let i = 0; i < spout.w; i += 3) { const len = 9 + lattice(i, 2) * 26; for (let j = 0; j < len; j++) r(spout.x + i, spout.y + j, j < len * .6 ? 3 : j < len - 3 ? 2 : 1, 1, j % 5 ? '#dcecfa' : '#a4c6e6'); }
+  if (country === 'snow') for (let i = 0; i < spout.w; i += 3) { const len = 9 + lattice(i, 2) * 26; for (let j = 0; j < len; j++) { const wide = j < len * .6 ? 3 : j < len - 3 ? 2 : 1; r(spout.x + i, spout.y + j, wide, 1, '#dcecfa'); if (wide > 1) r(spout.x + i + wide - 1, spout.y + j, 1, 1, j < 3 ? '#c4dcf0' : '#a4c6e6'); } }
 }
 
 /** What stands at the back of the quay, in front of whoever lies along the left of it. */

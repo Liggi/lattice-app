@@ -24,15 +24,27 @@ vi.mock('../../src/session-history/repository.js', async (importOriginal) => ({
 const { DatabaseProvider } = await import('../../src/services/infrastructure/database-provider.js');
 const { ConversationService } = await import('../../src/services/sessions/conversation-service.js');
 const { SessionInfoService } = await import('../../src/services/sessions/session-info-service.js');
-const { buildCoordinatorPreamble, buildWorkerPreamble, latticeCli } =
+const { buildCoordinatorPreamble, buildSessionPreamble, buildWorkerPreamble, latticeCli, quotedTextGuidance } =
   await import('../../src/services/sessions/pickup-prompts.js');
-const { buildCoordinatorRestore } = await import('../../src/services/sessions/context-compaction.js');
+const { buildCoordinatorRestore, buildCoordinatorTakeoverBlock } = await import('../../src/services/sessions/context-compaction.js');
+const { workerPermissionText } = await import('../../src/services/sessions/worker-permission-delivery.js');
 
 /** The turn-ending rule and the archive rule, by the clause each turns on. */
-const ENDING_A_TURN = 'not when you have';
+const ENDING_A_TURN = 'A project note schedules nothing';
 const REDISPATCH_CLEARS_ARCHIVE = 'Finished workers are archived for you';
 /** Reviews stay with the model the user chose. */
 const REVIEWS_STAY_WITH_FRONT = 'they want the judgement of the model';
+/** Agent-to-agent briefs and follow-ups address their recipient directly. */
+const DIRECT_BRIEF_AUDIENCE = 'Address briefs, follow-ups, answers, corrections and consults directly to the recipient.';
+/** Where the user reads a coordinator's words, and the opening sentence that asks for. */
+const READER = 'make the first sentence complete by itself';
+const DIRECT_WORKER_VOICE = 'address you directly and credit';
+const RETIRED_BRIEF_PHRASES = [
+  'write all of them to them, as "you"',
+  '("you said: …")',
+  'Write it, like a brief, to them.',
+  'you are "the worker"',
+];
 
 function push(conversationId: string, type: string, data: unknown): void {
   nextSeq += 1;
@@ -63,8 +75,14 @@ describe('the rules a coordinator works by', () => {
   it('are in the preamble a coordinator starts with', () => {
     const preamble = buildCoordinatorPreamble({ conversationId: coordinator, workingDirectory: '/tmp', cli: latticeCli() });
     expect(preamble).toContain(ENDING_A_TURN);
+    expect(preamble.indexOf(ENDING_A_TURN)).toBeLessThan(preamble.indexOf('NO_REPLY'));
+    expect(preamble).toContain('It grants no additional permission');
+    expect(preamble).toContain('feedback, answers and corrections as steering');
     expect(preamble).toContain(REDISPATCH_CLEARS_ARCHIVE);
     expect(preamble).toContain(REVIEWS_STAY_WITH_FRONT);
+    expect(preamble).toContain(DIRECT_BRIEF_AUDIENCE);
+    expect(preamble).toContain(READER);
+    for (const retired of RETIRED_BRIEF_PHRASES) expect(preamble).not.toContain(retired);
   });
 
   it('keep reviews with front on a custom profile too, after its own routing', () => {
@@ -83,14 +101,66 @@ describe('the rules a coordinator works by', () => {
     expect(restored).toContain(ENDING_A_TURN);
     expect(restored).toContain(REDISPATCH_CLEARS_ARCHIVE);
     expect(restored).toContain(REVIEWS_STAY_WITH_FRONT);
+    expect(restored).toContain(DIRECT_BRIEF_AUDIENCE);
+    expect(restored).toContain(READER);
+    for (const retired of RETIRED_BRIEF_PHRASES) expect(restored).not.toContain(retired);
   });
 
   it('stay out of a worker preamble, which reports rather than dispatches', () => {
+    const workerId = ConversationService.getInstance().createConversation({
+      workingDirectory: '/tmp', provider: 'claude', providerSessionId: 'p-worker', pickedUpFrom: coordinator,
+    }).conversationId;
     const worker = buildWorkerPreamble({
-      conversationId: 'conv-worker', parentConversationId: coordinator, cli: latticeCli(),
+      conversationId: workerId, parentConversationId: coordinator,
+      parentProvider: 'codex', parentModel: null, workingDirectory: '/tmp', cli: latticeCli(),
     });
     expect(worker).not.toContain(ENDING_A_TURN);
     expect(worker).not.toContain(REDISPATCH_CLEARS_ARCHIVE);
     expect(worker).not.toContain(REVIEWS_STAY_WITH_FRONT);
+    expect(worker).toContain(DIRECT_WORKER_VOICE);
+    for (const retired of RETIRED_BRIEF_PHRASES) expect(worker).not.toContain(retired);
+
+    push(workerId, 'input:sent', { text: 'go' });
+    push(workerId, 'turn:end', { compact: true, trigger: 'auto' });
+    const restoredWorker = buildCoordinatorRestore(workerId);
+    expect(restoredWorker).toContain(DIRECT_WORKER_VOICE);
+    for (const retired of RETIRED_BRIEF_PHRASES) expect(restoredWorker).not.toContain(retired);
+  });
+});
+
+describe('what quoted text and an unasked-for skill mean', () => {
+  const compacted = (conversationId: string): string => {
+    push(conversationId, 'input:sent', { text: 'go' });
+    push(conversationId, 'turn:end', { compact: true, trigger: 'auto' });
+    return buildCoordinatorRestore(conversationId);
+  };
+
+  it('reaches a coordinator, a worker and a plain session, at the start and after a compaction', () => {
+    const create = (providerSessionId: string, pickedUpFrom?: string) => ConversationService.getInstance().createConversation({
+      workingDirectory: '/tmp', provider: 'codex', providerSessionId, pickedUpFrom,
+    }).conversationId;
+    const worker = create('p-worker', coordinator);
+    const session = create('p-session');
+    const texts = [
+      buildCoordinatorPreamble({ conversationId: coordinator, workingDirectory: '/tmp', cli: latticeCli() }),
+      buildWorkerPreamble({
+        conversationId: worker, parentConversationId: coordinator,
+        parentProvider: 'codex', parentModel: null, workingDirectory: '/tmp', cli: latticeCli(),
+      }),
+      buildSessionPreamble(latticeCli(), session),
+      buildCoordinatorTakeoverBlock(coordinator, ['Taking over.'], '[End]'),
+      ...[coordinator, worker, session].map(compacted),
+    ];
+    for (const text of texts) expect(text.split(quotedTextGuidance())).toHaveLength(2);
+  });
+
+  it('is said again in a permission request, whose own words name no skill', () => {
+    const text = workerPermissionText({
+      id: 'req-1', toolName: 'Bash', toolInput: { command: 'ls' }, coordinator,
+    } as unknown as Parameters<typeof workerPermissionText>[0], 'conv-worker', 'lattice');
+    expect(text).toContain('That decision is all this message asks for.');
+    expect(text).toContain('it gives no permission to do or open anything');
+    // Codex would take a `$` with a word after it for a skill of that name.
+    expect(text + quotedTextGuidance()).not.toMatch(/\$[\w:-]/);
   });
 });

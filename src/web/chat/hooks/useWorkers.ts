@@ -23,7 +23,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../services/api';
 import { useActivityStream, useActivityStreamSubscription } from '../contexts/ActivityStreamContext';
 import type { WorkersResponse } from '@/types/worker-events';
-import { hearPlaces } from '../components/Visualiser/Scenes/use-place';
+import { hearPlaces } from '../project/places';
 
 export interface Workers extends WorkersResponse {
   /** Whether the server has ever said, for this page. What it said last may be from when this was last open. */

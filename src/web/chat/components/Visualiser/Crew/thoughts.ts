@@ -1,5 +1,8 @@
-import { isSeated, type Part } from './actors'
+import { isGesture } from '@/utils/work-gestures'
+import { seal } from '../Deskwork/seals'
+import { isSeated, type Layout, type Part } from './actors'
 import { lookOf } from '../Elsewhere/dress'
+import { headroom } from './portrait'
 import { type Pen, light } from '../Quayside/paint'
 import { miniature } from './miniatures'
 
@@ -53,14 +56,32 @@ function pearl(p:Pen,moon:boolean,big:boolean){
   r(x-w+2,y-(big?4:2),2,1,shine);px(x-w+1,y-1,edge)
 }
 
+const goneFor=({gone}:Part):number=>gone===undefined?Infinity:Math.floor(gone*RATE)
+/** The middle of their thought. Its tip is just above the different hats and tied-up hair. */
+function thoughtAt(a:Part,moon:boolean):[x:number,y:number]{
+  const id=lookOf(a.id),tall=moon||id===1||id===5||id===11
+  return [a.x+(id===5?1:0),a.y-(isSeated(a.place)?(moon?44:43):tall?46:id===0?45:44)-headroom(id)]
+}
+
+/** While they do one of the five things that show in their hands, which it is takes the place of the kind of work. */
+function sealed(p:Pen,a:Part,moon:boolean):boolean{
+  const {doing,activity}=a,kind=doing?.kind
+  if(!doing||!isGesture(kind))return false
+  const frame=Math.floor(doing.age*RATE),left=Math.floor((doing.long-doing.age)*RATE)
+  p.at(...thoughtAt(a,moon),false,()=>{
+    // With nothing there before or after it, it forms and goes as any other does.
+    if(!activity&&Math.min(frame,left)<2){pearl(p,moon,Math.min(frame,left)===1);return}
+    glass(p,moon)
+    p.at(0,frame<5?[2,0,-1,0,0][frame]:0,false,()=>seal(p,kind,doing.age))
+  })
+  return true
+}
+
 export function thought(p:Pen,a:Part,moon:boolean):void{
-  const {activity}=a,id=lookOf(a.id)
-  const gone=a.gone===undefined?Infinity:Math.floor(a.gone*RATE)
+  if(sealed(p,a,moon))return
+  const {activity}=a,gone=goneFor(a)
   if(!activity&&gone>1)return
-  // Keep the tips just above the different hats and tied-up hair.
-  const tall=moon||id===1||id===5||id===11
-  const crown=isSeated(a.place)?(moon?44:43):tall?46:id===0?45:44
-  p.at(a.x+(id===5?1:0),a.y-crown,false,()=>{
+  p.at(...thoughtAt(a,moon),false,()=>{
     if(!activity){
       pearl(p,moon,gone===0)
       return
@@ -116,5 +137,24 @@ export function question(p:Pen,x:number,y:number):void{
       r(0,-2+d,3,2,c);r(-1,-1+d,3,2,c)
       r(-1,3+d,3,3,c)
     }
+  })
+}
+
+/** The rows of a point, from its widest. */
+const down=(wide:number):number[]=>Array.from({length:wide+1},(_,i)=>wide-i)
+/** The arrow over whoever has their card open, just above what is over their head, or above their head when nothing is. It comes down with a thought that goes. A desktop shows the picture smaller, so there it is drawn larger. */
+export function pointer(p:Pen,a:Part,{moon,phone}:Layout):void{
+  const wide=phone?4:7
+  let [x,y]=thoughtAt(a,moon)
+  if(a.bearing==='asking'||a.unheard){
+    const at=a.bearing==='asking'?a.asksAt:undefined
+    x=at?.[0]??a.x;y=(at?.[1]??a.y)-46-headroom(lookOf(a.id))-(a.bearing==='asking'?11:10)
+  }else{
+    const cel=isGesture(a.doing?.kind)?2:a.activity?a.replaced?2:Math.floor(a.since*RATE):1-goneFor(a)
+    y+=cel>1?-10:cel===1?-3:cel===0?3:14
+  }
+  p.at(x,y-wide-5,false,()=>{
+    shape(p,0,[wide,...down(wide+1)],ink)
+    shape(p,1,down(wide),moon?'#9bffff':'#fff4b4')
   })
 }

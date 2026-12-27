@@ -33,9 +33,12 @@
 @container since (max-width: 350px) { .since-title { white-space: normal; } }
 .since-open { max-width: min(736px, 100% - 32px); }
 .since-open > svg, .since-open > b, .since-jobs > .job-sheets { flex: none; }
+/* In a low, wide view, as on a phone held sideways, it keeps to the corner so that people have the height (lowAndWide in SceneView.tsx). */
+@container since (min-width: 640px) and (max-height: 480px) { .since-open { align-self: flex-end; margin-right: 16px; } }
 /* It makes way for a worker's card, which can reach down to where it is, and waits a moment before coming back so that going from one worker to the next doesn't flash it. */
 .since-open { transition: opacity .15s .25s; }
-.lattice-chat-column:has(.scene-card) .since-open:not(:focus-visible) { opacity: 0; pointer-events: none; transition-delay: 0s; }
+/* Gone at once: it is over the scene, and its words would show through a card opening under it. */
+.lattice-chat-column:has(.scene-card) .since-open:not(:focus-visible) { opacity: 0; pointer-events: none; transition: none; }
 
 /* The picture goes down into the shade behind the words, and stays dark behind the reply box. */
 .since-column { position: relative; display: flex; flex-direction: column; width: min(736px, 100% - 32px); min-height: 0; max-height: 100%; }
@@ -45,30 +48,38 @@
 .since-column { transition: --reach .15s; }
 .since-column::before { content: ''; position: absolute; z-index: -1; inset: -105px calc(50% - 50cqw) -240px; background: linear-gradient(transparent calc(105px - var(--reach)), rgb(var(--shade) / .9) calc(105px - var(--reach) * .095), rgb(var(--shade) / .98) 170px, rgb(var(--shade)) 100%); pointer-events: none; }
 /* A worker's card stands above the list, clear of its shade (LIST_SHADE in SceneView.tsx). A long list gives up its last lines meanwhile: a card with a two-line task and a job is 207px tall, and needs 244px with the shade and its margins. */
-.lattice-chat-column:has(> .scene .scene-card[data-pinned]) > .since[data-page='lines'] > .since-column { --reach: 24px; max-height: min(100% - 64px, max(40%, 100% - 244px)); }
+.lattice-chat-column:has(> .scene .scene-card:is([data-person], [data-pinned])) > .since[data-page='lines'] > .since-column { --reach: 24px; max-height: min(100% - 64px, max(40%, 100% - 244px)); }
 .since[data-page='read'] .since-column::before { inset: 0 calc(50% - 50cqw) -240px; background: rgb(var(--shade) / .975); }
 .lattice-chat-column > .since[data-page] ~ .lattice-chat-footer .lattice-dock { --fill: rgb(255 255 255 / .07); --line: #e9e3ff28; }
 
 .since-bar { display: flex; flex: none; align-items: center; gap: 14px; min-height: 54px; }
 .since-bar > strong { font-size: 17px; font-weight: 580; letter-spacing: -.35px; }
 .since-bar > :nth-child(2) { margin-left: auto; }
-.since-action, .since-icon, .since-new { display: flex; align-items: center; gap: 7px; min-height: 42px; color: var(--color-fg-2); font-size: 13px; font-weight: 480; }
+.since-action, .since-icon, .since-next { display: flex; align-items: center; gap: 7px; min-height: 42px; color: var(--color-fg-2); font-size: 13px; font-weight: 480; }
 .since-action:hover, .since-icon:hover, .since-name:hover, .since-time:hover time { color: var(--color-fg); }
 .since-icon { justify-content: center; min-width: 32px; }
-.since-new { flex: none; justify-content: center; padding: 10px 0; border-top: 1px solid var(--rule); color: var(--ice); font-weight: 520; }
+.since-next { flex: none; justify-content: center; padding: 10px 0; border-top: 1px solid var(--rule); color: var(--ice); font-weight: 520; }
+/* In the free end of the heading that stays in sight, so it covers no line and moves none. */
+.since-new { position: absolute; top: 0; right: 14px; z-index: 2; display: flex; align-items: center; gap: 5px; height: 38px; padding-left: 12px; color: var(--ice); font-size: 13px; font-weight: 560; white-space: nowrap; }
 .since-question { display: flex; flex: none; align-items: center; gap: 12px; min-height: 58px; padding: 11px 0; border-top: 1px solid var(--rule); color: #ffda78; }
 .since-question strong { flex: 1; font-size: 16px; font-weight: 555; letter-spacing: -.25px; overflow-wrap: anywhere; }
 .since-question small { display: block; color: var(--color-fg-2); font-size: 13px; font-weight: 430; letter-spacing: 0; }
 
 .since-scroll { min-height: 0; overflow: auto; overflow-anchor: none; overscroll-behavior: contain; scrollbar-color: #ffffff22 transparent; scrollbar-width: thin; outline: none; }
-.since-lines { margin-inline: -14px; padding: 0 14px 6px; }
-/* How many in a row are new, over the first of them. */
-.since-fresh { display: flex; align-items: center; gap: 10px; height: 50px; color: var(--ice); font-size: 12px; font-weight: 550; line-height: 1; white-space: nowrap; }
-.since-fresh::before, .since-fresh::after { content: ''; flex: 1; height: 1px; background: color-mix(in srgb, var(--ice) 55%, transparent); }
+.since-pane { position: relative; display: flex; flex: 0 1 auto; flex-direction: column; min-height: 0; margin-inline: -14px; }
+.since-lines { padding: 0 14px 6px; }
+/* What is new is on a lighter ground, and what has been seen is dimmer. Its heading stays in sight, so that any part of the list says which it is. */
+.since-heading { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; height: 38px; margin-inline: -14px; padding-inline: 14px; background: rgb(var(--shade)); color: var(--color-fg-2); font-size: 13px; font-weight: 560; }
+.since-group + .since-group { margin-top: 10px; }
+.since-group[data-new] { --ground: color-mix(in srgb, var(--ice) 11%, rgb(var(--shade))); margin-inline: -14px; padding: 0 14px 6px; border-radius: 14px; background: var(--ground); }
+.since-group[data-new] .since-heading { border-radius: 14px 14px 0 0; background: var(--ground); color: var(--ice); }
+.since-group[data-new] .since-line time { color: var(--color-fg-2); }
+.since-group:not([data-new]) :is(.since-said, .since-said small) { color: var(--color-fg-3); }
+.since-group:not([data-new]) .since-who { opacity: .6; }
 .since-earlier { min-height: 34px; }
 .since-day { display: flex; align-items: center; gap: 14px; margin: 8px 0; color: var(--color-fg-3); font-size: 12px; }
 .since-day::after { content: ''; flex: 1; height: 1px; background: var(--rule); }
-.since-start { display: flex; align-items: baseline; gap: 16px; margin: 1px 0 10px; }
+.since-start { display: flex; align-items: baseline; gap: 16px; margin: 12px 0 6px; }
 .since-start .since-words { flex: 1; min-width: 0; }
 .since-start [data-testid='user-message'] { justify-content: flex-start; }
 .since-start [data-testid='user-message'] > div { max-width: 100%; }
@@ -80,13 +91,24 @@
 .since-line[data-kind='answer'] .since-who svg { color: #95d9c0; }
 .since-said { position: relative; overflow-wrap: anywhere; }
 .since-said small { display: block; color: var(--color-fg-2); font-size: 13px; }
-.since-working { margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--rule); }
+/* How things are now, under the list and never scrolled away with it. */
+.since-now { flex: none; max-height: 42cqh; margin-inline: -14px; padding: 0 14px; }
+.since-held, .since-working { border-top: 1px solid var(--rule); padding: 8px 0 4px; }
+.since-now h3 { color: var(--color-fg); font-size: 14px; font-weight: 560; }
+.since-held .since-line { grid-template-columns: 29px 1fr 16px; }
+.since-held .since-line > time { display: none; }
+.since-held .since-line[data-yours] .since-said { color: #ffda78; }
+.since-toggle { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 36px; }
+.since-toggle > svg { margin-left: auto; color: var(--color-fg-3); }
+.since-faces { display: flex; gap: 2px; }
+.since-held-count { display: flex; flex: none; align-items: center; gap: 5px; color: var(--color-fg-2); white-space: nowrap; }
+.since-held-count[data-yours] { color: #ffda78; }
+@container since (max-width: 699px) { .since-open .since-held-count ~ .since-jobs { display: none; } }
 .since-job { padding-left: 89px; padding-right: 29px; }
 .since-job > button { width: calc(100% + .75rem); }
 .since-running { display: grid; grid-template-columns: 34px 29px 1fr; gap: 13px; align-items: center; padding: 3px 0; }
 .since-running > .since-who { grid-column: 2; }
 .since-running .since-job { padding-left: 0; }
-.since-working h3 { color: var(--color-fg-2); font-size: 13px; font-weight: 520; }
 
 /* It reaches into the margin beside the words, where the mark of a side question goes. */
 .since-read { flex: 1; margin-right: -16px; padding: 1px 16px 0 0; background: linear-gradient(var(--rule), var(--rule)) 0 0 / calc(100% - 16px) 1px no-repeat; }
@@ -103,6 +125,6 @@
 .since-words [data-testid='user-message'] .bg-surface { background: rgb(158 176 222 / .16); }
 /* The room Chat keeps under a message for its copy button is most of the space there is between two here. */
 @media (min-width: 640px) and (pointer: fine) {
-  .since-words [data-testid='message-actions'] { margin-bottom: -16px; }
+  .since-words [data-testid='message-actions']:not(:has(.study-lamp)) { margin-bottom: -16px; }
   .since-words [data-testid='message-toolbar'] { right: 0; }
 }

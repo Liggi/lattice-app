@@ -125,13 +125,15 @@ export function useJumpToMessage<T extends ReversedMessageItemLike>(params: {
       releaseSettle.current?.();
       unpark();
       align('smooth');
-      // Images in the target load after it is placed and grow it; keep it in
+      // Images in the target load after it is placed and grow it, and what is
+      // running can come in below the list and shorten it; keep the target in
       // place while they settle, for as long as the highlight shows, unless
       // the reader scrolls or a newer jump takes over.
       if (typeof ResizeObserver !== 'undefined') {
-        let first = true; // The observer reports the current size at once; only growth after that moves it.
+        let first = true; // The observer reports the sizes as they are at once; only a change after that moves it.
         const settle = new ResizeObserver(() => { if (first) first = false; else if (container.dataset.aligningJump !== undefined) align('auto'); });
         settle.observe(target);
+        settle.observe(container);
         const intents = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
         // Marks the list while the jump holds its target, so the reading-line
         // anchor in use-scroll-management stands aside instead of correcting it.

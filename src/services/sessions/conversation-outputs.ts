@@ -5,7 +5,7 @@
  * the panel's Outputs lose anything older than the loaded messages.
  */
 
-import { iterateEventsNewestFirst } from '../../session-history/repository.js';
+import { getEventsVersion, iterateEventsNewestFirst } from '../../session-history/repository.js';
 import type { RawEvent } from '../../session-history/types.js';
 import * as fs from 'fs';
 import { findCachedImage, isTempPath, persistTempImage, type TempImageCacheOptions } from '../images/temp-image-cache.js';
@@ -82,13 +82,36 @@ export function imageStillShown(p: string, opts: TempImageCacheOptions = {}): bo
   return findCachedImage(p, opts) !== null;
 }
 
+interface ReadOutputs {
+  maxSeq: number;
+  count: number;
+  readAt: number;
+  outputs: ProjectOutputs;
+}
+
+/**
+ * The last answer for each conversation and mode, kept while its log has not
+ * moved: opening a project asks for this, and reading a long log to answer
+ * blocked the server for 70-190ms each time.
+ */
+const lastRead = new Map<string, ReadOutputs>();
+/** An answer older than this is read again, since an image's file can appear or be deleted without an event. */
+const REREAD_AFTER_MS = 10 * 60_000;
+
 export function readConversationOutputs(
   conversationId: string,
   opts: TempImageCacheOptions & { mode?: OutputCollectorOptions['mode'] } = {},
 ): ProjectOutputs {
   const { mode, ...cache } = opts;
-  return outputsFromEvents(iterateEventsNewestFirst(conversationId, OUTPUT_EVENT_TYPES), SCAN_LIMIT, {
+  const key = `${mode ?? 'shelf'}:${conversationId}`;
+  const version = getEventsVersion(conversationId, OUTPUT_EVENT_TYPES);
+  const held = lastRead.get(key);
+  const now = Date.now();
+  if (held && held.maxSeq === version.maxSeq && held.count === version.count && now - held.readAt < REREAD_AFTER_MS) return held.outputs;
+  const outputs = outputsFromEvents(iterateEventsNewestFirst(conversationId, OUTPUT_EVENT_TYPES), SCAN_LIMIT, {
     acceptImage: (p) => imageStillShown(p, cache),
     mode,
   });
+  lastRead.set(key, { ...version, readAt: now, outputs });
+  return outputs;
 }

@@ -11,24 +11,25 @@ import type { CSSProperties, JSX } from 'react';
 import { CalendarCheck2, Check, CircleHelp, Clock3, Eye, GitFork, GitPullRequest, KeyRound, Loader2, MessageSquareReply, Play, X, type LucideIcon } from 'lucide-react';
 import type { InboxItem } from '@/types/inbox-feed';
 import { requestKindOf } from './inbox-view';
+import { ink } from '@liggi/agent-ui-toolkit';
 import './inbox-kind-tile.css';
 
 /** A kind's icon and its one colour; the tile's fill and ring are derived from the ink (inbox-kind-tile.css). */
 type Look = { icon: LucideIcon; ink: string; quiet?: boolean };
 
 const LOOKS = {
-  'go-ahead': { icon: Play, ink: '#7dd3fc' },
-  decision: { icon: GitFork, ink: '#c4b5fd' },
-  review: { icon: Eye, ink: '#a5b4fc' },
-  access: { icon: KeyRound, ink: '#5eead4' },
-  info: { icon: CircleHelp, ink: '#cbd5e1', quiet: true },
-  reply: { icon: MessageSquareReply, ink: '#cbd5e1', quiet: true },
-  failed: { icon: X, ink: '#fda4af' },
-  pr: { icon: GitPullRequest, ink: '#fda4af' },
-  stalled: { icon: Clock3, ink: '#fcd34d' },
-  checkin: { icon: CalendarCheck2, ink: '#cbd5e1', quiet: true },
-  working: { icon: Loader2, ink: '#94a3b8', quiet: true },
-  answered: { icon: Check, ink: '#6ee7b7' },
+  'go-ahead': { icon: Play, ink: ink('#7dd3fc') },
+  decision: { icon: GitFork, ink: ink('#c4b5fd') },
+  review: { icon: Eye, ink: ink('#a5b4fc') },
+  access: { icon: KeyRound, ink: ink('#5eead4') },
+  info: { icon: CircleHelp, ink: ink('#cbd5e1'), quiet: true },
+  reply: { icon: MessageSquareReply, ink: ink('#cbd5e1'), quiet: true },
+  failed: { icon: X, ink: ink('#fda4af') },
+  pr: { icon: GitPullRequest, ink: ink('#fda4af') },
+  stalled: { icon: Clock3, ink: ink('#fcd34d') },
+  checkin: { icon: CalendarCheck2, ink: ink('#cbd5e1'), quiet: true },
+  working: { icon: Loader2, ink: ink('#94a3b8'), quiet: true },
+  answered: { icon: Check, ink: ink('#6ee7b7') },
 } satisfies Record<string, Look>;
 
 export type InboxLook = keyof typeof LOOKS;
@@ -51,7 +52,7 @@ export function inboxInk(item: InboxItem, answered = false): string {
 
 export function InboxKindTile({ item, answered = false, size = 34 }: { item: InboxItem; answered?: boolean; size?: number }): JSX.Element {
   const look = inboxLook(item, answered);
-  const { icon: Icon, ink, quiet }: Look = LOOKS[look];
+  const { icon: Icon, ink: colour, quiet }: Look = LOOKS[look];
   return (
     <span
       aria-hidden="true"
@@ -59,7 +60,7 @@ export function InboxKindTile({ item, answered = false, size = 34 }: { item: Inb
       data-small={size <= 26 ? '' : undefined}
       data-quiet={quiet ? '' : undefined}
       className="inbox-kind-tile flex shrink-0 select-none items-center justify-center"
-      style={{ width: size, height: size, '--ink': ink } as CSSProperties}
+      style={{ width: size, height: size, '--ink': colour } as CSSProperties}
     >
       <Icon size={Math.round(size * 0.44)} strokeWidth={look === 'go-ahead' ? 2 : 1.8} className={look === 'working' ? 'animate-spin [animation-duration:2.4s]' : undefined} />
     </span>

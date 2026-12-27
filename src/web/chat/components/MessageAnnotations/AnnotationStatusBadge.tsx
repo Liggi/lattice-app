@@ -259,7 +259,7 @@ export function BoxThumb({ src, box }: { src: string; box: { x: number; y: numbe
         style={img}
       />
       {outline && (
-        <div className="absolute rounded-[2px]" style={{ ...outline, boxShadow: '0 0 0 1.5px #22d3ee' }} />
+        <div className="absolute rounded-[2px]" style={{ ...outline, boxShadow: '0 0 0 1.5px var(--color-accent)' }} />
       )}
     </div>
   );

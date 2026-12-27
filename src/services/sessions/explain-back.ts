@@ -7,8 +7,9 @@
  * check is an event in the thread's log, which is what `lattice explain log`
  * replays. See `types/explain.ts` for the events and the fold.
  *
- * The version of Jev is pinned: the thresholds in `types/explain.ts` were
- * tuned against it on 2026-10-05, and `jev-latest` can move under them.
+ * The version of Jev is pinned: the pass mark and the rule that only the
+ * finished text counts were checked against it on 2026-12-22, and
+ * `jev-latest` can move under them.
  */
 
 import { randomUUID } from 'node:crypto';
@@ -25,16 +26,18 @@ import {
   EXPLAIN_MAX_MISCONCEPTIONS,
   EXPLAIN_MIN_IDEAS,
   STATUS_TEXT,
-  explainStatus,
+  explainVerdict,
   foldExplains,
   nextFlags,
   nextMarks,
+  shownAfterCheck,
   shownMark,
   splitSentences,
   type ExplainAskedData,
   type ExplainCheckedData,
   type ExplainFinishedData,
   type ExplainState,
+  type ExplainVerdict,
 } from '../../types/explain.js';
 import { askJev, isTypeSafeConfigured, TypeSafeUnavailableError, type JevQuestion } from '../infrastructure/typesafe-client.js';
 import { ConversationService } from './conversation-service.js';
@@ -44,10 +47,10 @@ import { handOverNow } from './immediate-delivery.js';
 import { UserName } from '../user-profile.js';
 import { latticeCli } from './pickup-prompts.js';
 
-export const EXPLAIN_JEV_MODEL = 'jev-1.13.0';
+export const EXPLAIN_JEV_MODEL = 'jev-1.16.0';
 /** A check is about 300ms; the ceiling leaves room for the tail without leaving the card on "Checking…". */
 const CHECK_TIMEOUT_MS = 8000;
-/** A hint at or above this states its idea rather than pointing at it (two leaky hints scored 0.87 and 0.92, real ones 0.82 at most). */
+/** A hint at or above this states its idea rather than pointing at it (on 1.13.0 two leaky hints scored 0.87 and 0.92, real ones 0.82 at most; 1.16.0 passed all 71 hints of past cards and caught 8 of 10 leaky ones). */
 const HINT_GIVES_AWAY = 0.85;
 
 export class ExplainError extends Error {
@@ -134,19 +137,21 @@ async function hintsThatGiveAway(rubric: ExplainRubric, sessionId: string): Prom
   return verdicts.filter((id): id is string => id !== null);
 }
 
-/** Puts the card in the agent's thread. */
-export async function askExplain(threadId: string, rubric: ExplainRubric): Promise<{ id: string }> {
+/**
+ * Puts the card in the agent's thread. Without a TypeSafe key it is a
+ * practice card: no live marking and no check of the hints, and the agent
+ * judges the explanation itself when it arrives.
+ */
+export async function askExplain(threadId: string, rubric: ExplainRubric): Promise<{ id: string; practice: boolean }> {
   const manager = requireManager();
   if (!ConversationService.getInstance().getConversation(threadId)) throw new ExplainError(`No conversation ${threadId}`, 404);
   if (isWorker(threadId)) throw new ExplainError(WORKER_ASK_REFUSAL, 409);
-  if (!isTypeSafeConfigured()) {
-    throw new ExplainError('Explain-back checks answers with TypeSafe\'s Jev, and no TypeSafe key is configured. Add one in Settings → System, or set TYPESAFE_API_KEY.', 503);
-  }
   checkRubric(rubric);
+  const practice = !isTypeSafeConfigured();
 
-  let leaky: string[];
+  let leaky: string[] = [];
   try {
-    leaky = await hintsThatGiveAway(rubric, threadId);
+    if (!practice) leaky = await hintsThatGiveAway(rubric, threadId);
   } catch (err) {
     if (err instanceof TypeSafeUnavailableError) throw new ExplainError(`The hints could not be checked: ${err.message}. Nothing was posted.`, 502);
     throw err;
@@ -161,11 +166,12 @@ export async function askExplain(threadId: string, rubric: ExplainRubric): Promi
     prompt: rubric.prompt.trim(),
     ideas: rubric.ideas.map((idea) => ({ id: idea.id.trim(), label: idea.label.trim(), statement: idea.statement.trim(), hint: idea.hint.trim() })),
     misconceptions: (rubric.misconceptions ?? []).map((m, n) => ({ id: `m${n + 1}`, idea: m.idea.trim(), statement: m.statement.trim(), nudge: m.nudge.trim() })),
+    ...(practice ? { practice: true } : {}),
   };
   if (!appendCustomHarnessEvent(manager, threadId, EXPLAIN_ASKED_EVENT, data)) {
     throw new Error(`The explain-back could not be written to ${threadId}`);
   }
-  return { id: data.id };
+  return { id: data.id, practice };
 }
 
 function checkQuestions(asked: ExplainAskedData, sentences: string[]): Record<string, JevQuestion> {
@@ -200,6 +206,11 @@ function checkQuestions(asked: ExplainAskedData, sentences: string[]): Record<st
   return questions;
 }
 
+/** The card's last check, when it is of this text by the current model: asking again would only repeat it. */
+function checkOf(state: ExplainState, text: string): ExplainCheckedData | null {
+  return state.last?.text === text && state.last.model === EXPLAIN_JEV_MODEL ? state.last : null;
+}
+
 /** Checks run one at a time per card, so each builds on the marks of the one before. */
 const checkQueues = new Map<string, Promise<unknown>>();
 
@@ -217,9 +228,11 @@ export function checkExplain(threadId: string, id: string, rawText: string): Pro
 async function runCheck(threadId: string, id: string, rawText: string): Promise<ExplainCheckedData> {
   const manager = requireManager();
   const state = requireOpen(threadId, id);
+  if (state.asked.practice) throw new ExplainError('This is a practice card: it was posted without a TypeSafe key, so nothing marks it.', 409);
   const text = rawText.trim();
   if (!text) throw new ExplainError('There is nothing to check yet.', 400);
-  if (state.last?.text === text) return state.last;
+  const same = checkOf(state, text);
+  if (same) return same;
   const { asked } = state;
   const sentences = splitSentences(text);
 
@@ -249,14 +262,11 @@ async function runCheck(threadId: string, id: string, rawText: string): Promise<
     return { id: m.id, p, sentence: index === null ? null : sentences[index] ?? null };
   });
 
-  const marks = nextMarks(state.last?.marks ?? null, scores);
-  const flags = nextFlags(state.last?.flags ?? [], results);
+  const steady = { marks: nextMarks(state.last?.marks ?? null, scores), flags: nextFlags(state.last?.flags ?? [], results) };
   const checked: ExplainCheckedData = {
     id,
     text,
-    marks,
-    flags,
-    status: explainStatus(asked, marks, flags),
+    ...shownAfterCheck(asked, steady, explainVerdict(asked, { text, scores, misconceptionP, flags: steady.flags })),
     scores,
     misconceptionP,
     model: result.model,
@@ -283,10 +293,18 @@ export function disputeIdea(threadId: string, id: string, idea: string, text: st
 const MARK_WORDS = { met: 'got it', part: 'partly there', none: 'missing', revisit: 'undone by a misconception' } as const;
 
 /** The line the agent reads when the user finishes. */
-export function finishLine(threadId: string, state: ExplainState, passed: boolean, text: string): string {
-  const { asked, last } = state;
-  const marks = last?.marks ?? {};
-  const flags = last?.flags ?? [];
+export function finishLine(threadId: string, state: ExplainState, { marks, flags, passed }: ExplainVerdict, text: string): string {
+  const { asked } = state;
+  if (asked.practice) {
+    const hinted = asked.ideas.filter((idea) => state.hints.includes(idea.id)).map((idea) => idea.label);
+    return [
+      text
+        ? `${UserName()} sent their explanation for your practice card "${asked.prompt}". Nothing marked it (no TypeSafe key is configured), so judge it against your rubric yourself: say which ideas it has and which it misses or gets wrong, and talk it through with them.`
+        : `${UserName()} closed your practice card "${asked.prompt}" without writing anything.`,
+      ...(hinted.length ? [`They opened the hint for: ${hinted.join(', ')}.`] : []),
+      ...(text ? [`Their explanation: ${text}`] : []),
+    ].join('\n');
+  }
   const met = asked.ideas.filter((idea) => shownMark(asked, marks, flags, idea.id) === 'met').length;
   const lines = [
     passed
@@ -311,20 +329,23 @@ export function finishLine(threadId: string, state: ExplainState, passed: boolea
 
 /**
  * The user is done, whether the card says they demonstrated it or not. A
- * draft typed after the last check is checked first, so the agent hears
- * about what the user actually wrote.
+ * draft typed after the last check is checked first, and only that text
+ * counts, so the finished card and the agent's line both describe the text
+ * the user sent.
  */
 export async function finishExplain(threadId: string, id: string, rawText: string): Promise<ExplainFinishedData> {
   const manager = requireManager();
   const text = rawText.trim();
   let state = requireOpen(threadId, id);
-  if (text && state.last?.text !== text) {
-    await checkExplain(threadId, id, text);
+  const { asked } = state;
+  let verdict: ExplainVerdict = { marks: {}, flags: [], passed: false };
+  if (text && !asked.practice) {
+    verdict = explainVerdict(asked, checkOf(state, text) ?? await checkExplain(threadId, id, text));
     state = requireOpen(threadId, id);
   }
-  const passed = state.last?.status === 'demonstrated' && Boolean(text);
-  const inboxId = enqueueInboxItem({ sessionId: threadId, source: 'explain', text: finishLine(threadId, state, passed, text) });
-  const data: ExplainFinishedData = { id, passed, text, inboxId };
+  const { passed, marks, flags } = verdict;
+  const inboxId = enqueueInboxItem({ sessionId: threadId, source: 'explain', text: finishLine(threadId, state, verdict, text) });
+  const data: ExplainFinishedData = { id, passed, text, inboxId, ...(asked.practice ? {} : { marks, flags }) };
   appendCustomHarnessEvent(manager, threadId, EXPLAIN_FINISHED_EVENT, data);
   await handOverNow(threadId, inboxId);
   return data;
@@ -353,7 +374,9 @@ export function explainTimeline(threadId: string, id?: string): string {
   const label = (ideaId: string) => chosen.ideas.find((idea) => idea.id === ideaId)?.label ?? ideaId;
 
   const lines = [`Explain-back ${chosen.id}: "${chosen.prompt}"`, `Ideas: ${chosen.ideas.map((idea) => `${idea.id} (${idea.label})`).join(', ')}`, ''];
+  if (chosen.practice) lines.splice(2, 0, 'A practice card (no TypeSafe key), so there are no checks: only the hints opened and the finish.');
   if (asked.length > 1 && !id) lines.splice(1, 0, `(the latest of ${asked.length} in this thread; earlier ones: ${asked.slice(0, -1).map((card) => card.id).join(', ')})`);
+  const glyphs = (marks: ExplainCheckedData['marks'], flags: ExplainCheckedData['flags']) => chosen.ideas.map((idea) => `${MARK_GLYPH[shownMark(chosen, marks, flags, idea.id)]}${idea.id}`).join(' ');
   let lastShown = '';
   // Checks since the card last changed what it showed: the user typing without moving any mark.
   const unchanged = { since: 0, count: 0 };
@@ -369,8 +392,7 @@ export function explainTimeline(threadId: string, id?: string): string {
         break;
       case EXPLAIN_CHECKED_EVENT: {
         const data = event.data as ExplainCheckedData;
-        const shown = chosen.ideas.map((idea) => `${MARK_GLYPH[shownMark(chosen, data.marks, data.flags, idea.id)]}${idea.id}`).join(' ');
-        const summary = `${shown}  ${STATUS_TEXT[data.status]}`;
+        const summary = `${glyphs(data.marks, data.flags)}  ${STATUS_TEXT[data.status]}`;
         if (summary === lastShown) {
           unchanged.count += 1;
           break;
@@ -394,10 +416,13 @@ export function explainTimeline(threadId: string, id?: string): string {
         flushUnchanged(when);
         lines.push(`${at(event)}  said they covered ${label((event.data as { idea: string }).idea)}`);
         break;
-      case EXPLAIN_FINISHED_EVENT:
+      case EXPLAIN_FINISHED_EVENT: {
+        const data = event.data as ExplainFinishedData;
         flushUnchanged(when);
-        lines.push(`${at(event)}  finished: ${(event.data as ExplainFinishedData).passed ? 'understanding demonstrated' : 'stopped before demonstrating it'}`);
+        lines.push(`${at(event)}  finished: ${chosen.practice ? 'sent their explanation' : data.passed ? 'understanding demonstrated' : 'stopped before demonstrating it'}`);
+        if (data.marks) lines.push(`           on that text alone: ${glyphs(data.marks, data.flags ?? [])}`);
         break;
+      }
       default:
         break;
     }

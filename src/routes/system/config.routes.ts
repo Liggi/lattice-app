@@ -1,3 +1,4 @@
+import { readCodexLevels } from '@/services/infrastructure/codex-levels.js';
 import { Router, Request } from 'express';
 import fs from 'fs';
 import { ConfigService } from '@/services/infrastructure/config-service.js';
@@ -6,6 +7,7 @@ import { asyncHandler } from '@/middleware/error-handler.js';
 import { requireTrustedOrigin } from '@/middleware/trusted-origin.js';
 import { AMBIENT_LATEST_PATH } from '@/routes/ambient.routes.js';
 import { chatgptPlanAuth } from '../../services/infrastructure/chatgpt-plan-auth.js';
+import { shutdownAllCodexAppServerClients } from '../../services/process/codex-app-server-client.js';
 import { typeSafeKeySource } from '../../services/infrastructure/typesafe-client.js';
 
 /** Keys the browser may set but never read back. */
@@ -93,7 +95,7 @@ export function normalizeSecretUpdates(updates: Partial<LatticeConfig>, current:
   }
   if (next.server && typeof next.server === 'object') {
     // The bearer token is set in the config file by hand, never from the page.
-    const { authToken: _ignored, ...server } = next.server as Record<string, unknown>;
+    const { authToken: _ignored, codexLevels: _levels, ...server } = next.server as Record<string, unknown>;
     next.server = server;
   }
   return next as Partial<LatticeConfig>;
@@ -102,14 +104,14 @@ export function normalizeSecretUpdates(updates: Partial<LatticeConfig>, current:
 /**
  * The config plus what this machine has right now. `ambientScan` says whether
  * an ambient watcher has written a scan, so the UI does not poll for a file a
- * fresh install never has. `typesafe.keySource` says where Jev's key comes
+ * fresh install never has.  `typesafe.keySource` says where Jev's key comes
  * from, since it can also be set outside Settings (environment or key file).
  */
-function configResponse(service: ConfigService): Record<string, unknown> {
+async function configResponse(service: ConfigService): Promise<Record<string, unknown>> {
   const config = publicConfig(service.getConfig());
   return {
     ...config,
-    server: { ...(config.server as Record<string, unknown>), ambientScan: fs.existsSync(AMBIENT_LATEST_PATH) },
+    server: { ...(config.server as Record<string, unknown>), codexLevels: await readCodexLevels(), ambientScan: fs.existsSync(AMBIENT_LATEST_PATH) },
     typesafe: { ...(config.typesafe as Record<string, unknown> | undefined), keySource: typeSafeKeySource() },
   };
 }
@@ -119,7 +121,7 @@ export function createConfigRoutes(service: ConfigService): Router {
 
   // Carries the user's paths, endpoints and projects, so only the Lattice page itself may read it.
   router.get('/', requireTrustedOrigin, asyncHandler(async (req, res) => {
-    res.json(configResponse(service));
+    res.json(await configResponse(service));
   }));
 
   // Writes keys, so only the Lattice page itself may call it.
@@ -129,8 +131,13 @@ export function createConfigRoutes(service: ConfigService): Router {
     if (background && [background, ...Object.values(background.jobs ?? {})].some((route) => route?.provider === 'chatgpt-plan')) {
       await chatgptPlanAuth.requireVerifiedModel(background.model ?? service.getConfig().backgroundInference?.model ?? '');
     }
+    const previousOpenAIKey = service.getConfig().openai?.apiKey?.trim() ?? '';
     await service.updateConfig(normalizeSecretUpdates(req.body ?? {}, service.getConfig()));
-    res.json(configResponse(service));
+    const nextOpenAIKey = service.getConfig().openai?.apiKey?.trim() ?? '';
+    if (previousOpenAIKey !== nextOpenAIKey) {
+      shutdownAllCodexAppServerClients();
+    }
+    res.json(await configResponse(service));
   }));
 
   // Tailscale can start after the server does, so the Access tab asks again.

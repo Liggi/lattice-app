@@ -14,8 +14,8 @@
  *       already recorded as unacknowledged.
  *
  * The pair exists because acceptance and incorporation are different facts
- * and only the second is a delivery to the model. Claude acknowledges a
- * queued message in milliseconds, before any turn has been given it.
+ * and only the second is a delivery to the model. Claude and Codex acknowledge
+ * a queued message in milliseconds, before any turn has been given it.
  */
 
 export const INPUT_DELIVERED_EVENT = 'input:delivered';

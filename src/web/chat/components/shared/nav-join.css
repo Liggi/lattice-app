@@ -19,7 +19,7 @@
 
 .nav-join {
   --nav-join-pane: var(--color-bg);
-  --nav-join-ring: rgb(255 255 255 / 0.11);
+  --nav-join-ring: rgb(var(--edge-rgb) / 0.11);
   position: absolute;
   right: 0;
   display: none;
@@ -47,7 +47,7 @@
 
 @media (min-width: 768px) {
   .nav-join { display: block; }
-  .nav-join-rail { box-shadow: inset -1px 0 0 rgb(255 255 255 / 0.11); }
+  .nav-join-rail { box-shadow: inset -1px 0 0 rgb(var(--edge-rgb) / 0.11); }
   /* A scrollbar would stand between the row and the pane it joins. */
   .nav-join-host { scrollbar-width: none; }
   .nav-join-host::-webkit-scrollbar { display: none; }
@@ -70,7 +70,7 @@
     right: calc(1px - var(--nav-row-gap, 12px));
     z-index: -1;
     box-sizing: border-box;
-    border: 1px solid rgb(255 255 255 / 0.04);
+    border: 1px solid rgb(var(--edge-rgb) / 0.04);
     border-right: 0;
     border-radius: 10px 0 0 10px;
     background: var(--nav-row-hover);

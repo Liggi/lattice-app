@@ -8,6 +8,7 @@ import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { SLEEP_AFTER_MS } from '../../constants/session-sleep.js';
 import { HABITS, type Habit } from '../../types/character.js';
+import { faceFor, type Seen } from '../../utils/cast.js';
 import { DatabaseProvider } from '../infrastructure/database-provider.js';
 import { nameNew } from './people-names.js';
 
@@ -15,9 +16,9 @@ const db = (): Database.Database => DatabaseProvider.getInstance().getDb();
 const marks = (ids: readonly unknown[]): string => ids.map(() => '?').join(',');
 const LAST = `COALESCE((SELECT MAX(e.timestamp) FROM harness_events e WHERE e.session_id = c.conversation_id), CAST(strftime('%s', c.updated_at) AS INTEGER) * 1000)`;
 
-export interface Person { characterId: string; name: string; habit: Habit; look: number | null; metAt: number }
-type Row = { character_id: string; name: string; habit: Habit; look: number | null; met_at: number };
-const personFrom = (row: Row): Person => ({ characterId: row.character_id, name: row.name, habit: row.habit, look: row.look, metAt: row.met_at });
+export interface Person { characterId: string; name: string; habit: Habit; look: number | null; figure: number | null; metAt: number }
+type Row = { character_id: string; name: string; habit: Habit; look: number | null; figure: number | null; met_at: number };
+const personFrom = (row: Row): Person => ({ characterId: row.character_id, name: row.name, habit: row.habit, look: row.look, figure: row.figure, metAt: row.met_at });
 
 /** The project a conversation belongs to: whoever it works for, and whoever they do. Somebody on their own is their own. */
 export function projectOf(conversationId: string): string {
@@ -73,9 +74,21 @@ export function peopleIn(conversationIds: readonly string[]): Map<string, Person
 /** Null only when there is no such conversation. */
 export const personOf = (conversationId: string): string | null => peopleIn([conversationId]).get(conversationId)?.characterId ?? null;
 
-/** What somebody is drawn as is settled the first time they are drawn, and then is theirs everywhere. */
-export function settleLook(characterId: string, look: number): void {
-  db().prepare('UPDATE character_people SET look = ? WHERE character_id = ? AND look IS NULL').run(look, characterId);
+/**
+ * What somebody is drawn as is settled the first time they are drawn, and then
+ * is theirs everywhere. `look` is the one of the first thirteen that goes with
+ * their place, which is all an older version knows them by.
+ */
+export function settleLook(characterId: string, project: string, look: number): { look: number; figure: number | null } {
+  return db().transaction(() => {
+    const seen = db().prepare(
+      `SELECT COALESCE(p.figure, p.look) AS who, COUNT(*) AS visits, MAX(s.began_at) AS last, MAX(s.conversation_id = @project OR c.picked_up_from = @project) AS here
+         FROM character_people p JOIN character_sittings s ON s.character_id = p.character_id LEFT JOIN conversations c ON c.conversation_id = s.conversation_id
+        WHERE p.look IS NOT NULL GROUP BY p.character_id`,
+    ).all({ project }) as Seen[];
+    db().prepare('UPDATE character_people SET look = ?, figure = ? WHERE character_id = ? AND look IS NULL').run(look, faceFor(seen), characterId);
+    return db().prepare('SELECT look, figure FROM character_people WHERE character_id = ?').get(characterId) as { look: number; figure: number | null };
+  }).immediate();
 }
 export function lookKnownIn(conversationId: string): number | null {
   return (db().prepare('SELECT p.look FROM character_sittings s JOIN character_people p ON p.character_id = s.character_id WHERE s.conversation_id = ?').pluck().get(conversationId) as number | null | undefined) ?? null;

@@ -1,10 +1,10 @@
 import { type JSX, useEffect, useRef, useState } from 'react';
 import { api } from '../../services/api';
-import { AppearanceSettings } from './AppearanceSettings';
 import { saveLaunchFolder } from '../../utils/launch-folder';
 import { usePreferencesContext } from '../../contexts/PreferencesContext';
 import type { ClaudeEndpointSetting } from '../../services/api/types';
 import { NotificationsSettingsSection } from './NotificationsSettingsSection';
+import { AppearanceSettings } from './AppearanceSettings';
 import { DefaultModelPicker, defaultChoiceFrom, defaultChoiceUpdate, type DefaultChoice } from './DefaultModelPicker';
 import { ErrorText, INPUT, SavedTick, SettingsGroup, SettingsRow } from './settings-ui';
 import { Switch } from '../Feedback/FeedbackSettingsSection';
@@ -24,7 +24,7 @@ function useSavedFlash(): [boolean, () => void] {
   }];
 }
 
-/** Defaults for new sessions, which save as they change, then notifications on this device. */
+/** Defaults for new sessions, which save as they change, then the colours and notifications in this browser. */
 export function GeneralSection(): JSX.Element {
   const { setServerConfig } = usePreferencesContext();
   const [loaded, setLoaded] = useState(false);
@@ -126,8 +126,7 @@ export function GeneralSection(): JSX.Element {
         </SettingsRow>
       </SettingsGroup>
 
-      <div className="pt-7"><AppearanceSettings /></div>
-
+      <AppearanceSettings />
       <div className="pt-7"><FeaturesGroup /></div>
 
       <NotificationsSettingsSection />

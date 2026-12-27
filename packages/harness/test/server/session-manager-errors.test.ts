@@ -47,6 +47,28 @@ describe('SessionManager — spawn failure', () => {
   })
 })
 
+describe('SessionManager — refused launch', () => {
+  it('launches and records nothing for a start, a follow-up send or a compaction', async () => {
+    let refusal: string | null = null
+    manager = new SessionManager(adapter, { refuseStart: (id) => (id === 's1' ? refusal : null) })
+    await manager.start('s1', { prompt: 'hello' })
+    adapter.latest.emitLine(JSON.stringify(INIT_EVENT))
+    adapter.latest.exit(0)
+    await vi.advanceTimersByTimeAsync(0)
+    const recorded = manager.getLog('s1')!.all().length
+
+    refusal = 'runs elsewhere'
+    await expect(manager.start('s1', { prompt: 'again' })).rejects.toThrow('runs elsewhere')
+    await expect(manager.send('s1', 'more')).rejects.toThrow('runs elsewhere')
+    await expect(manager.compact('s1')).rejects.toThrow('runs elsewhere')
+    expect(adapter.spawned).toHaveLength(1)
+    expect(manager.getLog('s1')!.all()).toHaveLength(recorded)
+
+    await manager.start('s2', { prompt: 'hello' })
+    expect(adapter.spawned).toHaveLength(2)
+  })
+})
+
 describe('SessionManager — process crash', () => {
   it('records run:end with reason process_exit on non-zero exit', async () => {
     await manager.start('s1', { prompt: 'hello' })
@@ -233,5 +255,27 @@ describe('SessionManager — logger integration', () => {
     await vi.advanceTimersByTimeAsync(0)
 
     expect(logs.filter((l) => l.msg === 'Normalizer skipped event')).toHaveLength(1)
+  })
+
+  it('says what an unknown event is without copying it, and leaves the turn as it was', async () => {
+    const warned: unknown[] = []
+    manager = new SessionManager(adapter, { logger: { debug() {}, info() {}, error() {}, warn: (msg, data) => warned.push([msg, data]) } })
+    await manager.start('s1', { prompt: 'hello' })
+    const heartbeat = { type: 'tool_progress', tool_use_id: 't1-heartbeat-0', parent_tool_use_id: 't1', heartbeat: true, description: 'private words' }
+    for (const line of [
+      INIT_EVENT,
+      { type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }] } },
+      heartbeat,
+      { ...heartbeat, heartbeat: false },
+      { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'failed', is_error: true }] } },
+      { type: 'result', subtype: 'success' },
+    ]) adapter.latest.emitLine(JSON.stringify(line))
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(warned).toEqual([['Normalizer skipped event', {
+      sessionId: 's1', type: 'tool_progress',
+      fields: { tool_use_id: 'string', parent_tool_use_id: 'string', heartbeat: 'boolean', description: 'string' },
+    }]])
+    expect(manager.getLog('s1')!.all().map((e) => e.type)).toEqual(['run:start', 'input:sent', 'run:ready', 'content', 'result', 'turn:end'])
   })
 })

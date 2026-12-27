@@ -4,8 +4,8 @@ import { requireTrustedOrigin } from '@/middleware/trusted-origin.js';
 import { AttachedFileError, receiveUpload } from '@/services/sessions/large-attached-files.js';
 
 /**
- * `POST /api/attachment-uploads`: the composer streams a large text file here
- * as it is attached (raw bytes, `application/octet-stream`), and the message
+ * `POST /api/attachment-uploads`: the composer streams a large text file or a
+ * recording here as it is attached (raw bytes, `application/octet-stream`), and the message
  * later carries only the returned id. See large-attached-files.ts.
  */
 export function createAttachmentUploadRoutes(): Router {

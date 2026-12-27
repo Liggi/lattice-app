@@ -82,7 +82,7 @@ describe('dismissThread', () => {
 
   it('closes the card asked about it and tells the coordinator in one attributed line', async () => {
     await dismissThread('conv-coord', 1);
-    expect(custom).toEqual([{ session: 'conv-coord', type: 'decision:dismissed', data: { id: 'card-1' } }]);
+    expect(custom).toEqual([{ session: 'conv-coord', type: 'decision:dismissed', data: { id: 'card-1', withThread: true } }]);
     expect(inbox).toHaveLength(1);
     expect(inbox[0].source).toBe('dismissal');
     expect(inbox[0].text).toBe('You dismissed thread [1] "Publish 0.4.1?" from your panel. It is parked as your call. Its worker conv-busy was stopped. Stop working on it and do not bring it back; you can restore it from Parked yourself.');

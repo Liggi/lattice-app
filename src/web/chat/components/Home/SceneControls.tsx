@@ -31,7 +31,7 @@ function Choice<T extends string>({ label, options, value, onChoose }: ChoicePro
       {options.map(([each, name]) => (
         <button
           key={each} type="button" aria-pressed={value === each} onClick={() => onChoose(each)}
-          className={`min-h-10 flex-1 cursor-pointer rounded-lg text-[13px] transition-colors focus-visible:outline-2 focus-visible:outline-[#ffd79c] ${value === each ? 'bg-[#413a36] text-white' : 'text-fg-2 hover:text-fg'}`}
+          className={`min-h-10 flex-1 cursor-pointer rounded-lg text-[13px] transition-colors focus-visible:outline-2 focus-visible:outline-[#ffd79c] ${value === each ? 'bg-[var(--color-raised)] text-fg' : 'text-fg-2 hover:text-fg'}`}
         >
           {name}
         </button>
@@ -145,7 +145,7 @@ export function SceneControls({ train, onTrain, scene, onScene, onOpen }: SceneC
       >
         <Choice label="Landscape" options={SCENES} value={scene} onChoose={onScene} />
         <div className="flex gap-2">
-          <button type="button" className={`${BUTTON} bg-surface-2 text-fg hover:bg-[#3a3634]`} onClick={() => { if (playing) stopPlaying(); else playDay(); setOpen(false); }}>
+          <button type="button" className={`${BUTTON} bg-surface-2 text-fg hover:bg-[var(--color-raised)]`} onClick={() => { if (playing) stopPlaying(); else playDay(); setOpen(false); }}>
             {playing ? 'Stop the day' : 'Play a day'}
           </button>
           <button type="button" className={`${BUTTON} bg-[#ebc48f] text-[#30241c] hover:bg-[#f3d3a6]`} onClick={() => { setOpen(false); onTrain(); }}>

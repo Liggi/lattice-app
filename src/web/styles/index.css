@@ -104,7 +104,8 @@ body {
  * the stock primitives under components/ui render in the house style.
  */
 
-:root {
+:root,
+:where(.home-frame, .scene, .scene + .lattice-chat-footer, [data-on-picture], [data-image-viewer], [data-outputs-compare]) {
     --radius: 6px;
 
     --background: var(--color-bg);
@@ -265,7 +266,7 @@ pre code {
 }
 
 ::selection {
-    background: rgba(34, 211, 238, 0.25);
+    background: var(--color-selection);
     color: var(--foreground);
 }
 

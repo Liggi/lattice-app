@@ -78,7 +78,7 @@ export function placeCard(room: Room, card: HTMLElement, person: Figure, everyon
   }
   const others = everyone.filter(({ who }) => who !== person.who).map(inRoom);
   best ??= touching(room, card, active, others, widths);
-  if (!best && !lowRoom(room) && !card.querySelector('[data-testid="scene-job"], .press-jobs')) best = touching(room, card, active, others, NARROW);
+  if (!best && !isPerson(card) && !lowRoom(room) && !card.querySelector('[data-testid="scene-job"], .press-jobs')) best = touching(room, card, active, others, NARROW);
   if (best) {
     widen(card, best.width);
     card.style.left = `${room.x + best.x}px`;
@@ -100,10 +100,13 @@ export function placeCard(room: Room, card: HTMLElement, person: Figure, everyon
   card.dataset.side = under ? 'under' : 'ledge';
 }
 
-/** No wider than its words need, except with a job, whose name Safari would wrap too early. */
+/** Somebody's card keeps its width when what they did before comes in. */
+const isPerson = ({ dataset }: HTMLElement): boolean => dataset.person !== undefined;
+
+/** No wider than its words need, except for a person's, and with a job, whose name Safari would wrap too early. */
 function widen(card: HTMLElement, width: number): void {
   card.style.maxWidth = `${width}px`;
-  card.style.minWidth = card.querySelector('[data-testid="scene-job"],.press-jobs') ? `${width}px` : '';
+  card.style.minWidth = isPerson(card) || card.querySelector('[data-testid="scene-job"],.press-jobs') ? `${width}px` : '';
 }
 
 /**
@@ -114,9 +117,9 @@ function widen(card: HTMLElement, width: number): void {
 function widthsFor(room: Room, card: HTMLElement): readonly number[] {
   const low = lowRoom(room), job = card.querySelector('[data-testid="scene-job"]') !== null, most = room.width - 14;
   card.style.setProperty('--room', `${room.height - 14}px`);
-  card.dataset.layout = low ? 'low' : room.width < 700 && room.height < 300 ? 'tight' : '';
   card.style.width = 'max-content';
   if (card.querySelector('.press-jobs')) return [Math.min(293, most)];
+  if (isPerson(card)) return [Math.min(420, most), Math.min(360, most)];
   const widths = (low ? LOW : room.width < 700 ? [...WIDTHS, Math.min(342, most)] : [320, ...WIDTHS]).filter((width) => width >= (!job ? 0 : low ? 380 : JOB) && width <= most);
   const whole = widths.filter((width) => { widen(card, width); return card.offsetHeight < room.height - 12; });
   return whole.length ? whole : [Math.max(...widths, Math.min(JOB, most))];

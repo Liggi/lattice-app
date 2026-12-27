@@ -77,10 +77,11 @@ describe('plan usage route', () => {
   const spend = (() => ({ budget: { usd: 1402 } })) as unknown as () => GeminiSpend;
   const claude = { get: async () => ({ state: 'ok', limits: [], checkedAt: 1 }) } as unknown as ClaudePlanUsageService;
 
-  function route(mode: 'plan' | 'api', plan: () => Promise<unknown>) {
+  function route(mode: 'plan' | 'api', plan: () => Promise<unknown>, oMode: 'plan' | 'api' = 'plan') {
     const server = express();
     const openai = async () => ({ usd: 42, limitUsd: 500, incomplete: false });
-    server.use('/api/plan-usage', createPlanUsageRoutes(claude, spend, { get: plan } as unknown as GeminiPlanUsageService, () => mode, openai));
+    const codexPlan = { get: async () => ({ state: 'ok', email: 'test@example.com', planType: 'prolite', limits: [], checkedAt: 3 }) };
+    server.use('/api/plan-usage', createPlanUsageRoutes(claude, spend, { get: plan } as unknown as GeminiPlanUsageService, () => mode, openai, codexPlan as never, () => oMode));
     return supertest(server).get('/api/plan-usage');
   }
 

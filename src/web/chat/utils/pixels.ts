@@ -18,10 +18,10 @@ export function setPixels(on: boolean): void {
   window.dispatchEvent(new Event(PIXELS_KEY));
 }
 
-function watch(tell: () => void): () => void {
+export function watchPixels(tell: () => void): () => void {
   window.addEventListener(PIXELS_KEY, tell);
   window.addEventListener('storage', tell);
   return () => { window.removeEventListener(PIXELS_KEY, tell); window.removeEventListener('storage', tell); };
 }
 
-export const usePixels = (): boolean => useSyncExternalStore(watch, pixelsOn, () => true);
+export const usePixels = (): boolean => useSyncExternalStore(watchPixels, pixelsOn, () => true);

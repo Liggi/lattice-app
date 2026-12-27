@@ -9,12 +9,14 @@
  */
 
 import { beforeEach, describe, expect, it } from 'vitest';
+import { ensureHarnessEventsSchema } from '@/harness/sqlite-event-storage.js';
 import { DatabaseProvider } from '@/services/infrastructure/database-provider.js';
 import {
   conversationExists,
   getLastActivityAt,
   getLatestModel,
   getStatusWindow,
+  iterateEventsNewestFirst,
   listSessions,
   searchSessions,
 } from '@/session-history/repository.js';
@@ -259,6 +261,24 @@ describe('model', () => {
       },
     ]);
     expect(getLatestModel('conv-nomodel')).toBeNull();
+  });
+});
+
+describe('events newest first', () => {
+  it.each([
+    [['content', 'turn:end']],
+    [['worker:reported', 'content']],
+    [['worker:reported', 'turn:end']],
+    [['turn:end']],
+  ])('gives every %j of the session in seq order, and no other', (types) => {
+    // Long enough to be read in several batches, with stretches where the events are close together and far apart.
+    const log = Array.from({ length: 1_500 }, (_, i) => (i % 97 === 0 ? 'turn:end' : i % 61 === 0 ? 'worker:reported' : i % 1_000 < 300 || i % 40 === 0 ? 'content' : 'result'));
+    seed(['conv-a', 'conv-b'].map((id) => ({ id, rowTime: '2026-08-01T00:00:00.000Z', events: log.map((type) => ({ type })) })));
+    ensureHarnessEventsSchema(DatabaseProvider.getInstance().getDb());
+    const wanted = log.map((type, i) => [i + 1, type]).filter(([, type]) => types.includes(type as string)).reverse();
+    const read = [...iterateEventsNewestFirst('conv-a', types)];
+    expect(read.map(({ seq, type }) => [seq, type])).toEqual(wanted);
+    expect(read.every(({ conversationId }) => conversationId === 'conv-a')).toBe(true);
   });
 });
 

@@ -1,10 +1,11 @@
 import { type JSX, createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import { DecisionCard } from '@liggi/agent-ui-toolkit';
-import { isOpenDecision, type DecisionAskedData, type DecisionState, type ThreadDecisions } from '@/types/decisions';
+import { isOpenDecision, isUnresolvedDecision, type DecisionAskedData, type DecisionState, type ThreadDecisions } from '@/types/decisions';
 import { usePlugins } from '../../plugins/PluginsContext';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { ArtifactBlock, ContextBlock, MetricsBlock } from '../Inbox/InboxActions';
+import { PaperQuestion } from './PaperQuestion';
 
 /** Told whether an open card is in sight in the chat, so its question can be kept in reach when it is not. */
 type OnCardInSight = (decisionId: string, inSight: boolean) => void;
@@ -55,13 +56,15 @@ export function useWithdrawnAnswers(): ReadonlySet<string> {
   return useContext(DecisionsContext)?.decisions.withdrawnAnswers ?? NONE;
 }
 
-/** Whether a question still takes an answer. */
-export function useStillAsked(id: string | undefined): boolean {
-  const state = useContext(DecisionsContext)?.decisions.byId.get(id ?? '');
-  return Boolean(state && isOpenDecision(state));
+/** The newest of these questions that still takes an answer, preferring one that waits on it. */
+export function useOpenAsk(ids: readonly string[]): string | null {
+  const byId = useContext(DecisionsContext)?.decisions.byId;
+  const open = ids.filter((id) => { const state = byId?.get(id); return state && isOpenDecision(state); });
+  return open.filter((id) => !byId?.get(id)?.asked.optional).at(-1) ?? open.at(-1) ?? null;
 }
 
-async function postAnswer(sessionId: string, decisionId: string, answer: string, edit?: string): Promise<void> {
+/** Answers a question as a tap on its card does. Throws with why, when it couldn't be. */
+export async function answerQuestion(sessionId: string, decisionId: string, answer: string, edit?: string): Promise<void> {
   const response = await fetch(`/api/harness/${encodeURIComponent(sessionId)}/decisions/${encodeURIComponent(decisionId)}/answer`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -81,18 +84,30 @@ async function undoHeld(sessionId: string, replyId: string): Promise<void> {
 }
 
 /** The user declines to answer: the card closes as dismissed and the agent is told. */
-export async function dismissQuestion(sessionId: string, decisionId: string): Promise<void> {
-  const response = await fetch(`/api/harness/${encodeURIComponent(sessionId)}/decisions/${encodeURIComponent(decisionId)}/dismiss`, { method: 'POST' });
+export const dismissQuestion = (sessionId: string, decisionId: string): Promise<void> => postTo(sessionId, decisionId, 'dismiss');
+
+async function postTo(sessionId: string, decisionId: string, action: 'dismiss' | 'later' | 'restore'): Promise<void> {
+  const response = await fetch(`/api/harness/${encodeURIComponent(sessionId)}/decisions/${encodeURIComponent(decisionId)}/${action}`, { method: 'POST' });
   if (response.ok) return;
   const body = await response.json().catch(() => null) as { error?: string } | null;
   throw new Error(body?.error ?? `HTTP ${response.status}`);
 }
 
+/** Brings back a question the user dismissed, set aside or asked to have changed. */
+export const restoreQuestion = (sessionId: string, decisionId: string): Promise<void> => postTo(sessionId, decisionId, 'restore');
+
+/** Keeps a question for later: it can still be answered, and nothing counts it as waiting. */
+export const setAsideQuestion = (sessionId: string, decisionId: string): Promise<void> => postTo(sessionId, decisionId, 'later');
+
 /** Why a card no longer takes an answer, in the line that replaces its options. */
 function closedLabel(state: DecisionState | undefined): string | undefined {
-  if (state?.replaced) return 'Replaced by a later question';
+  if (state?.replaced) return state.asked.topic ? 'Replaced by a newer version' : 'Replaced by a later question';
   if (state?.dismissed) return 'Dismissed';
   if (state?.withdrawn) return state.withdrawn.reason ? `Withdrawn: ${state.withdrawn.reason}` : 'Withdrawn';
+  if (state?.answer != null || state?.settled) return undefined;
+  if (state?.changes) return `You asked for changes: ${state.changes.text}`;
+  if (state?.withheld) return `Being checked again: ${state.withheld.reason}`;
+  if (state?.later) return 'Set aside for later';
   return undefined;
 }
 
@@ -105,11 +120,12 @@ function closedLabel(state: DecisionState | undefined): string | undefined {
  * panel's Needs you row.
  *
  * A question asked with pictures shows them above its options, with the
- * context the Inbox gives. Chat opens at the end of the card, so the pictures
- * go next to the options, as in the Inbox. A scene opens at its start with
- * room for little else, so there they go first (`picturesFirst`).
+ * context the Inbox gives. In a scene (`paper`) it is written on the letter
+ * itself, always with its context and what it was asked with, which Chat has
+ * in the messages around it. A plugin's card is the plugin's to draw, and is
+ * the same everywhere.
  */
-export function DecisionAskCard({ decision, picturesFirst }: { decision: DecisionAskedData; picturesFirst?: boolean }): JSX.Element {
+export function DecisionAskCard({ decision, paper }: { decision: DecisionAskedData; paper?: { /** To the reply before it, when there is one. */ onEarlier?: () => void } }): JSX.Element {
   const context = useContext(DecisionsContext);
   const state = context?.decisions.byId.get(decision.id);
   const questions = [{
@@ -131,7 +147,7 @@ export function DecisionAskCard({ decision, picturesFirst }: { decision: Decisio
   const onAnswer = sessionId
     ? (answers: Record<string, string>) => {
       const answer = answers[decision.question] ?? '';
-      return postAnswer(sessionId, decision.id, answer, View && answer === runs ? edit.current : undefined);
+      return answerQuestion(sessionId, decision.id, answer, View && answer === runs ? edit.current : undefined);
     }
     : undefined;
 
@@ -159,27 +175,35 @@ export function DecisionAskCard({ decision, picturesFirst }: { decision: Decisio
     );
   }
 
+  const restorable = state && isUnresolvedDecision(state) && !state.held && (state.dismissed || state.changes || state.later);
   const pictures = decision.artifact?.images?.length ? decision.artifact : undefined;
+
+  const card = {
+    draftKey: decision.id,
+    questions,
+    answered: state?.answer != null || state?.settled ? {} : undefined,
+    closed: closedLabel(state),
+    onRestore: sessionId && restorable ? () => restoreQuestion(sessionId, decision.id).catch((err: unknown) => console.error('Bringing the question back failed:', err)) : undefined,
+    canChange: state?.latest && state.answer != null && !state.actionRan,
+    onAnswer,
+    onDismiss,
+    held: state?.held && sessionId ? { answer: state.held.answer, label: state.held.kind === 'changes' ? 'Changes requested' : undefined, onUndo: () => undoHeld(sessionId, state.held!.id) } : undefined,
+  };
+  if (paper && !decision.action) return <div ref={sightRef}><PaperQuestion decision={decision} card={card} onEarlier={paper.onEarlier} /></div>;
 
   return (
     <div ref={sightRef}>
       <DecisionCard
-        draftKey={decision.id}
-        questions={questions}
-        answered={state?.answer != null || state?.settled ? {} : undefined}
-        closed={closedLabel(state)}
-        canChange={state?.latest && state.answer != null && !state.actionRan}
-        material={pictures && (
+        {...card}
+        material={(pictures || decision.change) && (
           <div className="flex flex-col gap-3">
-            {picturesFirst && <ArtifactBlock artifact={pictures} inRow />}
-            <ContextBlock bullets={decision.context} />
-            <MetricsBlock metrics={decision.metrics} />
-            {!picturesFirst && <ArtifactBlock artifact={pictures} inRow />}
+            {decision.change && <p className="text-[13px] leading-[1.45] text-fg-2"><strong className="font-medium text-accent">Updated</strong> {decision.change}</p>}
+            {pictures && paper && <ArtifactBlock artifact={pictures} inRow />}
+            {pictures && <ContextBlock bullets={decision.context} />}
+            {pictures && <MetricsBlock metrics={decision.metrics} />}
+            {pictures && !paper && <ArtifactBlock artifact={pictures} inRow />}
           </div>
         )}
-        onAnswer={onAnswer}
-        onDismiss={onDismiss}
-        held={state?.held && sessionId ? { answer: state.held.answer, onUndo: () => undoHeld(sessionId, state.held!.id) } : undefined}
         blocked={View && open && runs && blockedWhy ? { [runs]: blockedWhy } : undefined}
         body={View && decision.action ? (
           <ErrorBoundary name={`plugin card ${decision.action.plugin}:${decision.view}`}>

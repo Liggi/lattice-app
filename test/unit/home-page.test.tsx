@@ -37,7 +37,7 @@ it('names each place with its total and links it to the page the sidebar opens',
   expect(labels()).toEqual([
     ['Today', '/p/commitments'],
     ['Projects, 5', '/new?coordinator=1&mode=bypassPermissions'],
-    ['Sessions, 0', '/new?provider=claude&mode=bypassPermissions'],
+    ['Sessions, 0', '/new?mode=bypassPermissions'],
     ['Priority inbox, 4', '/inbox'],
     ['Jobs, 2', '/running'],
   ]);
@@ -71,7 +71,7 @@ it('keeps its landscape until the one chosen has its picture, and remembers the 
   expect([shown(), localStorage.getItem('lattice:home-landscape')]).toEqual(['home', '"moon"']);
   act(() => canvas.onReady?.());
   expect(shown()).toBe('moon');
-  expect(labels().map(([, to]) => to)).toEqual(['/p/commitments', '/new?coordinator=1&mode=bypassPermissions', '/new?provider=claude&mode=bypassPermissions', '/inbox', '/running']);
+  expect(labels().map(([, to]) => to)).toEqual(['/p/commitments', '/new?coordinator=1&mode=bypassPermissions', '/new?mode=bypassPermissions', '/inbox', '/running']);
   cleanup();
   expect(show().container.querySelector('[data-scene]')?.getAttribute('data-scene')).toBe('moon');
 });

@@ -16,7 +16,14 @@ import {
   pickLaunchModelAndEffort,
   type LaunchChoice,
 } from '../../src/web/chat/components/Composer/launch-choice.js';
-import { CLAUDE_CLI_DEFAULT_MODEL, ENDPOINT_GROUP, launchModelRequest, type LaunchDefaults, type LaunchModelOptions } from '../../src/web/chat/components/Composer/launch-models.js';
+import {
+  CLAUDE_CLI_DEFAULT_MODEL,
+  ENDPOINT_GROUP,
+  launchModelRequest,
+  standaloneCodexEffortFrom,
+  type LaunchDefaults,
+  type LaunchModelOptions,
+} from '../../src/web/chat/components/Composer/launch-models.js';
 import { LaunchModelPicker } from '../../src/web/chat/components/Composer/LaunchModelPicker.js';
 import { launchFix } from '../../src/web/chat/components/Annotations/annotations-client.js';
 import { api } from '../../src/web/chat/services/api/index.js';
@@ -96,6 +103,87 @@ describe('launchChoiceRequest', () => {
   it('matches what the New screen sends for the same pick', () => {
     const choice: LaunchChoice = { provider: 'claude', model: 'claude-opus-5-5', effort: 'high', endpointModel: null };
     expect(launchChoiceRequest(choice, defaults)).toEqual(launchModelRequest({ provider: 'claude', model: 'claude-opus-5-5', effort: 'high', endpoint: null, defaults }));
+  });
+});
+
+describe('server.defaultClaudeEffort', () => {
+  const configured: LaunchDefaults = { ...defaults, claudeModel: 'claude-opus-5-6', claudeEffort: 'medium' };
+  const request = (model: string | null, effort: string | null, endpoint: string | null = null) =>
+    launchModelRequest({ provider: 'claude', model, effort, endpoint, defaults: configured });
+
+  it('starts Claude sessions on the configured effort unless another is picked', () => {
+    expect(request(null, null)).toEqual({ provider: 'claude', model: 'claude-opus-5-6', reasoningEffort: 'medium' });
+    expect(request(null, 'high')).toEqual({ provider: 'claude', model: 'claude-opus-5-6', reasoningEffort: 'high' });
+    expect(request(null, 'default')).toEqual({ provider: 'claude', model: 'claude-opus-5-6' });
+  });
+
+  it('sends no effort for a model without that level or a saved endpoint', () => {
+    expect(request('claude-haiku-5-5', null)).toEqual({ provider: 'claude', model: 'claude-haiku-5-5' });
+    expect(request(null, null, 'local-model')).toEqual({ provider: 'claude', model: 'local-model' });
+  });
+});
+
+describe('standaloneCodexEffortFrom and launchModelRequest', () => {
+  it('reads only known Codex efforts from server.defaultCodexEffort', () => {
+    expect(standaloneCodexEffortFrom({ defaultCodexEffort: 'medium' })).toBe('medium');
+    expect(standaloneCodexEffortFrom({ defaultCodexEffort: '  high  ' })).toBe('high');
+    expect(standaloneCodexEffortFrom({ defaultCodexEffort: '' })).toBeUndefined();
+    expect(standaloneCodexEffortFrom({ defaultCodexEffort: '   ' })).toBeUndefined();
+    expect(standaloneCodexEffortFrom({ defaultCodexEffort: 'bogus' })).toBeUndefined();
+    expect(standaloneCodexEffortFrom(undefined)).toBeUndefined();
+  });
+
+  it('sends the configured effort on standalone Codex sessions and respects explicit overrides', () => {
+    const configured: LaunchDefaults = {
+      claudeModel: CLAUDE_CLI_DEFAULT_MODEL,
+      codexModel: 'gpt-6.3-astra',
+      codexEffort: 'medium',
+      codexEffortConfigured: true,
+      antigravityModel: 'agy:gemini-4-neon',
+    };
+    expect(launchModelRequest({ provider: 'codex', model: null, effort: null, endpoint: null, defaults: configured }))
+      .toEqual({ provider: 'codex', model: 'gpt-6.3-astra', reasoningEffort: 'medium' });
+    expect(launchModelRequest({ provider: 'codex', model: 'gpt-6.1-sol', effort: null, endpoint: null, defaults: configured }))
+      .toEqual({ provider: 'codex', model: 'gpt-6.1-sol', reasoningEffort: 'medium' });
+    expect(launchModelRequest({ provider: 'codex', model: null, effort: 'high', endpoint: null, defaults: configured }))
+      .toEqual({ provider: 'codex', model: 'gpt-6.3-astra', reasoningEffort: 'high' });
+    expect(launchChoiceRequest({ provider: 'codex', model: null, effort: null, endpointModel: null }, configured))
+      .toEqual({ provider: 'codex', model: 'gpt-6.3-astra', reasoningEffort: 'medium' });
+    // Non-Codex providers stay unaffected by server.defaultCodexEffort.
+    expect(launchModelRequest({ provider: 'claude', model: null, effort: null, endpoint: null, defaults: configured }))
+      .toEqual({ provider: 'claude' });
+  });
+
+  it('clamps a configured Codex default effort to the chosen model\'s top supported effort', () => {
+    const ultraDefault: LaunchDefaults = {
+      claudeModel: CLAUDE_CLI_DEFAULT_MODEL,
+      codexModel: 'gpt-6.3-astra',
+      codexEffort: 'ultra',
+      codexEffortConfigured: true,
+      antigravityModel: 'agy:gemini-4-neon',
+    };
+    // Luna caps at max.
+    expect(launchModelRequest({ provider: 'codex', model: 'gpt-5.6-luna', effort: null, endpoint: null, defaults: ultraDefault }))
+      .toEqual({ provider: 'codex', model: 'gpt-5.6-luna', reasoningEffort: 'max' });
+    expect(launchModelRequest({ provider: 'codex', model: 'gpt-6-astra', effort: null, endpoint: null, defaults: ultraDefault }))
+      .toEqual({ provider: 'codex', model: 'gpt-6-astra', reasoningEffort: 'ultra' });
+  });
+
+  it('sends coordinator Codex effort for projects and keeps unconfigured standalone fallback intact', () => {
+    const projectDefaults: LaunchDefaults = {
+      claudeModel: CLAUDE_CLI_DEFAULT_MODEL,
+      codexModel: 'gpt-6.3-astra',
+      codexEffort: 'high',
+      codexEffortConfigured: false,
+      antigravityModel: 'agy:gemini-4-neon',
+    };
+    expect(launchModelRequest({ provider: 'codex', model: null, effort: null, endpoint: null, defaults: projectDefaults, coordinator: true }))
+      .toEqual({ provider: 'codex', model: 'gpt-6.3-astra', reasoningEffort: 'high' });
+    expect(launchModelRequest({ provider: 'codex', model: null, effort: 'low', endpoint: null, defaults: projectDefaults, coordinator: true }))
+      .toEqual({ provider: 'codex', model: 'gpt-6.3-astra', reasoningEffort: 'low' });
+    // Unconfigured standalone session omits reasoningEffort so the server's own fallback applies.
+    expect(launchModelRequest({ provider: 'codex', model: null, effort: null, endpoint: null, defaults: projectDefaults, coordinator: false }))
+      .toEqual({ provider: 'codex', model: 'gpt-6.3-astra' });
   });
 });
 

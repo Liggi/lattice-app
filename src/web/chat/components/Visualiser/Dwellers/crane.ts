@@ -33,6 +33,6 @@ export function craneFace(p: Pen, ox: number, oy: number, k: number, b = 0, sway
 export const CRANE: Kind = {
   look: craneLook, box: [-6, -64, 172, 152], slow: 6.6, stirs: 2,
   forms: (b, s) => crane(b, Math.sin(s * Math.PI * .5)), face: (p, x, y, k, b, s) => craneFace(p, x, y, k, b, Math.sin(s * Math.PI * .5)),
-  parts: [[60, 10, 0.95], [83, 52, 0.64], [62, 28, 0.8]],
+  parts: [[52, 18, 0.82], [83, 52, 0.64], [62, 28, 0.72]],
   seats: { harbour: { phone: { x: 9, y: 17, k: 0.63 }, desktop: { x: 70, y: -25, k: 1.06 } }, moon: { phone: { x: 9, y: 32, k: 0.63 }, desktop: { x: 70, y: -19, k: 1.06 } } },
 }

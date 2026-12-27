@@ -84,6 +84,38 @@ describe('a background task whose process is gone', () => {
     db.close();
   });
 
+  it('names only the tasks still running when a process started several', () => {
+    const db = new Database(':memory:');
+    const storage = new SqliteEventStorageAdapter(db);
+    const started = (seq: number, taskId: string, description: string) => (
+      { seq, type: 'task:started', data: { taskId, toolUseId: `tu-${seq}`, taskType: 'local_bash', description } });
+    const returned = (seq: number, startedSeq: number) => (
+      { seq, type: 'result', data: { blocks: [{ type: 'tool_result', tool_use_id: `tu-${startedSeq}` }] } });
+    seed(db, 'conv-several', [
+      { seq: 1, type: 'run:start' },
+      started(2, 'gone', 'Lost with an earlier process'), returned(3, 2),
+      { seq: 4, type: 'run:start' },
+      started(5, 'again', 'First go'), returned(6, 5),
+      started(7, 'failed', 'Failed'), returned(8, 7),
+      { seq: 9, type: 'task:notification', data: { taskId: 'again' } },
+      { seq: 10, type: 'task:updated', data: { taskId: 'failed', patch: { status: 'failed' } } },
+      // The same id once more, after its first go was reported finished.
+      started(11, 'again', 'Second go'), returned(12, 11),
+      started(13, 'running', 'Still running'), returned(14, 13),
+      { seq: 15, type: 'task:updated', data: { taskId: 'running', patch: { status: 'running' } } },
+      // A foreground command: its call has not returned.
+      started(16, 'foreground', 'Run the tests'),
+    ]);
+    // Another session's task of the same id finishing says nothing about this one.
+    seed(db, 'conv-other', [{ seq: 1, type: 'run:start' }, started(2, 'running', 'Finished'), returned(3, 2), { seq: 20, type: 'task:notification', data: { taskId: 'running' } }]);
+
+    expect(storage.listUnfinishedTasks().map((row) => [row.sessionId, row.task.taskId, row.task.description])).toEqual([
+      ['conv-several', 'again', 'Second go'],
+      ['conv-several', 'running', 'Still running'],
+    ]);
+    db.close();
+  });
+
   it('ends the daemon handle as lost when the daemon connection drops', async () => {
     const daemon = new (class extends EventEmitter {
       async startConversationOptimistic() { return { streamingId: 'stream-1' }; }

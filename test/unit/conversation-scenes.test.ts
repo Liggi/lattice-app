@@ -14,7 +14,8 @@ import { near } from '../../src/web/chat/components/Visualiser/Walking/route';
 import { schedule } from '../../src/web/chat/components/Visualiser/Walking/trip';
 import type { PendingInput, RenderItem } from '../../src/web/chat/hooks/useHarnessSession';
 import type { ChatMessage } from '../../src/web/chat/types';
-import { linesOf } from '../../src/web/chat/components/Visualiser/Talk/exchange';
+import { linesOf } from '../../src/web/chat/project/said';
+import { clearAt, flightAt, liftsAt, rideAt } from '../../src/web/chat/components/Visualiser/Arrivals/ride';
 import { createCompany, EDGE, type Company, type Member } from '../../src/web/chat/components/Visualiser/Together/company';
 
 const worker = (n: number, over: Partial<WorkerCardState> = {}): WorkerCardState => ({
@@ -59,7 +60,7 @@ describe('what the bubble shows', () => {
   it('follows the verb the words open with, and shows nothing when they are unclear', () => {
     expect(['Testing the composer', 'Writing the summary', 'Trimming the copy', 'Comparing two charts', 'Tracing a crash', 'Re-reading the notes'].map(activityOf))
       .toEqual(['check', 'make', 'make', 'weigh', 'look', 'read']);
-    expect(['Waiting for the build', 'Starting the server', 'Merging to main', '', null].map(activityOf)).toEqual(Array(5).fill(undefined));
+    expect(['Waiting for the build', 'Starting the server', 'Merging to main', 'Check out the main branch', '', null].map(activityOf)).toEqual(Array(6).fill(undefined));
   });
 
   it('changes on the second step of a new kind, so one look before an edit shows nothing new', () => {
@@ -79,6 +80,15 @@ describe('what the bubble shows', () => {
     expect(turnActivity([...edits, event('turn:end')])).toBeUndefined();
     expect(turnActivity([...edits, event('turn:end', { compact: true })])).toBe('make');
     expect(turnActivity([...reads, ...uses('Edit', { file_path: 'a.md' }, 'a-subagent')])).toBe('read');
+  });
+
+  it('shows reading and switching branch for what they are, and a check from its second step', () => {
+    const runs = (command: string, description?: string): SessionEvent => ({ type: 'content', data: { blocks: [{ type: 'tool_use', name: 'Bash', input: { command, description } }] } }) as SessionEvent;
+    const reads = [runs('cat test/README.md'), runs('rg TODO test/')], branch = runs('git checkout main', 'Check out main');
+    expect(turnActivity([branch, branch])).toBeUndefined();
+    expect(turnActivity([...reads, branch])).toBe('read');
+    expect(turnActivity([...reads, runs('pnpm test')])).toBe('read');
+    expect(turnActivity([...reads, runs('sed -i "" s/a/b/ a.ts && pnpm test'), branch, runs('pnpm typecheck')])).toBe('check');
   });
 
   it('knows a coordinator who has only just sent somebody out from one with other work in hand', () => {
@@ -118,13 +128,13 @@ describe('linesOf', () => {
   });
 
   it('marks the user’s own that nobody has read, with why if it couldn’t be handed over', () => {
-    const lines = linesOf([], [pending(4), pending(5, { undeliverable: 'It stopped' }), pending(6, { attribution: { sender: 'a worker', passedOn: false } })]);
+    const lines = linesOf([], [pending(4), pending(5, { undeliverable: 'It stopped' }), pending(6, { attribution: { sender: 'a worker', passedOn: false } }), pending(7, { unsettled: 'x' })]);
     expect(lines.map(({ id, waits }) => [id, waits])).toEqual([['h-4', { why: null }], ['h-5', { why: 'It stopped' }]]);
   });
 
   it('shows an answer once while it is handed over in Lattice’s words', () => {
     const answer = message('h-1', 'user', { content: 'Leave them off', decisionAnswer: { decisionId: 'times', inboxId: 'x' } });
-    const handed = 'Alex answered your question "Which times?": Leave them off';
+    const handed = 'Sam answered your question "Which times?": Leave them off';
     expect(linesOf([answer, message('a', 'assistant'), message('h-2', 'user', { content: handed })], [pending(3, { text: handed })]).map(({ id }) => id)).toEqual(['h-1', 'a']);
   });
 });
@@ -140,9 +150,9 @@ describe('createCompany', () => {
 
   it('walks someone to a new place, and has them at work there', () => {
     const company = createCompany(harbour), moved: Member = { ...working, place: 12, activity: 'make' };
-    company.update([working], 0, true, true);
+    company.update([working], 0, true);
     expect(only(company, 0)).toMatchObject({ ...at(harbour, working), tool: 'ledger', activity: 'read' });
-    company.update([moved], 2, false, true);
+    company.update([moved], 2, false);
     expect(only(company, 2)).toMatchObject(at(harbour, working));
     expect(only(company, 6)).toMatchObject({ place: -1, activity: undefined, tool: undefined });
     expect(only(company, 6).step).toBeDefined();
@@ -152,8 +162,8 @@ describe('createCompany', () => {
 
   it('steps back from the work at once when it ends', () => {
     const company = createCompany(harbour), done: Member = { who: 5, place: 5, bearing: 'resting' };
-    company.update([{ who: 5, place: 5, bearing: 'working', activity: 'make' }], 0, true, true);
-    company.update([done], 10, false, true);
+    company.update([{ who: 5, place: 5, bearing: 'working', activity: 'make' }], 0, true);
+    company.update([done], 10, false);
     expect(only(company, 10.3)).toMatchObject({ activity: undefined, tool: undefined });
     expect(only(company, 10.3).step).toBeDefined();
     expect(only(company, 12)).toMatchObject(at(harbour, done));
@@ -162,8 +172,8 @@ describe('createCompany', () => {
 
   it('shows a change nobody watched as already over', () => {
     const company = createCompany(harbour), moved: Member = { ...working, place: 12 };
-    company.update([working], 0, true, true);
-    company.update([moved], 10, true, true);
+    company.update([working], 0, true);
+    company.update([moved], 10, true);
     expect(only(company, 10)).toMatchObject(at(harbour, moved));
     expect(only(company, 10).step).toBeUndefined();
     expect(only(company, null)).toMatchObject(at(harbour, moved));
@@ -172,14 +182,14 @@ describe('createCompany', () => {
   it.each([['harbour', false, false], ['harbour on a phone', false, true], ['Moon', true, false], ['Moon on a phone', true, true]])('brings the coordinator over to talk and back to their work in the %s', (_, moon, phone) => {
     const { spots } = groundFor(moon, phone), company = createCompany(groundFor(moon, phone));
     const host: Member = { who: 0, place: 0, bearing: 'working', activity: 'direct' }, over: Member = { ...host, place: EDGE };
-    company.update([host], 0, true, true);
-    company.update([{ ...over, talk: 'hear' }], 10, false, true);
+    company.update([host], 0, true);
+    company.update([{ ...over, talk: 'hear' }], 10, false);
     // Hearing something on the way raises a hand. Saying something waits until they are there.
     expect(only(company, 12)).toMatchObject({ place: -1, back: 0, act: { kind: 'hear' } });
-    company.update([{ ...over, talk: 'speak' }], 12, false, true);
+    company.update([{ ...over, talk: 'speak' }], 12, false);
     expect(only(company, 12).act).toBeUndefined();
     expect(only(company, 20)).toMatchObject({ x: spots[EDGE][0], place: EDGE, back: 0, act: { kind: 'speak' } });
-    company.update([host], 20, false, true);
+    company.update([host], 20, false);
     expect(only(company, 22)).toMatchObject({ place: -1, back: 0 });
     expect(only(company, 30)).toMatchObject({ x: spots[0][0], place: 0, activity: 'direct' });
   });
@@ -187,8 +197,8 @@ describe('createCompany', () => {
   it.each([['harbour', false, false], ['harbour on a phone', false, true], ['Moon', true, false], ['Moon on a phone', true, true]])('has someone in front of the bench at their own place before they stop there in the %s', (_, moon, phone) => {
     const ground = groundFor(moon, phone), company = createCompany(ground), there: Member = { ...working, place: 4 };
     const { x0, x1, y1 } = ground.things.find(({ name }) => name === 'bench')!, bench = { y: y1, x0, y0: y1 - 15, shape: { w: x1 - x0, h: 15 } } as Screen;
-    company.update([working], 0, true, true);
-    company.update([there], 2, false, true);
+    company.update([working], 0, true);
+    company.update([there], 2, false);
     const walk = Array.from({ length: 30 * 15 }, (__, i) => only(company, 2 + i / 15)).filter(({ place }) => place < 0), last = walk.at(-1)!;
     expect(last).toMatchObject(at(ground, there));
     expect(walk.filter((part) => part.y >= last.y && hides(bench, part))).toEqual([]);
@@ -220,13 +230,13 @@ describe('somebody new', () => {
   const fresh = (who: number): Member => ({ who, place: who, bearing: 'working', activity: 'read', fresh: true });
   /** Everything from one moment to another, at the rate it is painted. */
   const watch = (company: Company, from: number, to: number) => Array.from({ length: Math.round((to - from) * 12) }, (_, n) => from + n / 12)
-    .map((sec) => ({ sec, parts: new Map(company.parts(sec).map((part) => [part.id, part])), ride: company.ride(sec), parked: company.parked(sec) }));
+    .map((sec) => ({ sec, parts: new Map(company.parts(sec).map((part) => [part.id, part])), ride: company.ride(sec) }));
   const grounds = [['harbour', false, false], ['harbour on a phone', false, true], ['Moon', true, false], ['Moon on a phone', true, true]] as const;
 
   it.each(grounds)('is met on the way in and goes on to their work in the %s', (_, moon, phone) => {
     const { spots } = groundFor(moon, phone), company = createCompany(groundFor(moon, phone));
-    company.update([host], 0, true, true);
-    company.update([host, fresh(5)], 1, false, true);
+    company.update([host], 0, true);
+    company.update([host, fresh(5)], 1, false);
     const seen = watch(company, 1, 45), last = seen.at(-1)!;
     expect(seen[6].parts.get(0)!.act?.kind).toBe(moon ? 'radio' : 'lamp');
     expect(seen.some(({ parts }) => parts.get(0)!.act?.kind === 'host' && parts.get(0)!.place === -1 && parts.get(5)?.act?.kind === 'guest')).toBe(true);
@@ -236,9 +246,9 @@ describe('somebody new', () => {
 
   it.each(grounds)('comes with everybody else sent out then, past a coordinator who is busy, in the %s', (_, moon, phone) => {
     const company = createCompany(groundFor(moon, phone));
-    company.update([busy], 0, true, true);
-    company.update([busy, fresh(5)], 1, false, true);
-    company.update([busy, { ...fresh(5), fresh: undefined }, fresh(3), fresh(7)], 1.8, false, true);
+    company.update([busy], 0, true);
+    company.update([busy, fresh(5)], 1, false);
+    company.update([busy, { ...fresh(5), fresh: undefined }, fresh(3), fresh(7)], 1.8, false);
     const seen = watch(company, 1.8, 60), { parts } = seen.at(-1)!;
     expect(new Set(seen.flatMap(({ ride }) => ride ?? [])).size).toBe(1);
     expect(new Set(seen.map(({ parts: now }) => [now.get(0)!.x, now.get(0)!.y].join())).size).toBe(1);
@@ -248,57 +258,86 @@ describe('somebody new', () => {
 
   it('is left to it when a question comes up, which can be answered at the table straight away', () => {
     const { spots } = groundFor(false, false), company = createCompany(groundFor(false, false)), asking: Member = { who: 0, place: 0, bearing: 'asking' };
-    company.update([host], 0, true, true);
-    company.update([host, fresh(5)], 1, false, true);
+    company.update([host], 0, true);
+    company.update([host, fresh(5)], 1, false);
     expect(watch(company, 1, 6).at(-1)!.parts.get(0)).toMatchObject({ place: -1, asksAt: undefined });
-    company.update([asking, { ...fresh(5), fresh: undefined }], 6, false, true);
+    company.update([asking, { ...fresh(5), fresh: undefined }], 6, false);
     expect(company.parts(6)[0]).toMatchObject({ bearing: 'asking', asksAt: [spots[0][0], spots[0][1]] });
     const seen = watch(company, 6, 45);
     expect(seen.every(({ parts }) => parts.get(0)!.bearing === 'asking' && parts.get(0)!.act?.kind !== 'host')).toBe(true);
     expect([seen.at(-1)!.parts.get(0)!.place, seen.at(-1)!.parts.get(5)!.place]).toEqual([0, 5]);
   });
 
-  it('flies in to an empty pad if they are the first, and the shuttle stays for whoever is next', () => {
-    const company = createCompany(groundFor(true, false));
-    company.update([host], 0, true, false);
-    expect(company.parked(0)).toBe(false);
-    company.update([host, fresh(5)], 1, false, true);
-    const seen = watch(company, 1, 45), lands = seen.findIndex(({ parked }) => parked);
-    expect(lands).toBeGreaterThan(0);
-    expect(seen.slice(lands).every(({ parked }) => parked)).toBe(true);
-    company.update([host, { ...fresh(5), fresh: undefined }, fresh(3)], 50, false, true);
-    expect(watch(company, 50, 90).every(({ parked }) => parked)).toBe(true);
+  /** The shuttle's trips: how each began and ended, in the order they were seen. */
+  const trips = (seen: ReturnType<typeof watch>) => [...new Set(seen.flatMap(({ ride }) => ride ?? []))].map((ride) => {
+    const during = seen.filter((now) => now.ride === ride).map(({ sec }) => flightAt(ride, sec)), stood = during.findIndex((at) => at?.standing);
+    return { lands: during.slice(0, stood).some((at) => at && Math.hypot(at.x, at.y) > 100), lifts: during.slice(stood).some((at) => at && Math.hypot(at.x, at.y) > 100) };
+  });
+  const flies = { lands: true, lifts: true }, here = (who: number): Member => ({ ...fresh(who), fresh: undefined });
+
+  it.each(grounds.slice(2))('stands level where it touched down, and leaves from there, on the %s', (_, moon, phone) => {
+    const ride = rideAt({ moon, phone }, 1);
+    clearAt(ride, ride.ready + 1);
+    const over = (from: number, to: number) => Array.from({ length: Math.round((to - from) * 60) }, (_, i) => flightAt(ride, from + i / 60)!);
+    for (const near of [over(ride.docks - 0.25, ride.docks + 0.5), over(liftsAt(ride) - 0.15, liftsAt(ride) + 0.8)]) {
+      expect(near.every(({ x, turn, legs }) => Math.abs(x) < 0.5 && Math.abs(turn) < 1 && legs === 1)).toBe(true);
+      expect(Math.max(...near.slice(1).map(({ y }, i) => Math.abs(y - near[i].y)))).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it.each(grounds.slice(2))('is flown in each time, and the shuttle goes off again, on the %s', (_, moon, phone) => {
+    const company = createCompany(groundFor(moon, phone));
+    company.update([host, here(9)], 0, true);
+    expect(company.ride(0)).toBeUndefined();
+    company.update([host, here(9), fresh(5)], 1, false);
+    const first = watch(company, 1, 40);
+    company.update([host, here(9), here(5), fresh(3)], 40, false);
+    const second = watch(company, 40, 80);
+    expect([...trips(first), ...trips(second)]).toEqual([flies, flies]);
+    expect([first.at(-1)!.ride, second.at(-1)!.ride, second.at(-1)!.parts.get(3)!.place]).toEqual([undefined, undefined, 3]);
+  });
+
+  it.each(grounds.slice(2))('comes on the shuttle that takes others away, all of them together, on the %s', (_, moon, phone) => {
+    const company = createCompany(groundFor(moon, phone));
+    company.update([host, here(9), here(11), here(3), here(7)], 0, true);
+    company.update([host, here(9), here(11), here(3), here(7), fresh(5), fresh(1)], 1, false);
+    company.update([host, here(5), here(1)], 1.5, false);
+    const seen = watch(company, 1.5, 60), last = seen.at(-1)!;
+    expect(trips(seen)).toEqual([flies]);
+    expect([...last.parts.keys()].sort()).toEqual([0, 1, 5]);
+    // Everybody is seen to go up the steps.
+    for (const who of [3, 7, 9, 11]) expect(seen.findLast(({ parts }) => parts.has(who))!.parts.get(who)!.aboard?.in).toBe(true);
   });
 
   it.each(grounds)('goes the way they came when their part is done, and comes that way again, in the %s', (_, moon, phone) => {
     const company = createCompany(groundFor(moon, phone)), here: Member = { ...fresh(5), fresh: undefined };
-    company.update([host, here], 0, true, true);
-    company.update([host, { ...here, activity: 'make' }], 3, false, true);
+    company.update([host, here], 0, true);
+    company.update([host, { ...here, activity: 'make' }], 3, false);
     expect(watch(company, 3, 6).every(({ ride, parts }) => !ride && parts.has(5))).toBe(true);
-    company.update([host], 6, false, true);
+    company.update([host], 6, false);
     const goes = watch(company, 6, 50), gone = goes.findIndex(({ parts }) => !parts.has(5));
     expect([goes[gone - 1].parts.get(5)!.aboard?.in, goes[gone - 1].ride?.leaving, goes.at(-1)!.ride]).toEqual([true, true, undefined]);
     expect(goes.some(({ parts }) => ['lamp', 'radio', 'host'].includes(parts.get(0)!.act?.kind ?? ''))).toBe(false);
-    company.update([host, fresh(5)], 50, false, true);
+    company.update([host, fresh(5)], 50, false);
     const seen = watch(company, 50, 95);
     expect(seen.some(({ parts }) => parts.get(0)!.act?.kind === 'host' && parts.get(5)?.act?.kind === 'guest')).toBe(true);
-    expect([seen.every(({ parked }) => parked), seen.at(-1)!.parts.get(5)!.place, seen.at(-1)!.ride]).toEqual([true, 5, undefined]);
+    expect([seen.at(-1)!.parts.get(5)!.place, seen.at(-1)!.ride]).toEqual([5, undefined]);
   });
 
   it('turns back if they are wanted again on the way to the boat', () => {
     const company = createCompany(groundFor(false, false)), here: Member = { ...fresh(5), fresh: undefined };
-    company.update([host, here], 0, true, true);
-    company.update([host], 2, false, true);
+    company.update([host, here], 0, true);
+    company.update([host], 2, false);
     expect(watch(company, 2, 3.5).at(-1)!.parts.get(5)).toMatchObject({ place: -1, bearing: 'resting' });
-    company.update([host, fresh(5)], 3.5, false, true);
+    company.update([host, fresh(5)], 3.5, false);
     const seen = watch(company, 3.5, 7.5);
     expect([seen.every(({ parts }) => parts.has(5)), seen.some(({ parts }) => parts.get(0)!.act), seen.at(-1)!.parts.get(5)!.place]).toEqual([true, false, 5]);
   });
 
   it('is at work already if nobody was watching when they were sent', () => {
     const company = createCompany(groundFor(true, false));
-    company.update([host, fresh(5)], 0, true, true);
-    expect([company.ride(0), company.parked(0), company.parts(0).map(({ place }) => place)]).toEqual([undefined, true, [0, 5]]);
+    company.update([host, fresh(5)], 0, true);
+    expect([company.ride(0), company.parts(0).map(({ place }) => place)]).toEqual([undefined, [0, 5]]);
   });
 });
 
@@ -324,20 +363,20 @@ describe('going to one another', () => {
 
   it.each(grounds)('brings a report to the table, where it lies until it is seen to, in the %s', (_, moon, phone) => {
     const company = createCompany(groundFor(moon, phone));
-    company.update([host, ...crew], 0, true, true);
-    company.update([{ who: 0, place: 0, bearing: 'working', activity: 'direct' }, ...done], 2, false, true, [{ seq: 1, kind: 'report', who: 5 }], 1);
+    company.update([host, ...crew], 0, true);
+    company.update([{ who: 0, place: 0, bearing: 'working', activity: 'direct' }, ...done], 2, false, [{ seq: 1, kind: 'report', who: 5 }], 1);
     expect(company.tray(2)).toEqual([]);
     const seen = play(company, 2, 25);
     expect([seen[0], seen[5], company.tray(25)]).toEqual([['expect', 'receive'], ['finish', 'hand'], [true]]);
     expect(find(company, 25, 5)).toMatchObject({ place: 5, bearing: 'resting' });
-    company.update([host, ...done], 26, false, true, [{ seq: 1, kind: 'report', who: 5 }], 0);
+    company.update([host, ...done], 26, false, [{ seq: 1, kind: 'report', who: 5 }], 0);
     expect(company.tray(26)).toEqual([]);
   });
 
   it.each(grounds)('takes a new direction to them, and only then has their work change, in the %s', (_, moon, phone) => {
     const company = createCompany(groundFor(moon, phone));
-    company.update([host, ...crew], 0, true, true);
-    company.update([host, { ...crew[0], activity: 'check' }, crew[1]], 2, false, true, [{ seq: 1, kind: 'brief', who: 5 }]);
+    company.update([host, ...crew], 0, true);
+    company.update([host, { ...crew[0], activity: 'check' }, crew[1]], 2, false, [{ seq: 1, kind: 'brief', who: 5 }]);
     let sec = 2;
     while (find(company, sec, 5)!.doing?.kind !== 'briefed' && sec < 20) { expect(find(company, sec, 5)!.activity).not.toBe('check'); sec += 1 / 15; }
     expect(sec).toBeLessThan(15);
@@ -348,28 +387,28 @@ describe('going to one another', () => {
 
   it('plays out nothing from before anybody watched, and nothing twice', () => {
     const company = createCompany(groundFor(false, false)), told = [{ seq: 1, kind: 'report', who: 5 }] as const;
-    company.update([host, ...done], 0, true, true, told, 1);
+    company.update([host, ...done], 0, true, told, 1);
     expect(company.tray(0)).toEqual([false]);
-    company.update([host, ...done], 1, false, true, told, 1);
+    company.update([host, ...done], 1, false, told, 1);
     expect(play(company, 1, 12)[5]).toEqual([]);
   });
 
   it('starts afresh in another project', () => {
     const company = createCompany(groundFor(false, false)), told = [{ seq: 40, kind: 'report', who: 5 }] as const;
-    company.update([host, ...crew], 0, true, true);
-    company.update([host, ...done], 2, false, true, told, 1);
+    company.update([host, ...crew], 0, true);
+    company.update([host, ...done], 2, false, told, 1);
     play(company, 2, 25);
     expect(company.tray(25)).toEqual([true]);
-    company.update([host, ...crew], 26, true, true, [], 1);
+    company.update([host, ...crew], 26, true, [], 1);
     expect(company.tray(26)).toEqual([false]);
-    company.update([host, ...done], 27, false, true, [{ seq: 3, kind: 'report', who: 5 }], 2);
+    company.update([host, ...done], 27, false, [{ seq: 3, kind: 'report', who: 5 }], 2);
     expect(play(company, 27, 50)[5]).toEqual(['finish', 'hand']);
   });
 
   it('leaves a report on the table for a coordinator who is over with the user', () => {
     const company = createCompany(groundFor(false, false));
-    company.update([over, ...crew], 0, true, true);
-    company.update([over, ...done], 2, false, true, [{ seq: 1, kind: 'report', who: 5 }], 1);
+    company.update([over, ...crew], 0, true);
+    company.update([over, ...done], 2, false, [{ seq: 1, kind: 'report', who: 5 }], 1);
     const seen = play(company, 2, 25);
     expect([seen[0], seen[5], company.tray(25)]).toEqual([[], ['finish', 'leave'], [false]]);
     expect(find(company, 25, 0)).toMatchObject({ place: EDGE });
@@ -377,10 +416,10 @@ describe('going to one another', () => {
 
   it('goes on from the table, empty-handed, if somebody has their old place by then', () => {
     const company = createCompany(groundFor(false, true)), at3: Member = { who: 5, place: 3, bearing: 'working', activity: 'check' }, told = [{ seq: 1, kind: 'report', who: 5 }] as const;
-    company.update([over, at3], 0, true, true);
-    company.update([over, { who: 5, place: 3, bearing: 'resting' }], 2, false, true, told, 1);
+    company.update([over, at3], 0, true);
+    company.update([over, { who: 5, place: 3, bearing: 'resting' }], 2, false, told, 1);
     play(company, 2, 6);
-    company.update([over, { who: 5, place: 1, bearing: 'resting' }, { who: 9, place: 3, bearing: 'working', activity: 'check' }], 6, false, true, told, 1);
+    company.update([over, { who: 5, place: 1, bearing: 'resting' }, { who: 9, place: 3, bearing: 'working', activity: 'check' }], 6, false, told, 1);
     const seen = Array.from({ length: 14 * 15 }, (_, n) => find(company, 6 + n / 15, 5)!), left = seen.slice(seen.findLastIndex(({ doing }) => doing?.kind === 'leave') + 1);
     expect(left.at(-1)).toMatchObject({ place: 1, bearing: 'resting' });
     expect(left.filter(({ holds }) => holds)).toEqual([]);
@@ -388,18 +427,18 @@ describe('going to one another', () => {
 
   it('comes to the user from wherever it is, once anything it is handing over is handed over', () => {
     const company = createCompany(groundFor(false, false)), told = [{ seq: 1, kind: 'brief', who: 5 }] as const;
-    company.update([host, ...crew], 0, true, true);
+    company.update([host, ...crew], 0, true);
     play(company, 0, 9);
     // On its way round with nothing to say, it stops and comes.
     expect(find(company, 9, 0)).toMatchObject({ place: -1 });
-    company.update([{ ...over, talk: 'speak' }, ...crew], 9, false, true);
+    company.update([{ ...over, talk: 'speak' }, ...crew], 9, false);
     expect(play(company, 9, 19)[0]).toEqual(['speak']);
-    company.update([host, ...crew], 19, false, true);
+    company.update([host, ...crew], 19, false);
     play(company, 19, 27);
-    company.update([host, ...crew], 27, false, true, told);
+    company.update([host, ...crew], 27, false, told);
     let sec = 27;
     while (find(company, sec, 0)!.doing?.kind !== 'direct' && sec < 45) sec += 1 / 15;
-    company.update([{ ...over, talk: 'speak' }, ...crew], sec, false, true, told);
+    company.update([{ ...over, talk: 'speak' }, ...crew], sec, false, told);
     expect(play(company, sec, sec + 14)[0]).toEqual(['direct', 'speak']);
   });
 });
@@ -441,9 +480,9 @@ describe('placeCard', () => {
   it('is laid out low and wide in what a phone held sideways leaves', () => {
     const card = cardOf(320, 60), worker = { who: 1, left: 300, top: 70, width: 30, height: 44 };
     placeCard({ x: 0, y: 0, width: 844, height: 96 }, card, worker, [worker]);
-    expect(card.dataset).toMatchObject({ layout: 'low', side: 'right' });
+    expect(card.dataset).toMatchObject({ side: 'right' });
     placeCard({ x: 0, y: 0, width: 844, height: 500 }, card, { ...worker, top: 300 }, [worker]);
-    expect(card.dataset).toMatchObject({ layout: '', side: 'above' });
+    expect(card.dataset).toMatchObject({ side: 'above' });
   });
 
   it('keeps a job’s name and count together on the card of someone walking', () => {
@@ -465,9 +504,10 @@ describe('placeCard', () => {
 });
 
 describe('doingWords', () => {
-  it('names the activity once, and only beside a line that doesn’t', () => {
-    expect(doingWords('look', 'Tracing last week’s import')).toEqual(['Investigating', 'Tracing last week’s import']);
-    expect(doingWords('check', 'Checking the April refunds')).toEqual(['Checking the April refunds']);
-    expect(doingWords('read', null)).toEqual(['Researching']);
+  it('is the worker’s own line, or the activity’s name where that says no more', () => {
+    expect(doingWords('look', 'Tracing last week’s import')).toBe('Tracing last week’s import');
+    expect(doingWords('read', 'Checking the April refunds')).toBe('Checking the April refunds');
+    expect(doingWords('make', 'Writing it up')).toBe('Writing it up');
+    for (const line of [null, 'Starting up', 'Starting the review', 'Investigating']) expect(doingWords('read', line)).toBe('Researching');
   });
 });

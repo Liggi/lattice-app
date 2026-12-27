@@ -1,5 +1,5 @@
 import type { WorkerReportedData } from '@/types/worker-events';
-import { linesOf } from '../components/Visualiser/Talk/exchange';
+import { linesOf } from '../project/said';
 import type { RenderItem } from '../hooks/useHarnessSession';
 
 /** The time of the last thing the agent has said or asked so far, or 0. A reply still being written moves it on with every word. */

@@ -24,6 +24,13 @@ describe('Claude plan usage', () => {
     ]);
   });
 
+  it('reads a limit line that says which day of the week it is before the reset', () => {
+    // Claude Code 2.1.353, 24 Dec 2026.
+    expect(parseClaudeUsageText('Current week (all models): 20% used · day 3 of 7 · resets Dec 29 at 5pm (Europe/London)')).toEqual([
+      { window: 'week', scope: 'all models', percentUsed: 20, resets: 'Dec 29 at 5pm (Europe/London)' },
+    ]);
+  });
+
   it('runs the CLI once per ten minutes and reports output with no limits as unavailable', async () => {
     let now = 0;
     let runs = 0;

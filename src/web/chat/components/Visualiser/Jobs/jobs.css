@@ -21,8 +21,8 @@ button.press-owner { min-height: 44px; }
 .press-owner small[data-outcome=stopped] { color: #ffa29b; }
 .scene .press-owner canvas { flex: none; width: 32px; height: 32px; }
 
-/* Short enough on a phone to sit over the machine without covering anyone. The Moon's stands lower. */
-.press-list, .press-roster { max-height: 96px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+/* Two jobs with names of one line, and short enough on a phone to sit over the machine without covering anyone. The Moon's stands lower. */
+.press-list, .press-roster { max-height: 112px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 [data-world=moon] :is(.press-list, .press-roster) { max-height: 167px; }
 @container scene (min-width: 520px) { .press-list, .press-roster { max-height: 220px; } }
 

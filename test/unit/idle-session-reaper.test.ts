@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { reapIdleSessions, IDLE_REAP_AFTER_MS } from '@/services/sessions/idle-session-reaper.js';
+import type { StopRequestedData } from '@liggi/agent-ui-harness/protocol';
 import type { SessionInfoService } from '@/services/sessions/session-info-service.js';
 
 const NOW = 1_800_000_000_000;
@@ -40,14 +41,17 @@ function makeSessionInfoService(teamBySessionId: Record<string, string | null> =
 function makeDeps(eventsBySession: Record<string, EventShape[]>): {
   deps: Parameters<typeof reapIdleSessions>[2];
   stopped: string[];
+  reasons: Array<StopRequestedData['reason']>;
 } {
   const stopped: string[] = [];
+  const reasons: Array<StopRequestedData['reason']> = [];
   return {
     stopped,
+    reasons,
     deps: {
       manager: {
         getSessionIds: () => Object.keys(eventsBySession),
-        stop: async (sessionId: string) => { stopped.push(sessionId); },
+        stop: async (sessionId: string, data: StopRequestedData) => { stopped.push(sessionId); reasons.push(data.reason); },
       },
       storage: {
         readStatusWindow: (sessionId: string) =>
@@ -61,9 +65,10 @@ function makeDeps(eventsBySession: Record<string, EventShape[]>): {
 }
 
 describe('reapIdleSessions', () => {
-  it('reaps a session idle past the threshold', async () => {
-    const { deps, stopped } = makeDeps({ 'conv-old-idle': idleEvents(OLD) });
+  it('reaps a session idle past the threshold, saying so rather than leaving it to read as a Stop', async () => {
+    const { deps, stopped, reasons } = makeDeps({ 'conv-old-idle': idleEvents(OLD) });
     const result = await reapIdleSessions(makeSessionInfoService(), NOW, deps);
+    expect(reasons).toEqual(['idle_timeout']);
     expect(stopped).toEqual(['conv-old-idle']);
     expect(result.reaped).toEqual(['conv-old-idle']);
   });

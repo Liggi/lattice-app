@@ -1,4 +1,4 @@
-import type { ContentBlock, ResultBlock, TaskUpdatedData } from '../protocol/events.js'
+import { turnFailure, type ContentBlock, type ResultBlock, type TaskUpdatedData, type TurnError, type TurnFailure, type TurnUsageData } from '../protocol/events.js'
 
 export interface NormalizedEvent {
   type: string
@@ -25,6 +25,10 @@ export interface NormalizedEvent {
  * with its whole description — ~15KB) whenever skills reload mid-session.
  * Nothing in the protocol consumes it, and one event dumped the entire list
  * into the server log as a single WARN line.
+ *
+ * `permission_check_status` brackets a tool call's permission check.
+ * `background_tasks_changed` lists the running background tasks, whose starts
+ * and ends arrive as events of their own; Lattice's daemon reads the list.
  */
 const IGNORED_SYSTEM_SUBTYPES = new Set<string>([
   'thinking_tokens',
@@ -32,6 +36,8 @@ const IGNORED_SYSTEM_SUBTYPES = new Set<string>([
   'hook_response',
   'task_progress',
   'commands_changed',
+  'permission_check_status',
+  'background_tasks_changed',
 ])
 
 /**
@@ -39,10 +45,13 @@ const IGNORED_SYSTEM_SUBTYPES = new Set<string>([
  * `rate_limit_event` reports quota status on every turn; nothing in the
  * protocol consumes it. `control_response` acknowledges a stdin control
  * request such as an interrupt, whose effect arrives as ordinary events.
+ * `command_lifecycle` is the receipt for a message, which the adapter that
+ * sent it reads.
  */
 const IGNORED_EVENT_TYPES = new Set<string>([
   'rate_limit_event',
   'control_response',
+  'command_lifecycle',
 ])
 
 /**
@@ -54,8 +63,46 @@ export function isIgnoredClaudeEvent(raw: unknown): boolean {
   if (raw == null || typeof raw !== 'object') return false
   const msg = raw as Record<string, unknown>
   if (typeof msg.type === 'string' && IGNORED_EVENT_TYPES.has(msg.type)) return true
+  // Every 30s that a tool runs, and nothing but that it still does.
+  if (msg.type === 'tool_progress' && msg.heartbeat === true) return true
+  if (onlyClosesNotice(msg)) return true
   if (msg.type !== 'system') return false
   return typeof msg.subtype === 'string' && IGNORED_SYSTEM_SUBTYPES.has(msg.subtype)
+}
+
+/**
+ * What an event that was not recognised looks like, for a log: its type, and
+ * its fields' names and kinds. Never a value, which can hold the conversation.
+ */
+export function describeClaudeEvent(raw: unknown): { type: string; subtype?: string; fields?: Record<string, string> } {
+  if (kindOf(raw) !== 'object') return { type: `(${kindOf(raw)})` }
+  const { type, subtype, ...rest } = raw as Record<string, unknown>
+  const named = (value: unknown) => typeof value === 'string' && PLAIN_NAME.test(value) ? value : `(${kindOf(value)})`
+  return {
+    type: named(type),
+    ...(subtype === undefined ? {} : { subtype: named(subtype) }),
+    fields: Object.fromEntries(Object.entries(rest).map(([name, value]) => [PLAIN_NAME.test(name) ? name : '(other)', kindOf(value)])),
+  }
+}
+
+const PLAIN_NAME = /^[a-z]\w*$/i
+
+function kindOf(value: unknown): string {
+  return value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value
+}
+
+/**
+ * Whether a result only closes the notice of a background task, with no model
+ * call. Resumed after its process went with a task running, Claude sends one
+ * before it starts on the message it was resumed with. Read as a turn's end,
+ * it ended the message's turn before the work, and answered a Stop that Claude
+ * had not acted on.
+ */
+function onlyClosesNotice(msg: Record<string, unknown>): boolean {
+  return msg.type === 'result'
+    && (msg.origin as { kind?: unknown } | undefined)?.kind === 'task-notification'
+    && msg.num_turns === 0
+    && msg.is_error !== true
 }
 
 /**
@@ -131,6 +178,10 @@ export function normalizeClaude(raw: unknown): NormalizedEvent | null {
           },
         }
       }
+      if (msg.subtype === 'session_writes_lost' && losesTranscript(msg)) {
+        const code = typeof msg.error_code === 'string' && /^E[A-Z]+$/.test(msg.error_code) ? msg.error_code : undefined
+        return { type: 'context:unsaved', data: code ? { code } : {} }
+      }
       if (msg.subtype === 'task_started') {
         return {
           type: 'task:started',
@@ -202,10 +253,14 @@ export function normalizeClaude(raw: unknown): NormalizedEvent | null {
     }
 
     case 'result': {
+      if (onlyClosesNotice(msg)) return null
+      const byModel = usageByModel(msg.model_usage_since_last_result)
       return {
         type: 'turn:end',
         data: {
           usage: msg.usage as Record<string, unknown> | undefined,
+          ...(msg.turn_usage ? { turnUsage: msg.turn_usage as Record<string, unknown> } : {}),
+          ...(byModel ? { usageByModel: byModel } : {}),
           duration: msg.duration_ms as number | undefined,
           costUsd: msg.total_cost_usd as number | undefined,
           ...(msg.is_error === true ? { error: turnError(msg) } : {}),
@@ -218,12 +273,61 @@ export function normalizeClaude(raw: unknown): NormalizedEvent | null {
   }
 }
 
-function turnError(msg: Record<string, unknown>): { message: string; reason?: string } {
+/** Whether what Claude lost is this session's transcript. It can also be its settings, or another session's transcript. */
+function losesTranscript({ lost, transcript_session_ids: ids, session_id: id }: Record<string, unknown>): boolean {
+  return Array.isArray(lost) && lost.includes('transcript') && (!Array.isArray(ids) || ids.includes(id))
+}
+
+/**
+ * Claude's `modelUsage` beside this is a running total, restored when a session resumes unless its last
+ * process was killed. This one starts again at each result.
+ */
+function usageByModel(value: unknown): Record<string, TurnUsageData> | undefined {
+  if (value == null || typeof value !== 'object') return
+  const models: Record<string, Required<TurnUsageData>> = {}
+  for (const [key, used] of Object.entries(value as Record<string, Record<string, number | undefined>>)) {
+    // `claude-opus-5-6[1m]` is `claude-opus-5-6` in the model's own messages.
+    const model = models[key.replace(/\[.*\]$/, '')] ??= { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }
+    model.input_tokens += used.inputTokens ?? 0
+    model.output_tokens += used.outputTokens ?? 0
+    model.cache_creation_input_tokens += used.cacheCreationInputTokens ?? 0
+    model.cache_read_input_tokens += used.cacheReadInputTokens ?? 0
+  }
+  return models
+}
+
+function turnError(msg: Record<string, unknown>): TurnError {
   const message = typeof msg.result === 'string' && msg.result.trim() !== ''
     ? msg.result
     : typeof msg.subtype === 'string' ? msg.subtype : 'error'
   const reason = typeof msg.terminal_reason === 'string' ? msg.terminal_reason : undefined
-  return reason ? { message, reason } : { message }
+  // `failure_kind` is what an adapter for another provider knows of its own failure. Claude has no such field.
+  const kind = msg.failure_kind === undefined ? claudeFailure(msg) : turnFailure(msg.failure_kind)
+  return { message, ...(reason ? { reason } : {}), kind }
+}
+
+/** From the codes on Claude's failed results (seen in 2.1.353, which doesn't document them). */
+function claudeFailure({ api_error, api_error_status, api_error_type, stop_reason }: Record<string, unknown>): TurnFailure {
+  switch (api_error) {
+    // The status is 429 for this and for too many requests alike.
+    case 'usage_limit_reached': return 'usage_limit'
+    case 'no_credential': return 'sign_in'
+    case 'connection_failed': return 'connection'
+  }
+  if (api_error_status === 404 && api_error_type === 'not_found_error') return 'model_unavailable'
+  return failureFromStatus(api_error_status) ?? (stop_reason === 'refusal' ? 'refusal' : 'unknown')
+}
+
+/** What an HTTP status says by itself. A 404 can be a wrong address as well as a missing model. */
+export function failureFromStatus(status: unknown): TurnFailure | undefined {
+  switch (status) {
+    case 400: case 413: case 422: return 'invalid_request'
+    case 401: return 'sign_in'
+    case 402: return 'billing'
+    case 403: return 'forbidden'
+    case 429: return 'rate_limit'
+  }
+  return typeof status === 'number' && status >= 500 && status < 600 ? 'server_error' : undefined
 }
 
 function compactMetadata(msg: Record<string, unknown>): Record<string, unknown> {

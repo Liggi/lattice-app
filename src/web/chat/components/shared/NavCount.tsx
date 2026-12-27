@@ -7,7 +7,7 @@ export type NavBadgeTone = 'attention' | 'activity';
 
 const BADGE: Record<NavBadgeTone, { background: string; color: string }> = {
   attention: { background: '#e5484d', color: '#ffffff' },
-  activity: { background: '#143037', color: '#67e8f9' },
+  activity: { background: 'var(--badge-activity-bg)', color: 'var(--badge-activity-fg)' },
 };
 
 /** A count as shown in the nav: exact up to 99, then "99+". */

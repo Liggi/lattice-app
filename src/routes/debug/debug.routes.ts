@@ -16,6 +16,7 @@ import { createDebugHarnessSnapshotRoutes } from './debug-harness-snapshot.route
 import { createDebugHydrationTraceRoutes } from './debug-hydration-trace.routes.js';
 import { createDebugHeldDeliveryRoutes } from './debug-held-deliveries.routes.js';
 import { createDebugWorkerLifecycleRoutes } from './debug-worker-lifecycle.routes.js';
+import { createDebugCpuProfileRoutes } from './debug-cpu-profile.routes.js';
 
 export function createDebugRoutes(
   activeConversationRegistry?: ActiveConversationRegistry,
@@ -30,6 +31,7 @@ export function createDebugRoutes(
   router.use(createDebugHydrationTraceRoutes());
   router.use(createDebugHeldDeliveryRoutes());
   router.use(createDebugWorkerLifecycleRoutes());
+  router.use(createDebugCpuProfileRoutes());
 
   if (activeConversationRegistry) {
     router.get('/conversations/:id/runtime', (req, res) => {

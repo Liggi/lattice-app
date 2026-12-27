@@ -19,7 +19,7 @@ export type { SSEHandlerOptions } from './sse-handler.js'
 export { createWebSSEHandler } from './sse-handler-web.js'
 export type { WebSSEHandlerOptions } from './sse-handler-web.js'
 
-export { normalizeClaude, isIgnoredClaudeEvent } from './normalize-claude.js'
+export { normalizeClaude, isIgnoredClaudeEvent, failureFromStatus } from './normalize-claude.js'
 export type { NormalizedEvent } from './normalize-claude.js'
 
 export { JsonLinesParser } from './json-lines-parser.js'

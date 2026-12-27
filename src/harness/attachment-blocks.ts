@@ -13,6 +13,7 @@
  */
 
 import type { ContentBlockParam } from '@anthropic-ai/sdk/resources/messages/messages';
+import { COMMAND_START_EXTRA_KEY } from '@liggi/agent-ui-harness/protocol';
 
 /** Image media types the Anthropic Messages API accepts. */
 const SUPPORTED_IMAGE_MEDIA_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'] as const;
@@ -113,14 +114,39 @@ export function parseAttachmentBlocks(value: unknown): AttachmentParseResult {
  * images before the text that refers to them.
  *
  * Returns a plain string when there are no attachments, keeping the existing
- * text-only wire shape byte-identical.
+ * text-only wire shape byte-identical, unless the user's command starts behind
+ * server text (`commandStart`).
  */
 export function buildUserContent(
   text: string,
   attachments: readonly ContentBlockParam[] = [],
+  commandStart = 0,
 ): string | ContentBlockParam[] {
-  if (attachments.length === 0) return text;
+  if (attachments.length === 0 && !commandStart) return text;
   const content: ContentBlockParam[] = [...attachments];
-  if (text.trim().length > 0) content.push({ type: 'text', text });
+  if (commandStart) content.push({ type: 'text', text: text.slice(0, commandStart) });
+  const message = text.slice(commandStart);
+  if (message.trim().length > 0) content.push({ type: 'text', text: message });
   return content;
+}
+
+/**
+ * `extra` for a message the user typed that has `front` characters of server
+ * text before it, when it may be a command.
+ *
+ * Claude runs a command only when its text block starts with it, and reads one
+ * behind a note as words. Given the note as a block of its own, it runs the
+ * command and still has the note afterwards (2.1.353). Only the code that puts
+ * text in front knows whose words follow and whether they may have arrived
+ * before, so it says so here; nothing downstream reads the text to guess.
+ * Claude decides what is a command: `/tmp is full` is read as text either way.
+ */
+export function commandStartExtra(message: string | undefined, front: number): Record<string, number> {
+  return front > 0 && message?.startsWith('/') ? { [COMMAND_START_EXTRA_KEY]: front } : {};
+}
+
+/** Where the command starts in an input sent with this `extra`; 0 when the input goes as one text. */
+export function commandStartFromExtra(extra: Record<string, unknown> | undefined): number {
+  const start = extra?.[COMMAND_START_EXTRA_KEY];
+  return typeof start === 'number' ? start : 0;
 }

@@ -41,4 +41,18 @@ describe('user settings in agent instructions', () => {
     expect(worker()).toContain("shows only Sam's messages");
     expect(worker()).toContain('Worker rule.');
   });
+
+  it('addresses agent messages to their recipient and credits the user by configured name', () => {
+    delete config.user;
+    expect(coordinator()).toContain('Address briefs, follow-ups, answers, corrections and consults directly to the recipient.');
+    expect(coordinator()).toContain('Credit the user for');
+    expect(worker()).toContain('address you directly and credit the user');
+
+    config.user = { name: 'Sam' };
+    expect(coordinator()).toContain('Credit Sam for');
+    expect(coordinator()).toContain("Relay Sam's corrections directly to the worker");
+    expect(coordinator()).toContain('for Sam. Workers follow the same convention');
+    expect(worker()).toContain('address you directly and credit Sam');
+    expect(worker()).toContain('When Sam writes to you in chat, reply to them');
+  });
 });

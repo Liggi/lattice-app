@@ -16,6 +16,7 @@ import { RunningPage } from './components/Running/RunningPage';
 import { PluginsProvider } from './plugins/PluginsContext';
 import { PluginPageView } from './plugins/PluginPageView';
 import { CommandPaletteProvider } from './components/CommandPalette/CommandPalette';
+import { NotificationsProvider } from './components/Notifications/NotificationsProvider';
 import { NavigationKeys } from './navigation/NavigationKeys';
 import { AnnotationsProvider } from './components/Annotations/AnnotationsProvider';
 
@@ -317,6 +318,7 @@ function ChatApp(): JSX.Element {
                   <TooltipProvider>
                   <ToastProvider>
                   <PluginsProvider>
+                  <NotificationsProvider>
                   <CommandPaletteProvider>
                     <NavigationKeys />
                     <AttentionFaviconController />
@@ -441,6 +443,7 @@ function ChatApp(): JSX.Element {
                     </Suspense>
                     </AnnotationsProvider>
                   </CommandPaletteProvider>
+                  </NotificationsProvider>
                   </PluginsProvider>
                   </ToastProvider>
                   </TooltipProvider>

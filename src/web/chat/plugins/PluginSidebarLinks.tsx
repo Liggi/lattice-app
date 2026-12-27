@@ -32,7 +32,7 @@ export function PluginLinkRow({ link, onNavigate }: { link: PluginLink; onNaviga
         {/* A count is something waiting on you, so it wears the same coral badge as Inbox. */}
         <span className="flex w-7 shrink-0 justify-center">
           <NavIcon n={count} tone="attention">
-            <Icon size={16} className={count > 0 ? 'text-[#d6d3d1]' : active ? 'text-fg-2' : 'nav-row-dim text-fg-3'} />
+            <Icon size={16} className={count > 0 ? 'text-[var(--color-fg-strong)]' : active ? 'text-fg-2' : 'nav-row-dim text-fg-3'} />
           </NavIcon>
         </span>
         <span className={`truncate ${count > 0 ? 'text-fg font-medium' : ''}`}>{link.label}</span>

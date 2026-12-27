@@ -168,6 +168,8 @@ export interface ProjectNotedData {
   ask?: string;
   /** For `rank`: open thread ids in the user's order of priority, most important first. */
   order?: number[];
+  /** The question card this note went with (`decisions.ts`), whose own line in the thread says what happened. */
+  withDecision?: string;
   /** For `park`: the server parked it because the user's ask went unanswered (`ask-decay-watch.ts`). */
   decayed?: boolean;
   /** For `open` and `update`: where the evidence for this thread is, added to what it already has. */
@@ -1060,7 +1062,7 @@ export function renderProjectState(state: ProjectState, options: RenderProjectSt
     lines.push('Parked (`--unpark <id>` brings one back):');
     for (const thread of parked) {
       const whose = thread.parked!.by === 'user' ? ` (${user}'s call: do not resurface it)`
-        : thread.parked!.decayed ? ' (only if the work is blocked on it: unpark it and post a new `lattice ask` card)' : '';
+        : thread.parked!.decayed ? ' (only if the work is blocked on it: unpark it, which brings back the question asked on it; ask again if there is none)' : '';
       lines.push(`- [${thread.seq}] ${thread.text} — ${thread.parked!.reason}${whose}`);
     }
   }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { activitySinceReport, describeDrift, inputStarter, type WorkerLogRow } from '../../src/services/sessions/worker-drift';
-import type { WorkerState } from '../../src/types/worker-events';
+import { activitySinceReport, describeDrift, inputStarters, type WorkerLogRow } from '../../src/services/sessions/worker-drift';
+import { CONTEXT_RESTORE_END, CONTEXT_RESTORE_PREFIX, SERVER_NOTE_END, SERVER_NOTE_PREFIX, type WorkerState } from '../../src/types/worker-events';
+import { userName } from '../../src/services/user-profile';
 
 /**
  * 2026-09-27: a courier session delivered a worker the key it had reported
@@ -9,18 +10,53 @@ import type { WorkerState } from '../../src/types/worker-events';
  * worker since its report.
  */
 const COORD = 'conv-coord';
+const USER = `${userName()}, typing into it directly`;
+const composeNote = (text: string): string => `${SERVER_NOTE_PREFIX} ${text}]\n${SERVER_NOTE_END}\n`;
 const input = (seq: number, text: string): WorkerLogRow => ({ seq, timestamp: seq * 1000, type: 'input:sent', text });
 const output = (seq: number): WorkerLogRow => ({ seq, timestamp: seq * 1000, type: 'content' });
 const end = (seq: number): WorkerLogRow => ({ seq, timestamp: seq * 1000, type: 'turn:end' });
 
 describe('a worker started by someone else since its report', () => {
   it('names the sender from the prefix the server writes', () => {
-    expect(inputStarter('[From an unidentified sender (a `session send` with no --from) · 11:53]\nkey')).toMatch(/^an unidentified sender/);
-    expect(inputStarter('[From conv-other · 11:53]\nhi')).toBe('conv-other');
-    expect(inputStarter('[From the server · 11:31]\nyour report says')).toBe('a server note');
-    expect(inputStarter('carry on with the bot')).toMatch(/typing into it directly$/);
-    expect(inputStarter('/compact')).toBeNull();
-    expect(inputStarter('[Context restored after compaction]')).toBeNull();
+    expect(inputStarters('[From an unidentified sender (a `session send` with no --from) · 11:53]\nkey')).toEqual([expect.stringMatching(/^an unidentified sender/)]);
+    expect(inputStarters('[From conv-other · 11:53]\nhi')).toEqual(['conv-other']);
+    expect(inputStarters(`[From conv-other, relaying ${userName()}'s decision · 11:53]\ngo`)).toEqual(['conv-other']);
+    expect(inputStarters('[From the server · 11:31]\nyour report says')).toEqual(['a server note']);
+    expect(inputStarters('carry on with the bot')).toEqual([USER]);
+    expect(inputStarters('/cost')).toEqual([USER]);
+    expect(inputStarters('/compact', 'command')).toEqual([]);
+    expect(inputStarters('/loop check the build', 'scheduled_wakeup')).toEqual(['a wakeup it had scheduled']);
+  });
+
+  /**
+   * 2026-12-24: read again, 307 of the 1,451 workers described to coordinators
+   * come out differently, most of them because the first line of an input is
+   * the server's whenever it was delivered mid-turn or after a compaction.
+   */
+  it('reads the sender past the notes the server put in front', () => {
+    const note = composeNote('One message, delivered into the turn you are running rather than held until it ends.');
+    const restored = `${CONTEXT_RESTORE_PREFIX} Your context was just compacted.]\n\nPicked up from ${COORD}\n\n${CONTEXT_RESTORE_END}\n`;
+    for (const front of [note, restored, restored + note]) {
+      expect(inputStarters(`${front}[From conv-other · 11:53]\nhi`)).toEqual(['conv-other']);
+      expect(inputStarters(`${front}please look again`)).toEqual([USER]);
+      expect(inputStarters(`${front}[From the server · 11:31]\nyour report says`)).toEqual(['a server note']);
+      // The coordinator's own message is not news to it, nor is what the worker does with it.
+      expect(activitySinceReport([input(10, `${front}[From ${COORD} · 1]\ngo on`), output(11)], COORD)).toBeNull();
+    }
+  });
+
+  it('names everyone in a batch, and nobody a single message only quotes', () => {
+    const two = `[From ${COORD} · 1]\ngo on\n\n[From ${userName()} · 2]\nand this`;
+    const batch = composeNote('2 unread items, oldest first.') + two;
+    expect(inputStarters(batch)).toEqual([COORD, USER]);
+    expect(activitySinceReport([input(10, batch), output(11)], COORD)?.starters).toEqual([USER]);
+    expect(inputStarters(two)).toEqual([COORD]);
+  });
+
+  it('does not take a compaction for a background task', () => {
+    const compact: WorkerLogRow = { ...input(10, '/compact'), source: 'command' };
+    expect(activitySinceReport([compact, output(11), end(12)], COORD)).toBeNull();
+    expect(activitySinceReport([compact, end(12), output(13)], COORD)?.starters).toEqual(['a background task or Monitor']);
   });
 
   it('is running while its turn has not ended', () => {

@@ -510,16 +510,14 @@ export function messagesBeforeNotes(db: Database.Database, conversationId: strin
   return found;
 }
 
-/** The same without an index, by going back through the stored conversation from each note to the first row it draws. */
-export function messagesBeforeNotesUnindexed(db: Database.Database, conversationId: string, seqs: readonly number[]): Map<number, string> {
-  const back = db.prepare(`SELECT seq, timestamp, type, data FROM harness_events WHERE session_id = ? AND seq <= ? ORDER BY seq DESC`);
+/** The same, read from the conversation's own log for when there is no index: back from each note to the nearest message before it. */
+export function messagesBeforeNotesInLog(source: Database.Database, conversationId: string, seqs: readonly number[]): Map<number, string> {
+  const back = source.prepare(`SELECT seq, timestamp, type, data FROM harness_events WHERE session_id = ? AND seq <= ? AND type IN ('input:sent', 'content', 'worker:reported', 'worker:answered') ORDER BY seq DESC`);
   const found = new Map<number, string>();
-  for (const seq of new Set(seqs)) {
+  for (const seq of seqs) {
     for (const event of back.iterate(conversationId, seq) as IterableIterator<{ seq: number; timestamp: number; type: string; data: string }>) {
-      const drawn = event.type === PROJECT_NOTED_EVENT ? undefined : piecesOf(event).find((piece) => piece.text !== '');
-      if (!drawn) continue;
-      found.set(seq, drawn.messageId);
-      break;
+      const drawn = piecesOf(event).find(({ text }) => text.trim());
+      if (drawn) { found.set(seq, drawn.messageId); break; }
     }
   }
   return found;

@@ -1,6 +1,6 @@
 {
   "name": "lattice-app",
-  "version": "0.14.1",
+  "version": "0.15.0",
   "type": "module",
   "description": "Self-hosted web workspace for running Claude Code, Codex and Antigravity agents on your projects, from a desktop or phone browser",
   "main": "dist/lattice-server.js",

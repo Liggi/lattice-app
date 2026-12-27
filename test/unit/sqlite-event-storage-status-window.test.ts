@@ -108,4 +108,23 @@ describe('SqliteEventStorageAdapter.readStatusWindow', () => {
       db.close();
     }
   });
+
+  it('reads the same added to as it does whole', () => {
+    const db = new Database(':memory:');
+    try {
+      const kept = new SqliteEventStorageAdapter(db);
+      const insert = db.prepare('INSERT INTO harness_events (session_id, seq, run_id, timestamp, type, data, meta) VALUES (?, ?, ?, ?, ?, ?, ?)');
+      const types = ['content', 'content', 'content', 'result', 'codex:mcpStatus', 'task:started', 'task:updated', 'task:notification', 'turn:end'];
+      let turn = 7;
+      const roll = (n: number): number => { turn = (turn * 48271) % 2147483647; return turn % n; };
+      for (let seq = 1, step = 0; step < 400; step++) {
+        for (let more = roll(step % 40 === 0 ? 450 : 9); more > 0; more--, seq++) {
+          insert.run('conv', seq, 'run-1', seq, roll(300) === 0 ? ['run:start', 'run:end', 'run:error'][roll(3)] : types[roll(types.length)], JSON.stringify({ seq }), null);
+        }
+        expect(kept.readStatusWindow('conv')).toEqual(new SqliteEventStorageAdapter(db).readStatusWindow('conv'));
+      }
+    } finally {
+      db.close();
+    }
+  });
 });

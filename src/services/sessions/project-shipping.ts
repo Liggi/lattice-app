@@ -243,7 +243,7 @@ export function projectRepos(project: ProjectState): string[] {
  * number is looked up in every recorded repo, so two repos with the user's
  * own pull request under the same number both show it.
  */
-function mentionedPullRequests(record: string, repos: string[], slugs: Array<string | null>): Map<string, Set<number>> {
+export function mentionedPullRequests(record: string, repos: string[], slugs: Array<string | null>): Map<string, Set<number>> {
   const byRepo = new Map<string, Set<number>>();
   const names = repos.map((repo, index) => ({ repo, name: slugs[index]?.split('/')[1] ?? path.basename(repo) }))
     .sort((a, b) => b.name.length - a.name.length);
@@ -429,6 +429,7 @@ function openStage(pull: GhPull, read: GhChecks | undefined): Stage {
     const failedChecks = failingCheckNames(read.statusCheckRollup ?? []);
     return { stage: 'checks-failing', stageLabel: 'Checks failing', at, ...(failedChecks.length ? { failedChecks } : {}) };
   }
+  if (checks === 'none') return { stage: 'checks-running', stageLabel: approved ? 'Approved, no checks reported' : 'No checks reported', at };
   if (checks === 'running') return { stage: 'checks-running', stageLabel: approved ? 'Approved, checks running' : 'Checks running', at };
   if (approved) return { stage: 'approved', stageLabel: 'Approved, checks passed', at };
   return { stage: 'checks-passed', stageLabel: 'Checks passed, not reviewed', at };
@@ -582,7 +583,9 @@ const MAX_FAILED_CHECKS = 6;
 
 const outcomeOf = (check: GhChecks['statusCheckRollup'][number]) => (check.conclusion ?? check.state ?? '').toUpperCase();
 
-function checkState(rollup: GhChecks['statusCheckRollup']): 'failing' | 'running' | 'passed' {
+/** No checks at all is `none`, never passed: a fresh push has none until GitHub registers its runs. */
+function checkState(rollup: GhChecks['statusCheckRollup']): 'failing' | 'running' | 'passed' | 'none' {
+  if (rollup.length === 0) return 'none';
   let running = false;
   for (const check of rollup) {
     const outcome = outcomeOf(check);
@@ -616,16 +619,53 @@ async function contains(github: string, deployed: string, merge: string): Promis
   }
 }
 
-async function githubSlug(repo: string): Promise<string | null> {
-  try {
+/** Each repository's GitHub name, for as long as its config file is the one it was read from. */
+const slugs = new Map<string, { configAt: number; slug: Promise<string | null> }>();
+
+/**
+ * A project names many worktrees of few repositories, and each is asked about
+ * every two minutes. Starting git holds up the server for tens of milliseconds
+ * on a busy machine, so it is asked once per repository.
+ */
+export async function githubSlug(repo: string): Promise<string | null> {
+  const read = async () => {
     const url = (await run('git', ['-C', repo, 'remote', 'get-url', 'origin'])).trim();
     return url.match(/github\.com[:/]([^/]+\/[^/.]+?)(?:\.git)?$/)?.[1] ?? null;
+  };
+  const shared = sharedGitDir(repo);
+  if (!shared) return read().catch(() => null);
+  let configAt: number;
+  try {
+    const config = path.join(shared, 'config');
+    configAt = fs.statSync(config).mtimeMs;
+    const known = slugs.get(shared);
+    if (known?.configAt === configAt) return await known.slug;
+    if (!fs.readFileSync(config, 'utf-8').includes('[remote "origin"]')) return null;
+  } catch {
+    return null;
+  }
+  const slug = read();
+  slugs.set(shared, { configAt, slug });
+  // One that failed, as git does when it runs out of time, is asked for again.
+  return slug.catch(() => { slugs.delete(shared); return null; });
+}
+
+/** The git directory a checkout shares with its worktrees, from the files git keeps it in. Null for a folder that isn't the top of a checkout. */
+function sharedGitDir(repo: string): string | null {
+  try {
+    const dot = path.join(repo, '.git');
+    if (fs.statSync(dot).isDirectory()) return fs.realpathSync(dot);
+    const own = path.resolve(repo, fs.readFileSync(dot, 'utf-8').replace(/^gitdir: /, '').trim());
+    const common = path.join(own, 'commondir');
+    return fs.realpathSync(fs.existsSync(common) ? path.resolve(own, fs.readFileSync(common, 'utf-8').trim()) : own);
   } catch {
     return null;
   }
 }
 
-async function gitCommonDir(repo: string): Promise<string | null> {
+export async function gitCommonDir(repo: string): Promise<string | null> {
+  const shared = sharedGitDir(repo);
+  if (shared) return shared;
   try {
     return (await run('git', ['-C', repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'])).trim() || null;
   } catch {
@@ -768,7 +808,7 @@ function cachedGh(args: string[], freshMs: number, version = ''): Promise<string
   return out;
 }
 
-function run(command: string, args: string[]): Promise<string> {
+export function run(command: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(command, args, { timeout: COMMAND_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => {
       if (!error) resolve(stdout);

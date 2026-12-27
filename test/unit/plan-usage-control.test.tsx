@@ -137,6 +137,27 @@ describe('OpenAI API budget', () => {
     expect(screen.getByText("Couldn't read Codex API usage")).toBeTruthy();
   });
 
+  it('shows the ChatGPT plan meter when OpenAI is in plan mode, without raising an alert from old API spend', async () => {
+    const reading = {
+      ...base,
+      openaiMode: 'plan' as const,
+      openaiPlan: {
+        state: 'ok' as const,
+        email: 'sam@example.com',
+        planType: 'prolite',
+        checkedAt: NOW,
+        limits: [{ id: 'primary', window: 'week' as const, windowMins: 10080, percentUsed: 8, resetAt: NOW + 6 * DAY }],
+      },
+      openai: { usd: 548.67, limitUsd: 500, incomplete: false },
+    };
+    const row = await renderRow(reading);
+    expect(meters(row)).toHaveLength(5);
+    expect(row.getAttribute('aria-label')).toContain('ChatGPT weekly 8% used');
+    expect(screen.getByText('ChatGPT plan')).toBeTruthy();
+    expect(screen.queryByText('OpenAI API spend')).toBeNull();
+    expect(planUsageAlert(reading)).toBeNull();
+  });
+
   it('shows the spend alone, with no bar or alert, when the user has set no budget', async () => {
     const reading = { ...base, openai: { usd: 812.4, limitUsd: null, incomplete: false } };
     const row = await renderRow(reading);

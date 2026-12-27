@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { normalizeClaude, isIgnoredClaudeEvent } from '../../src/server/normalize-claude.js'
+import { describeClaudeEvent, isIgnoredClaudeEvent, normalizeClaude } from '../../src/server/normalize-claude.js'
 import {
   INIT_EVENT,
   SYSTEM_NON_INIT,
@@ -14,6 +14,11 @@ import {
   TASK_NOTIFICATION,
   THINKING_TOKENS,
 } from '../helpers/fixtures.js'
+
+const HEARTBEAT = {
+  type: 'tool_progress', tool_use_id: 't1-heartbeat-0', tool_name: 'Bash', parent_tool_use_id: 't1',
+  elapsed_time_seconds: 30, heartbeat: true, description: 'private words', session_id: 's', uuid: 'u',
+}
 
 describe('normalizeClaude', () => {
   describe('system events', () => {
@@ -201,10 +206,39 @@ describe('normalizeClaude', () => {
       expect(isIgnoredClaudeEvent({ type: 'system', subtype: 'commands_changed', commands: [{ name: 'loop' }] })).toBe(true)
     })
 
+    it('reports a running tool\'s heartbeat, its permission check, and what the host reads for itself, as deliberate drops', () => {
+      expect(isIgnoredClaudeEvent(HEARTBEAT)).toBe(true)
+      expect(isIgnoredClaudeEvent({ type: 'system', subtype: 'permission_check_status', tool_use_id: 't1', status: 'checking' })).toBe(true)
+      expect(isIgnoredClaudeEvent({ type: 'system', subtype: 'background_tasks_changed', tasks: [] })).toBe(true)
+      expect(isIgnoredClaudeEvent({ type: 'command_lifecycle', command_uuid: 'u1', state: 'queued' })).toBe(true)
+    })
+
+    it('does not claim tool progress that is not a heartbeat', () => {
+      expect(isIgnoredClaudeEvent({ ...HEARTBEAT, heartbeat: undefined })).toBe(false)
+      expect(isIgnoredClaudeEvent({ ...HEARTBEAT, heartbeat: false })).toBe(false)
+    })
+
     it('does not claim non-system events or junk input', () => {
       expect(isIgnoredClaudeEvent({ type: 'unknown_event', subtype: 'thinking_tokens' })).toBe(false)
       expect(isIgnoredClaudeEvent(null)).toBe(false)
       expect(isIgnoredClaudeEvent('thinking_tokens')).toBe(false)
+    })
+  })
+
+  describe('describeClaudeEvent', () => {
+    it('names an event and its fields, and gives none of their values', () => {
+      expect(describeClaudeEvent({ type: 'system', subtype: 'made_up', content: 'private words', items: ['private'], nested: { private: 1 }, level: null, count: 2 })).toEqual({
+        type: 'system', subtype: 'made_up',
+        fields: { content: 'string', items: 'array', nested: 'object', level: 'null', count: 'number' },
+      })
+    })
+
+    it('leaves out a type or a field name that is not a plain name', () => {
+      expect(describeClaudeEvent({ type: 'private words', '/private/path': 1 })).toEqual({ type: '(string)', fields: { '(other)': 'number' } })
+    })
+
+    it.each([['private words', '(string)'], [['private words'], '(array)'], [null, '(null)'], [{}, '(undefined)']])('says what %j is when it is no event', (raw, type) => {
+      expect(describeClaudeEvent(raw)).toMatchObject({ type })
     })
   })
 
@@ -373,7 +407,7 @@ describe('normalizeClaude', () => {
           usage: undefined,
           duration: 100,
           costUsd: undefined,
-          error: { message: 'Something went wrong' },
+          error: { message: 'Something went wrong', kind: 'unknown' },
         },
       })
     })
@@ -393,13 +427,90 @@ describe('normalizeClaude', () => {
       expect((result!.data as { error?: unknown }).error).toEqual({
         message: 'Failed to authenticate. API Error: 401 API key is invalid.',
         reason: 'api_error',
+        kind: 'sign_in',
       })
+    })
+
+    // Recorded from Claude 2.1.353 against a stand-in API that failed each request this way.
+    it.each([
+      ['usage_limit', { api_error_status: 429, api_error_type: 'rate_limit_error', api_error: 'usage_limit_reached' }],
+      ['rate_limit', { api_error_status: 429, api_error_type: 'rate_limit_error' }],
+      ['sign_in', { api_error_status: null, api_error: 'no_credential' }],
+      ['forbidden', { api_error_status: 403, api_error: 'request_forbidden' }],
+      ['billing', { api_error_status: 402, api_error_type: 'billing_error' }],
+      ['model_unavailable', { api_error_status: 404, api_error_type: 'not_found_error' }],
+      ['invalid_request', { api_error_status: 400, terminal_reason: 'prompt_too_long' }],
+      ['invalid_request', { api_error_status: 413, api_error: 'request_too_large', terminal_reason: 'image_error' }],
+      ['refusal', { api_error_status: null, stop_reason: 'refusal' }],
+      ['server_error', { api_error_status: 529, api_error_type: 'overloaded_error' }],
+      ['connection', { api_error_status: null, api_error: 'connection_failed' }],
+      // Claude says the same of a server that failed partway through a reply and of one that sent nonsense.
+      ['unknown', { api_error_status: null, api_error: 'unexpected_response' }],
+      ['unknown', { api_error_status: 404 }],
+      ['unknown', { api_error_status: 418, api_error: 'constructor', failure_kind: '/secret/path' }],
+      // What another provider's adapter knows of its own failure.
+      ['process_exited', { failure_kind: 'process_exited' }],
+    ])('reads why a turn failed as %s from the codes in %j, whatever the text says', (kind, codes) => {
+      const result = normalizeClaude({ type: 'result', is_error: true, result: "You've hit your session limit · 401", ...codes })
+      expect(result!.data).toMatchObject({ error: { kind } })
+      expect(normalizeClaude({ type: 'result', is_error: false, ...codes })!.data).not.toHaveProperty('error')
+    })
+
+    it("keeps a whole turn's usage beside the last response's when the provider sends both", () => {
+      const usage = { input_tokens: 1 }
+      expect(normalizeClaude({ type: 'result', usage, turn_usage: { input_tokens: 9 } })!.data).toMatchObject({ usage, turnUsage: { input_tokens: 9 } })
+      expect(normalizeClaude({ type: 'result', usage })!.data).not.toHaveProperty('turnUsage')
+    })
+
+    it('keeps what each model used since the last result, not the running total beside it', () => {
+      // From Claude Code 2.1.353, which doesn't document the first field.
+      const opus = { inputTokens: 1912, outputTokens: 593, cacheReadInputTokens: 33388, cacheCreationInputTokens: 112, costUSD: 0.03 }
+      const data = normalizeClaude({
+        type: 'result',
+        model_usage_since_last_result: { 'claude-opus-5-6': opus, 'claude-opus-5-6[1m]': { inputTokens: 1 } },
+        modelUsage: { 'claude-opus-5-6': { ...opus, inputTokens: 9999 } },
+      })!.data as Record<string, unknown>
+      expect(data.usageByModel).toEqual({
+        'claude-opus-5-6': { input_tokens: 1913, output_tokens: 593, cache_read_input_tokens: 33388, cache_creation_input_tokens: 112 },
+      })
+      expect(normalizeClaude({ type: 'result' })!.data).not.toHaveProperty('usageByModel')
+    })
+  })
+
+  describe('the notice of a background task that went with its process', () => {
+    // As Claude 2.1.353 sent it on being resumed with a message, ahead of the message's own turn.
+    const NOTICE_CLOSED = {
+      type: 'result', subtype: 'success', is_error: false, num_turns: 0, duration_ms: 5, stop_reason: null, result: '', total_cost_usd: 0,
+      usage: { input_tokens: 0, output_tokens: 0 }, origin: { kind: 'task-notification' },
+    }
+
+    it('ends no turn when Claude only closed it, and is a deliberate drop', () => {
+      expect(normalizeClaude(NOTICE_CLOSED)).toBeNull()
+      expect(isIgnoredClaudeEvent(NOTICE_CLOSED)).toBe(true)
+    })
+
+    it.each([
+      ['Claude woke and acted on a task that finished', { num_turns: 1, result: 'finished' }],
+      ['acting on it failed', { is_error: true, subtype: 'error_during_execution' }],
+      ['a message came to nothing', { origin: undefined }],
+      ['the Claude version does not count its model calls', { num_turns: undefined }],
+    ])('is a turn end when %s', (_, change) => {
+      expect(normalizeClaude({ ...NOTICE_CLOSED, ...change })?.type).toBe('turn:end')
+      expect(isIgnoredClaudeEvent({ ...NOTICE_CLOSED, ...change })).toBe(false)
     })
   })
 
   describe('edge cases', () => {
     it('returns null for null input', () => {
       expect(normalizeClaude(null)).toBeNull()
+    })
+
+    it('reports history Claude could not save, for this session only', () => {
+      const lost = { type: 'system', subtype: 'session_writes_lost', error_code: 'ENOSPC', lost: ['transcript', 'global_config'], transcript_session_ids: ['s1'], session_id: 's1' }
+      expect(normalizeClaude(lost)).toEqual({ type: 'context:unsaved', data: { code: 'ENOSPC' } })
+      expect(normalizeClaude({ ...lost, error_code: 'disk /Users/me is full' })).toEqual({ type: 'context:unsaved', data: {} })
+      expect(normalizeClaude({ ...lost, lost: ['global_config'] })).toBeNull()
+      expect(normalizeClaude({ ...lost, transcript_session_ids: ['s2'] })).toBeNull()
     })
 
     it('returns null for undefined input', () => {

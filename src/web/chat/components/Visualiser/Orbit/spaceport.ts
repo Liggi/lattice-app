@@ -11,6 +11,7 @@ import { air as weatherOf } from '../Elsewhere/air'
 import { wear } from '../Elsewhere/dress'
 import { dressOf } from '../Elsewhere/lands'
 import { nook, simmer } from '../Elsewhere/nook'
+import { createLands, KEPT } from '../Elsewhere/kept-lands'
 import { aloft, edging } from '../Elsewhere/moonscape'
 import { keyOf, type Place } from '@/utils/project-places'
 import { tent } from '../Camp/tent'
@@ -23,23 +24,29 @@ import { landing } from './shuttle'
 import { channel, horizon } from './sky'
 import { terminal } from './terminal'
 
-/** What comes after whoever lives at the back of the deck is `front`: by itself with nothing given, and otherwise as it was drawn before. */
-function build(phone:boolean,empty:boolean,place?:Place,front:boolean|Studio=false):Studio {
+/** What is the same for every place in a land: all that lies behind whoever lives there. */
+const farOff=createLands('moon',(phone,_dry,place)=>{
   const s=studio(phone)
-  if(place?.near){
-    if(front!==true){aloft(s,place.country);channel(s)}
-    nook(s,place.near,true,front===true)
-    if(front!==true)evening(s)
-    return s
-  }
-  if(front!==true){
-    if(place)aloft(s,place.country)
-    else horizon(s)
-    channel(s)
+  if(place)aloft(s,place.country)
+  else horizon(s)
+  channel(s)
+  if(!place?.near){
     quays(s)
     paving(s)
     pools(s)
     if(!place)terminal(s)
+  }
+  return s.p.canvas
+})
+
+/** What comes after whoever lives at the back of the deck is `front`: by itself with nothing given, and otherwise as it was drawn before. */
+function build(phone:boolean,empty:boolean,place?:Place,front:boolean|Studio=false):Studio {
+  const s=studio(phone)
+  if(front!==true)s.p.g.drawImage(farOff(phone,false,place),-s.padX,-s.padY)
+  if(place?.near){
+    nook(s,place.near,true,front===true)
+    if(front!==true)evening(s)
+    return s
   }
   if(typeof front==='object')s.p.g.drawImage(front.p.canvas,-s.padX,-s.padY)
   else{
@@ -55,27 +62,33 @@ function build(phone:boolean,empty:boolean,place?:Place,front:boolean|Studio=fal
 }
 
 interface Kit {s:Studio;ground:OffscreenCanvas;dweller?:Sitting;country?:Place['country']}
-const KEPT=8
 /** With the shuttle on its pad, and without. */
 const kits=new Map<string,Kit>()
+/** Every place is put together on the same one. */
+const benches=new Map<boolean,Studio>()
+function benchFor(phone:boolean):Studio {
+  let s=benches.get(phone)
+  if(!s)benches.set(phone,s=studio(phone))
+  return s
+}
 export function portFor(phone:boolean,parked=true,place?:Place):Kit {
   const key=`${phone} ${parked} ${keyOf(place)}`
   let kit=kits.get(key)
   if(kit)kits.delete(key)
   else kit=wear(dressOf(place),()=>{
-    const s=studio(phone)
+    const s=benchFor(phone)
     const front=place&&build(phone,!parked,place,true)
     const dweller=place&&front&&sit(place,true,phone,front,(q,left,top)=>tint(s,q,left,top),kits.get(`${phone} ${!parked} ${keyOf(place)}`)?.dweller?.made)
     return {s,ground:build(phone,!parked,place,place?.near?false:front).p.canvas,dweller,country:place?.country}
   })
-  if(kits.size>=KEPT)kits.delete(kits.keys().next().value!)
+  if(kits.size>=KEPT*2)kits.delete(kits.keys().next().value!)
   kits.set(key,kit)
   return kit
 }
 
-/** Only whoever lives there needs more than the first picture before they can move. */
-export const canPortMove=(phone:boolean,parked:boolean,place?:Place):boolean=>portFor(phone,parked,place).dweller?.rested()??true
-export const makePortMovable=(phone:boolean,parked:boolean,place?:Place):boolean=>portFor(phone,parked,place).dweller?.another()??false
+/** What more than the first picture is needed before anything moves: the rest of whoever lives there. */
+export const canPortMove=(phone:boolean,place?:Place):boolean=>(portFor(phone,false,place).dweller?.rested()??true)
+export const makePortMovable=(phone:boolean,place?:Place):boolean=>portFor(phone,false,place).dweller?.another()??false
 
 /** The slow channel between the decks: rows of water that slide, away from solid edges. */
 const CHANNEL:Record<'phone'|'desktop',readonly (readonly [x:number,y:number,w:number,h:number])[]>={

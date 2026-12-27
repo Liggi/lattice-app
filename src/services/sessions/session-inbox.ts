@@ -45,7 +45,7 @@
  * pending/supplying/supplied/failed/unknown machine unnecessary.
  */
 
-import type { PastedSpan } from '@liggi/agent-ui-harness/protocol';
+import { COMMAND_START_EXTRA_KEY, SKILL_REQUESTS_EXTRA_KEY, type PastedSpan } from '@liggi/agent-ui-harness/protocol';
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { parseJson } from '../../utils/json.js';
@@ -54,6 +54,7 @@ import { ConfigService } from '../infrastructure/config-service.js';
 import { createLogger } from '../infrastructure/logger.js';
 import { getHarnessSessionManager } from '../../harness/setup.js';
 import { appendCustomHarnessEvent } from '../../harness/harness-custom-events.js';
+import { skillsAskedFor } from '../../harness/codex-quoted-skills.js';
 import {
   SERVER_NOTE_END,
   SERVER_NOTE_PREFIX,
@@ -62,15 +63,21 @@ import {
 } from '../../types/worker-events.js';
 import {
   INBOX_QUEUED_EVENT,
+  INBOX_READ_EVENT,
   INBOX_UNDELIVERABLE_EVENT,
+  INBOX_UNSETTLED_EVENT,
   INBOX_WITHDRAWN_EVENT,
   type InboxQueuedData,
   type InboxSource,
+  type InboxReadData,
   type InboxUndeliverableData,
+  type InboxUnsettledData,
   type InboxWithdrawnData,
   type SideQuestionSummary,
   type UnreadInboxSummary,
   RIDE_ALONG_SOURCES,
+  SERVER_SENDER,
+  WRITTEN_TO_SESSION_SOURCES,
 } from '../../types/inbox.js';
 import { latticeCli } from './pickup-prompts.js';
 import { ConversationService } from './conversation-service.js';
@@ -78,6 +85,7 @@ import { withTurnAdmission, type TurnAdmission } from './turn-admission.js';
 import { userName, UserName } from '../user-profile.js';
 import { reportThreadPrompt } from './project-state.js';
 import { iterateEventsNewestFirst } from '../../session-history/repository.js';
+import { autoDrainHoldReason, readSessionPauseState, type AutoDrainHoldReason } from './auto-drain-guard.js';
 import {
   openCircuitFromNewestFirst,
   RETRY_CIRCUIT_CLOSED_EVENT,
@@ -89,6 +97,13 @@ import {
 } from './retry-circuit-breaker.js';
 
 const logger = createLogger('SessionInbox');
+
+/**
+ * What `/send` answers when it failed after the process may have had the
+ * input: the daemon was asked and never answered, or the send went and the
+ * log could not record it (a full disk). Every other failure is before that.
+ */
+export const SEND_OUTCOME_UNKNOWN = 504;
 
 /**
  * How long a drain defers to a delivery that has not resolved.
@@ -146,8 +161,12 @@ export interface InboxRow {
  *             running, Claude's own transcript says whether a turn took
  *             them (`held-delivery-settlement.ts`); otherwise they wait for
  *             `resolveUncertainReservation`.
+ * `unsettled` a command the user typed that may already have run, and nothing
+ *             left to look at says whether it did. A second run could repeat
+ *             what the first one did, so only the user sends it again
+ *             (`decideUnsettledCommand`).
  */
-export type ReservationState = 'reserved' | 'handed' | 'accepted' | 'uncertain';
+export type ReservationState = 'reserved' | 'handed' | 'accepted' | 'uncertain' | 'unsettled';
 
 const COLUMNS = 'id, session_id, source, text, worker, worker_model, attachments_json, model, reasoning_effort, created_at, attempts, last_error, read_at, read_seq, sender, passed_on, source_seq, delivery_id, reserved_by, reserved_at, reservation_state, after_turn';
 
@@ -297,9 +316,8 @@ export function reserveInboxItems(ids: readonly string[], reservationId: string)
 
 /**
  * Move a reservation on as the provider answers. Rows a turn has already
- * taken are left alone: Codex acknowledges and incorporates in one call, so
- * the incorporation can land before the acceptance is recorded, and the read
- * state is the later of the two.
+ * taken are left alone: the incorporation can land before the acceptance is
+ * recorded, and the read state is the later of the two.
  */
 export function markInboxReservation(reservationId: string, state: ReservationState): number {
   return db().prepare(
@@ -307,11 +325,83 @@ export function markInboxReservation(reservationId: string, state: ReservationSt
   ).run(state, reservationId).changes;
 }
 
-/** The delivery definitively did not happen: the rows go back to the drain. */
-export function releaseInboxReservation(reservationId: string): number {
+/**
+ * The rows go back to the drain, because the delivery did not happen.
+ * `maybeRead` is for one nothing can rule out: the attempt is counted, so the
+ * session is told it may have had the message already.
+ */
+export function releaseInboxReservation(reservationId: string, options: { maybeRead?: boolean } = {}): number {
   return db().prepare(
-    `UPDATE session_inbox SET reserved_by = NULL, reserved_at = NULL, reservation_state = NULL WHERE reserved_by = ?`,
-  ).run(reservationId).changes;
+    `UPDATE session_inbox SET reserved_by = NULL, reserved_at = NULL, reservation_state = NULL, attempts = attempts + ?
+     WHERE reserved_by = ?`,
+  ).run(options.maybeRead ? 1 : 0, reservationId).changes;
+}
+
+/** A message Claude may run as a command: a slash and a name. A path has a second slash. */
+const COMMAND = /^\/[^\s/]+(?:\s|$)/;
+
+/** Whether this is a command the user typed. One in another agent's message is that agent's words, and never runs. */
+export function isUserCommand(row: InboxRow): boolean {
+  return row.source === 'user' && COMMAND.test(row.text);
+}
+
+/** Leave commands that may already have run to the user: no drain takes them, and the thread asks. */
+export function leaveCommandsToUser(rows: readonly InboxRow[]): void {
+  const stmt = db().prepare(
+    `UPDATE session_inbox SET reserved_by = id, reserved_at = COALESCE(reserved_at, ?), reservation_state = 'unsettled'
+     WHERE id = ? AND read_at IS NULL AND reserved_by IS ?`,
+  );
+  const now = new Date().toISOString();
+  // Only those nothing else took up since the caller read them.
+  const ids = db().transaction(() => rows.filter((row) => stmt.run(now, row.id, row.reserved_by).changes > 0).map((row) => row.id))();
+  if (ids.length === 0) return;
+  const sessionId = rows[0].session_id;
+  logger.warn('A command may already have run; it waits for the user rather than being sent again', { sessionId, ids });
+  const manager = getHarnessSessionManager();
+  if (manager) appendCustomHarnessEvent(manager, sessionId, INBOX_UNSETTLED_EVENT, { ids } satisfies InboxUnsettledData);
+}
+
+/**
+ * The user's answer for a command left to them: `send` puts it back as new,
+ * `remove` takes it out of the inbox. False when it is not waiting on them.
+ */
+export function decideUnsettledCommand(sessionId: string, id: string, as: 'send' | 'remove'): boolean {
+  const where = `id = ? AND session_id = ? AND reservation_state = 'unsettled' AND read_at IS NULL`;
+  const changed = (as === 'send'
+    ? db().prepare(`UPDATE session_inbox SET reserved_by = NULL, reserved_at = NULL, reservation_state = NULL, attempts = 0 WHERE ${where}`)
+    : db().prepare(`DELETE FROM session_inbox WHERE ${where}`)).run(id, sessionId).changes > 0;
+  const manager = getHarnessSessionManager();
+  if (changed && manager) {
+    if (as === 'send') appendCustomHarnessEvent(manager, sessionId, INBOX_UNSETTLED_EVENT, { ids: [id], again: true } satisfies InboxUnsettledData);
+    else appendCustomHarnessEvent(manager, sessionId, INBOX_WITHDRAWN_EVENT, { ids: [id] } satisfies InboxWithdrawnData);
+  }
+  return changed;
+}
+
+/** The `input:read` that says a turn was given this item, when the server stopped before the row could say so. */
+function readInLog(sessionId: string, id: string): number | null {
+  for (const event of iterateEventsNewestFirst(sessionId, [INBOX_READ_EVENT])) {
+    if ((event.data as Partial<InboxReadData>).ids?.includes(id)) return event.seq;
+  }
+  return null;
+}
+
+/**
+ * The unread rows a delivery may send now. A command an earlier attempt may
+ * have delivered is not among them: the log says it was read, or it is left to
+ * the user.
+ */
+export function takeReadyInboxItems(sessionId: string, options: { runningTurn?: boolean } = {}): InboxRow[] {
+  const rows = unreadInboxItems(sessionId, options);
+  const repeats = rows.filter((row) => row.attempts > 0 && isUserCommand(row));
+  if (repeats.length === 0) return rows;
+  const unknown = repeats.filter((row) => {
+    const readSeq = readInLog(sessionId, row.id);
+    if (readSeq !== null) markInboxItemsRead([row.id], readSeq);
+    return readSeq === null;
+  });
+  leaveCommandsToUser(unknown);
+  return rows.filter((row) => !repeats.includes(row));
 }
 
 /**
@@ -340,13 +430,14 @@ export function resolveReservationsAtStartup(): { released: number; unresolved: 
 
 /** Rows held by an unresolved delivery, for the diagnostics that have to show a stuck one. */
 export function uncertainInboxReservations(sessionId?: string): InboxRow[] {
+  const where = `reservation_state IN ('uncertain', 'unsettled') AND read_at IS NULL`;
   return sessionId
     ? db().prepare(
-        `SELECT ${COLUMNS} FROM session_inbox WHERE reservation_state = 'uncertain' AND read_at IS NULL AND session_id = ?
+        `SELECT ${COLUMNS} FROM session_inbox WHERE ${where} AND session_id = ?
          ORDER BY created_at ASC, rowid ASC`,
       ).all(sessionId) as InboxRow[]
     : db().prepare(
-        `SELECT ${COLUMNS} FROM session_inbox WHERE reservation_state = 'uncertain' AND read_at IS NULL
+        `SELECT ${COLUMNS} FROM session_inbox WHERE ${where}
          ORDER BY created_at ASC, rowid ASC`,
       ).all() as InboxRow[];
 }
@@ -386,10 +477,11 @@ export function sessionHasDeliveryInFlight(sessionId: string, graceMs: number): 
  * guesses between them.
  */
 export function resolveUncertainReservation(reservationId: string, as: 'release' | 'delivered'): number {
-  const rows = db().prepare(
-    `SELECT id FROM session_inbox WHERE reserved_by = ? AND reservation_state = 'uncertain' AND read_at IS NULL`,
-  ).all(reservationId) as Array<{ id: string }>;
+  const rows = uncertainInboxReservations().filter((row) => row.reserved_by === reservationId);
   if (rows.length === 0) return 0;
+  if (rows[0].reservation_state === 'unsettled') {
+    return rows.filter((row) => decideUnsettledCommand(row.session_id, row.id, as === 'release' ? 'send' : 'remove')).length;
+  }
   if (as === 'release') return releaseInboxReservation(reservationId);
   markInboxItemsRead(rows.map((row) => row.id));
   return rows.length;
@@ -493,7 +585,9 @@ export function sessionsWithUnreadInbox(): string[] {
 
 /** True while the session is inside a turn and its process is alive: sending now would only park the input. */
 function sessionBusy(sessionId: string): boolean {
-  const diagnostics = getHarnessSessionManager()?.inspect(sessionId);
+  const manager = getHarnessSessionManager();
+  manager?.reconcileProviderTurn?.(sessionId);
+  const diagnostics = manager?.inspect(sessionId);
   if (!diagnostics || !diagnostics.processAlive) return false;
   return diagnostics.status === 'streaming' || diagnostics.status === 'starting' || diagnostics.status === 'stopping';
 }
@@ -586,6 +680,8 @@ function senderOf(row: InboxRow | undefined): string {
       return `your worker ${row.worker ?? 'unknown'}`;
     case 'agent':
       return row.sender ?? 'an unidentified sender (a `session send` with no --from)';
+    case 'coordination-check':
+      return 'the server';
     case 'coordination-review':
       return 'the server\'s orientation review';
     default:
@@ -639,6 +735,7 @@ function renderItem(row: InboxRow, cli: string, batched: boolean): string {
     // A permission request carries its own header, likewise.
     case 'reaction':
     case 'worker-stopped':
+    case 'coordination-check':
     case 'worker-failed':
     case 'worker-permission':
     case 'decision':
@@ -679,7 +776,7 @@ export function composeInboxInput(
   const possiblySeen = rows.some((row) => row.attempts > 0);
   const batched = rows.length > 1;
   const body = rows.map((row) => renderItem(row, cli, batched)).join('\n\n');
-  const restarted = ' Some of it may have reached you before the server restarted; check your last turn before repeating work.';
+  const restarted = ' Some of it may have reached you already; check your last turn before repeating work.';
   if (options.midTurn && options.compacting) {
     const what = rows.length > 1
       ? `${rows.length} items arrived while this session was compacting its context, oldest first; each is labelled with who sent it.`
@@ -703,13 +800,33 @@ export function composeInboxInput(
     );
   }
   const header = rows.length > 1
-    ? `${SERVER_NOTE_PREFIX} ${rows.length} items arrived while you were busy, oldest first.` +
-      (possiblySeen ? ' Some may have reached you before the server restarted; check your last turn before repeating work.' : '') +
+    ? `${SERVER_NOTE_PREFIX} ${rows.length} unread items, oldest first.` +
+      (possiblySeen ? ' Some may have reached you already; check your last turn before repeating work.' : '') +
       `]\n${SERVER_NOTE_END}\n`
     : possiblySeen
-      ? `${SERVER_NOTE_PREFIX} this message may have reached you before the server restarted; check your last turn before repeating work.]\n${SERVER_NOTE_END}\n`
+      ? `${SERVER_NOTE_PREFIX} this message may have reached you already; check your last turn before repeating work.]\n${SERVER_NOTE_END}\n`
       : '';
   return header + body;
+}
+
+/** The skills a batch asks for, by the rows that can ask: naming one in a worker's report does not (codex-quoted-skills.ts). */
+export function skillRequestsIn(rows: readonly InboxRow[]): string[] {
+  return skillsAskedFor(rows
+    .filter((row) => WRITTEN_TO_SESSION_SOURCES.includes(row.source) && row.sender !== SERVER_SENDER)
+    .map((row) => row.text));
+}
+
+/**
+ * Where in a composed `input` a command the user typed starts. Only a single
+ * message of theirs that cannot have reached the session before has one: a
+ * command that may already have run arrives as words, under the note that says
+ * so, and so does one in a batch or in another agent's message.
+ */
+export function commandStartIn(rows: readonly InboxRow[], input: string): number | undefined {
+  const [row] = rows;
+  return rows.length === 1 && row.source === 'user' && row.attempts === 0 && row.text.startsWith('/')
+    ? input.length - row.text.length
+    : undefined;
 }
 
 /** Attachment blocks of a batch, in row order. Exported for the mid-turn path, which composes the same batch. */
@@ -732,8 +849,19 @@ export type DrainResult =
   | { outcome: 'nothing' }
   /** The session is inside a turn; the rows wait for its end. */
   | { outcome: 'busy'; unread: number }
+  /** Automatic delivery is held: the user stopped or paused the session, or another Lattice runs it. */
+  | { outcome: 'held'; unread: number; reason: AutoDrainHoldReason }
   /** The send did not reach the process; the rows stay unread and the thread says so. */
   | { outcome: 'failed'; items: number; error: string };
+
+export interface DrainOptions {
+  /**
+   * When true, this drain was triggered by an explicit/intentional send or
+   * user retry rather than an automatic background trigger, bypassing
+   * stop/pause holding.
+   */
+  explicit?: boolean;
+}
 
 /**
  * Send the session everything unread if it is between turns, holding its turn
@@ -741,7 +869,7 @@ export type DrainResult =
  * turn boundary or restart. Concurrent callers queue on the admission and
  * find nothing left to send.
  */
-export async function drainInbox(sessionId: string): Promise<void> {
+export async function drainInbox(sessionId: string, options?: DrainOptions): Promise<void> {
   // A failing run is retried on its own backoff, or not at all once its circuit is open.
   if (delayedDrains.has(sessionId)) return;
   if (isRetryCircuitOpen(sessionId)) {
@@ -749,7 +877,11 @@ export async function drainInbox(sessionId: string): Promise<void> {
     return;
   }
   try {
-    await withTurnAdmission(sessionId, 'drain', (admission) => drainHeld(sessionId, admission));
+    await withTurnAdmission(sessionId, 'drain', async (admission) => {
+      // A slow send ahead of us may have failed while we waited for admission.
+      if (delayedDrains.has(sessionId) || isRetryCircuitOpen(sessionId)) return;
+      await drainHeld(sessionId, admission, { explicit: options?.explicit ?? false });
+    });
   } catch (err) {
     logger.error('Inbox drain threw', { sessionId, error: err instanceof Error ? err.message : String(err) });
   }
@@ -760,9 +892,13 @@ export async function drainInbox(sessionId: string): Promise<void> {
  * interrupting send, after the turn it cancelled has ended). Rejects only on
  * a programming error; delivery failures are in the result.
  */
-export async function drainHeld(sessionId: string, admission: TurnAdmission): Promise<DrainResult> {
+export async function drainHeld(
+  sessionId: string,
+  admission: TurnAdmission,
+  options?: DrainOptions,
+): Promise<DrainResult> {
   if (admission.sessionId !== sessionId) throw new Error(`admission for ${admission.sessionId} used to drain ${sessionId}`);
-  return drainOnce(sessionId, admission);
+  return drainOnce(sessionId, admission, { explicit: options?.explicit ?? true });
 }
 
 /** Server start: everything a previous process left unread. */
@@ -793,10 +929,25 @@ export async function drainAllInboxes(): Promise<void> {
   await Promise.all(sessions.map((sessionId) => drainInbox(sessionId)));
 }
 
-async function drainOnce(sessionId: string, admission: TurnAdmission): Promise<DrainResult> {
-  const rows = unreadInboxItems(sessionId);
+async function drainOnce(
+  sessionId: string,
+  admission: TurnAdmission,
+  options?: DrainOptions,
+): Promise<DrainResult> {
+  const rows = takeReadyInboxItems(sessionId);
   // Context the user added from a side chat waits for something that wants a turn.
   if (rows.every((row) => RIDE_ALONG_SOURCES.includes(row.source))) return { outcome: 'nothing' };
+  if (!options?.explicit) {
+    const holdReason = autoDrainHoldReason(sessionId, readSessionPauseState(sessionId), rows);
+    if (holdReason) {
+      logger.info('Holding automatic inbox drain', {
+        sessionId,
+        reason: holdReason,
+        unread: rows.length,
+      });
+      return { outcome: 'held', unread: rows.length, reason: holdReason };
+    }
+  }
   if (sessionBusy(sessionId)) {
     logger.info('Session mid-turn; inbox waits for turn end', { sessionId, unread: rows.length });
     return { outcome: 'busy', unread: rows.length };
@@ -838,6 +989,8 @@ async function drainOnce(sessionId: string, admission: TurnAdmission): Promise<D
       body: JSON.stringify({
         input,
         inboxIds: ids,
+        [SKILL_REQUESTS_EXTRA_KEY]: skillRequestsIn(rows),
+        [COMMAND_START_EXTRA_KEY]: commandStartIn(rows, input),
         admission: admission.id,
         ...(model ? { model } : {}),
         ...(reasoningEffort ? { reasoningEffort } : {}),
@@ -852,8 +1005,9 @@ async function drainOnce(sessionId: string, admission: TurnAdmission): Promise<D
   }
   const body = await res.text();
   if (!res.ok) {
-    // The route answered, so nothing reached the process: the attempt does not count.
-    db().prepare(`UPDATE session_inbox SET attempts = attempts - 1 WHERE id IN (${ids.map(() => '?').join(', ')})`).run(...ids);
+    // The route answered, so nothing reached the process and the attempt does
+    // not count, unless the route could not tell.
+    if (res.status !== SEND_OUTCOME_UNKNOWN) db().prepare(`UPDATE session_inbox SET attempts = attempts - 1 WHERE id IN (${ids.map(() => '?').join(', ')})`).run(...ids);
     const error = `${res.status} ${body}`;
     surfaceUndeliverable(sessionId, ids, error);
     return { outcome: 'failed', items: ids.length, error };
@@ -983,7 +1137,7 @@ export function resetRetryCircuit(sessionId: string, why: RetryCircuitClosedData
 export async function retryInbox(sessionId: string): Promise<{ wasOpen: boolean; retried: boolean }> {
   const wasOpen = resetRetryCircuit(sessionId, 'retry');
   const retried = hasUnreadInboxItems(sessionId);
-  if (retried) await drainInbox(sessionId);
+  if (retried) await drainInbox(sessionId, { explicit: true });
   return { wasOpen, retried };
 }
 

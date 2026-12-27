@@ -331,6 +331,8 @@ export interface UnifiedConversationSummary {
   projectWorkerWaits?: Record<string, string> | null;
   /** When a scheduled wake-up fires, epoch ms. Merged from the status poll. */
   wakeAt?: number | null;
+  /** What the running turn is waiting on, held open by a command or timer it started. Merged from the status poll. */
+  turnWait?: string | null;
   /** Context size now, and the size at which it is compacted: the icon's level. Merged from the status poll; older servers omit both. */
   contextTokens?: number | null;
   contextLimitTokens?: number;

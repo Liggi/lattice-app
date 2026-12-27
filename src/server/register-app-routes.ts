@@ -32,6 +32,7 @@ import { createNotesRoutes } from '@/routes/session/notes.routes.js';
 import { createSideQuestionRoutes } from '@/routes/conversation/side-questions.routes.js';
 import { createProviderAuthRoutes } from '@/routes/integrations/provider-auth.routes.js';
 import { createChatGPTPlanRoutes } from '@/routes/integrations/chatgpt-plan.routes.js';
+import { createJournalRoutes } from '@/routes/journal.routes.js';
 import { createPlanUsageRoutes } from '@/routes/integrations/plan-usage.routes.js';
 import { createBackgroundRoutes } from '@/routes/system/background.routes.js';
 import { createSessionTransferRoutes } from '@/routes/session/session-transfer.routes.js';
@@ -99,6 +100,7 @@ export function registerAppRoutes(deps: RegisterAppRoutesDeps): void {
   app.use('/api/provider-auth', createProviderAuthRoutes({ processManagerClient: deps.processManagerClient }));
   app.use('/api/chatgpt-plan', createChatGPTPlanRoutes());
   app.use('/api/plan-usage', createPlanUsageRoutes());
+  app.use('/api/journal', createJournalRoutes());
   app.use('/api/background', createBackgroundRoutes());
   app.use('/api/notifications', createNotificationRoutes());
   app.use('/api/feedback', createFeedbackRoutes(deps.configService));

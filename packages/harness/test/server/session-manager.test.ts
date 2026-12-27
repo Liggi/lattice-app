@@ -174,6 +174,18 @@ describe('SessionManager — stop', () => {
     expect(fake.signals).toEqual(['SIGINT', 'SIGTERM'])
   })
 
+  it('is not answered by Claude closing the notice of a lost background task, with the message still to come', async () => {
+    await manager.start('s1', { prompt: 'hello' })
+    const fake = adapter.latest
+    await manager.stop('s1')
+    fake.emitLine(JSON.stringify({ type: 'system', subtype: 'task_notification', task_id: 't1', status: 'stopped' }))
+    fake.emitLine(JSON.stringify(INIT_EVENT))
+    fake.emitLine(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, num_turns: 0, origin: { kind: 'task-notification' } }))
+    fake.emitLine(JSON.stringify(INIT_EVENT))
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(fake.signals).toEqual(['SIGINT', 'SIGTERM'])
+  })
+
   it('escalates to SIGKILL after 5s if process ignores SIGTERM', async () => {
     await manager.start('s1', { prompt: 'hello' })
     const fake = adapter.latest
@@ -232,6 +244,28 @@ describe('SessionManager — stop', () => {
     const events = manager.getLog('s1')!.all()
     const stopEvents = events.filter((e) => e.type === 'stop:requested')
     expect(stopEvents).toHaveLength(1) // only one stop:requested
+  })
+
+  it('records an idle retirement as idle_timeout, unless a Stop arrives before the process exits', async () => {
+    for (const [sessionId, stopToo] of [['retired', false], ['stopped', true]] as const) {
+      await manager.start(sessionId, { prompt: 'hello' })
+      const fake = adapter.latest
+      fake.emitLine(JSON.stringify(INIT_EVENT))
+      fake.emitLine(JSON.stringify(RESULT_SUCCESS))
+      await vi.advanceTimersByTimeAsync(0)
+
+      await manager.stop(sessionId, { reason: 'idle_timeout' })
+      await manager.stop(sessionId, { reason: 'idle_timeout' }) // a second retirement is a no-op
+      if (stopToo) await manager.stop(sessionId)
+      fake.exit(1, 'SIGTERM')
+      await vi.advanceTimersByTimeAsync(0)
+    }
+
+    const stops = (sessionId: string) => manager.getLog(sessionId)!.all()
+      .filter((e) => e.type === 'stop:requested' || e.type === 'run:end')
+      .map((e) => [e.type, (e.data as { reason?: string }).reason])
+    expect(stops('retired')).toEqual([['stop:requested', 'idle_timeout'], ['run:end', 'idle_timeout']])
+    expect(stops('stopped')).toEqual([['stop:requested', 'idle_timeout'], ['stop:requested', undefined], ['run:end', 'stopped']])
   })
 })
 

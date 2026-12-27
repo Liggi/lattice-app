@@ -27,6 +27,7 @@ function watchRoom(watcher: () => void): () => void {
   query?.addEventListener('change', watcher);
   return () => query?.removeEventListener('change', watcher);
 }
+const HELD_SIDEWAYS = '(max-height: 480px)';
 const roomForOne = (): boolean => window.matchMedia?.(ROOM_FOR_ONE).matches ?? false;
 
 /** `sidebar` is the sessions sidebar on the other side. Where there is room for one, it covers this panel's choice while open, and opening this panel closes it. */
@@ -43,7 +44,8 @@ export function useInsightsPanelState(sidebar: { open: boolean; toggle?: () => v
     } catch {
       // Ignore localStorage read failures.
     }
-    return true;
+    // A phone held sideways is as wide as a small desktop, and has no height to spare for less width.
+    return !(window.matchMedia?.(HELD_SIDEWAYS).matches ?? false);
   });
 
   const { open: sidebarOpen, toggle: toggleSidebar } = sidebar;

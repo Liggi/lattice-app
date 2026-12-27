@@ -91,8 +91,8 @@ function threadHasRows(): Promise<void> {
 export const SessionPathContext = createContext<(sessionId: string) => string>((sessionId) => `/c/${sessionId}`);
 
 export interface DepthNavigation {
-  /** Open a worker from its project. */
-  drillIn: (workerId: string) => void;
+  /** Open a worker from its project: as it was last looked at, or on its chat. */
+  drillIn: (workerId: string, open?: 'chat') => void;
   /** Go back from a worker to its project. */
   drillOut: (projectId: string, workerId: string | undefined) => void;
   /** Open a session from a page that is not its project (the Inbox): the whole view slides, nothing is carried. */
@@ -103,12 +103,14 @@ export function useDepthNavigation(): DepthNavigation {
   const navigate = useNavigate();
   const pathOf = useContext(SessionPathContext);
 
-  const drillIn = useCallback((workerId: string) => {
+  const drillIn = useCallback((workerId: string, open?: 'chat') => {
     if (canViewTransition() && !document.querySelector(`${ROW}[${ACTIVE}]`)) {
       // Opened from something other than its row (a report's link): its row travels if one is in sight.
       rowInSight(workerId)?.setAttribute(ACTIVE, '');
     }
-    void runViewTransition('lattice-drill-in', () => { void navigate(pathOf(workerId)); }, threadHasRows).then(clearRowMarks);
+    void runViewTransition('lattice-drill-in', () => {
+      void navigate(pathOf(workerId), open === 'chat' ? { state: { chatFor: workerId } } : undefined);
+    }, threadHasRows).then(clearRowMarks);
   }, [navigate, pathOf]);
 
   const drillOut = useCallback((projectId: string, workerId: string | undefined) => {

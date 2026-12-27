@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import { deriveTrack } from '@/types/project-track.js';
 import { withoutThreadRefs, type ProjectOpenThread, type ProjectState } from '@/types/project-state.js';
-import { threadOfWorker } from '@/types/state-of-play.js';
+import { threadOfWorkerAt } from '@/types/state-of-play.js';
 import type { WorkerCardState } from '@/types/worker-events.js';
 import type { JobProgressKind, JobProjectContext, JobRecord } from '@/types/jobs.js';
 import type { JobProgress } from './job-progress.js';
@@ -287,9 +287,17 @@ function sameOwner(a: JobRecord, b: JobRecord): boolean {
   return Boolean(a.session && b.session && a.session === b.session);
 }
 
-function watchesLocalPid(isWaiting: boolean, pid: number, haystack: string): boolean {
-  if (isWaiting && new RegExp(`\\b${pid}\\b`).test(haystack)) return true;
-  return new RegExp(`(?:\\bpid\\s*[:=]\\s*|--pid[=\\s]|\\bprocess\\s+|\\bkill\\s+-0\\s+|\\bps\\s+[^\\n]*-p\\s*)${pid}\\b`, 'i').test(haystack);
+const ANY_NUMBER = /\b\d+\b/g;
+const NAMED_PID = /(?<=\bpid\s*[:=]\s*|--pid[=\s]|\bprocess\s+|\bkill\s+-0\s+|\bps\s+[^\n]*-p\s*)\d+\b/gi;
+
+/**
+ * The process ids a local job's text says it watches: those written as a
+ * pid and, when it is waiting, any other number too. Read once per job and looked
+ * up per pair. A pattern built and run for every pair of 574 jobs took 0.2 to
+ * 0.3s a request and froze the server for seconds at a time (2026-12-24).
+ */
+function watchedPids(isWaiting: boolean, haystack: string): Set<string> {
+  return new Set([...(haystack.match(NAMED_PID) ?? []), ...(isWaiting ? haystack.match(ANY_NUMBER) ?? [] : [])]);
 }
 
 /**
@@ -299,12 +307,12 @@ function watchesLocalPid(isWaiting: boolean, pid: number, haystack: string): boo
  */
 export function omitLocalPidWatchers(jobs: JobProgress[], readScript: ScriptReader = readScriptFile): JobProgress[] {
   const folded = new Set<JobProgress>();
-  const haystacks = new Map<JobProgress, string>();
-  const haystackOf = (job: JobProgress): string => {
-    let text = haystacks.get(job);
-    if (text === undefined) {
+  const watched = new Map<JobProgress, Set<string>>();
+  const watchedBy = (job: JobProgress): Set<string> => {
+    let pids = watched.get(job);
+    if (pids === undefined) {
       const sourceCmd = job.source?.kind === 'command' ? job.source.command : undefined;
-      text = [
+      const text = [
         job.command,
         sourceCmd,
         job.waiting,
@@ -314,19 +322,20 @@ export function omitLocalPidWatchers(jobs: JobProgress[], readScript: ScriptRead
         ...scriptPaths(job.command).map((p) => readScript(p) ?? ''),
         ...scriptPaths(sourceCmd).map((p) => readScript(p) ?? ''),
       ].filter(Boolean).join('\n').toLowerCase();
-      haystacks.set(job, text);
+      pids = watchedPids(Boolean(job.waiting), text);
+      watched.set(job, pids);
     }
-    return text;
+    return pids;
   };
   const targets = jobs
     .filter((job) => typeof job.pid === 'number' && job.pid > 0)
     .sort((a, b) => a.startedAt - b.startedAt);
   for (const target of targets) {
     if (folded.has(target)) continue;
-    const pid = target.pid!;
+    const pid = String(target.pid);
     for (const local of jobs) {
       if (local === target || folded.has(local) || local.startedAt < target.startedAt) continue;
-      if (!watchesLocalPid(Boolean(local.waiting), pid, haystackOf(local))) continue;
+      if (!watchedBy(local).has(pid)) continue;
       folded.add(local);
     }
   }
@@ -373,6 +382,8 @@ function attachWatchers(remote: JobRecord, matched: JobRecord[]): void {
  * never links two jobs.
  */
 export function foldWatchers(jobs: JobRecord[], readScript: ScriptReader = readScriptFile): JobRecord[] {
+  const services = jobs.filter((job) => job.service);
+  if (services.length > 0) return [...foldWatchers(jobs.filter((job) => !job.service), readScript), ...services];
   const folded = new Set<string>();
   const scriptCache = new Map<string, string[]>();
   const haystacks = new Map<string, string>();
@@ -485,14 +496,23 @@ export function foldWatchers(jobs: JobRecord[], readScript: ScriptReader = readS
   const localTargets = jobs
     .filter((job) => job.provider === 'local' && !folded.has(job.id) && typeof job.pid === 'number' && job.pid > 0)
     .sort((a, b) => a.startedAt - b.startedAt);
+  const watched = new Map<string, Set<string>>();
+  const watchedBy = (local: JobRecord): Set<string> => {
+    let pids = watched.get(local.id);
+    if (pids === undefined) {
+      pids = watchedPids(local.state === 'waiting', haystackOf(local));
+      watched.set(local.id, pids);
+    }
+    return pids;
+  };
   for (const target of localTargets) {
     if (folded.has(target.id)) continue;
-    const pid = target.pid!;
+    const pid = String(target.pid);
     const matched: JobRecord[] = [];
     for (const local of jobs) {
       if (local === target || local.provider !== 'local' || folded.has(local.id)) continue;
       if (local.startedAt < target.startedAt || !sameOwner(target, local)) continue;
-      if (!watchesLocalPid(local.state === 'waiting', pid, haystackOf(local))) continue;
+      if (!watchedBy(local).has(pid)) continue;
       folded.add(local.id);
       matched.push(local);
     }
@@ -543,25 +563,26 @@ export function foldSuperseded(jobs: JobRecord[]): JobRecord[] {
   return jobs.filter((job) => !folded.has(job));
 }
 
+/**
+ * The thread a job was started for: the one its worker was on at the time,
+ * open or closed since. Null when nothing says, as for the coordinator's own
+ * jobs: what the worker or the project has turned to since is not what the job
+ * is for (27 Dec 2026: a tide check still running after its worker went on to
+ * the slipway was shown as slipway work).
+ */
 function threadFor(job: JobRecord, state: ProjectState, workers: WorkerCardState[]): ProjectOpenThread | null {
   const worker = job.worker ?? (job.session && job.session !== job.project?.id ? job.session : null);
-  if (worker) {
-    const card = workers.find((w) => w.worker === worker);
-    const seq = threadOfWorker(card ?? { worker, thread: null, movedOn: false }, state.open);
-    const thread = seq !== null ? state.open.find((t) => t.seq === seq) : undefined;
-    if (thread) return thread;
-  }
-  // A finished job may have served a thread long closed; only a live one is read as serving today's priority.
-  if (!isActiveJobState(job.state)) return null;
-  const priority = state.priority?.thread;
-  return priority != null ? state.open.find((t) => t.seq === priority) ?? null : null;
+  if (!worker) return null;
+  const card = workers.find((w) => w.worker === worker);
+  const seq = threadOfWorkerAt(card ?? { worker, thread: null, movedOn: false }, job.startedAt, state.open);
+  return [...state.open, ...state.closed].find((thread) => thread.seq === seq) ?? null;
 }
 
 /** The thread's own statement of what it is for, as a reason a job runs. */
 export function threadWhy(context: JobProjectContext | null | undefined, state: ProjectState | null): string | null {
   const seq = context?.thread?.seq;
   if (seq == null || !state) return null;
-  const thread = state.open.find((t) => t.seq === seq);
+  const thread = [...state.open, ...state.closed].find((t) => t.seq === seq);
   return thread ? withoutThreadRefs(thread.text).trim() || null : null;
 }
 

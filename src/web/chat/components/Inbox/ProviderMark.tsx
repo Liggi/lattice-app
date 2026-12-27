@@ -36,7 +36,7 @@ export function ProviderMark({ icon, src, size = 20, quiet = false }: { icon: 'f
       data-provider-mark={icon}
       className={`flex shrink-0 items-center justify-center ${radius}`}
       style={quiet
-        ? { width: size, height: size, background: 'rgba(232, 225, 211, 0.13)', boxShadow: 'inset 0 0 0 1px rgba(232, 225, 211, 0.10)', color: 'rgba(232, 225, 211, 0.78)' }
+        ? { width: size, height: size, background: 'rgb(var(--bone-rgb, 232 225 211) / 0.13)', boxShadow: 'inset 0 0 0 1px rgb(var(--bone-rgb, 232 225 211) / 0.10)', color: 'rgb(var(--bone-rgb, 232 225 211) / 0.78)' }
         : { width: size, height: size, background: BONE, color: '#1d1a17' }}
     >
       <Bot size={Math.round(size * 0.7)} strokeWidth={size <= 16 ? 2.1 : 2} />

@@ -124,7 +124,7 @@ export function DefaultModelPicker({ value, endpoints, disabled, onChange }: {
           role="dialog"
           aria-label="Default model for new sessions"
           data-testid="settings-default-model-menu"
-          className="absolute right-0 top-full z-40 mt-2 flex w-[480px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-[14px] border border-white/[0.11] bg-[#191715] shadow-[0_24px_64px_rgba(0,0,0,0.68),0_0_0_1px_rgba(255,255,255,0.03)] max-sm:left-0 max-sm:right-auto max-sm:w-full"
+          className="absolute right-0 top-full z-40 mt-2 flex w-[480px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-[14px] border border-white/[0.11] bg-[var(--color-menu-deep)] shadow-[0_24px_64px_rgba(0,0,0,0.68),0_0_0_1px_rgba(255,255,255,0.03)] max-sm:left-0 max-sm:right-auto max-sm:w-full"
         >
           <div className="flex shrink-0 gap-1 border-b border-white/[0.07] px-2 py-2 sm:px-2.5" role="tablist" aria-label="Providers">
             {tabs.map((tab) => {

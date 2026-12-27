@@ -8,9 +8,11 @@
 .reply-here button { padding: 0 10px; height: 42px; font-weight: 560; color: var(--color-accent); border-radius: 10px; }
 .reply-here button:last-child { margin-right: -10px; }
 .reply-here button:active { background: var(--color-surface-2); }
-.reply-here span, .reply-here .reply-resume { margin-right: auto; }
-.reply-here .reply-resume { margin-left: -10px; }
+.reply-here span { margin-right: auto; }
 .reply-here span { color: var(--color-fg-2); font-size: 13px; }
+/* Over the field: a hint about the last message, and a reply that was begun and left. */
+.reply-over { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 42px; }
+.reply-resume { display: inline-flex; gap: 6px; align-items: center; height: 42px; margin-left: auto; padding: 0 8px; font-size: 14px; font-weight: 560; color: var(--color-accent); border-radius: 10px; }
 .reply-here svg { color: var(--color-accent); flex-shrink: 0; }
 .talk-list[data-choosing] .prose [tabindex] { cursor: pointer; touch-action: manipulation; }
 @media (hover: hover) {

@@ -97,9 +97,8 @@ export function itemOwner(item: InboxItem): ProjectRef | null {
 }
 
 /**
- * A tab's rows as panels, in the feed's own order (newest first). A project
- * holds at most one open question, so rows are not grouped by project; each
- * names its project instead. Priority is one panel; All splits Priority from
+ * A tab's rows as panels, in the feed's own order (newest first). Rows are not
+ * grouped by project; each names its project instead. Priority is one panel; All splits Priority from
  * Earlier. Items from an outside source (a plugin item with a `section`)
  * follow in a panel per source, under its name; when there are any, the
  * unnamed Priority panel is called Your projects. An outside item its

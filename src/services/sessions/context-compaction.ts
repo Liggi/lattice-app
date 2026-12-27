@@ -50,12 +50,14 @@ import {
   CONTEXT_RESTORE_PREFIX,
   SERVER_NOTE_END,
   SERVER_NOTE_PREFIX,
+  compactWorkerList,
   foldWorkerStates,
+  settledWorkersNote,
   stripWorkerQuestionMarker,
-  type WorkerEventLike,
   type WorkerReportedData,
   type WorkerState,
 } from '../../types/worker-events.js';
+import { isSettledWorker } from './worker-auto-archive.js';
 import { markWorkedSinceReport, readWorkerStates } from './worker-events.js';
 import { userName } from '../user-profile.js';
 
@@ -267,18 +269,32 @@ function describeWorker(state: WorkerState, lastReport: string | null, cli: stri
 /**
  * The coordinator's workers as text, from its own log: who, the task, and
  * where each stands. Read by the restore block.
+ *
+ * Workers that are history (`isSettledWorker`) are counted, not listed, unless
+ * they are among the most recent. One project's restores had grown to 63,000
+ * characters of roster, 149 of its 153 workers already archived when it was
+ * sent (2026-12-24).
  */
-export function renderWorkerRoster(events: readonly WorkerEventLike[], cli: string): string {
-  const lastReports = new Map<string, string>();
+function renderWorkerRoster(conversationId: string, events: readonly RawEvent[], cli: string): string {
+  const latest = new Map<string, { seq: number; report: string | null }>();
   for (const event of events) {
-    if (event.type !== 'worker:reported') continue;
+    if (event.type !== 'worker:reported' && event.type !== 'worker:asked') continue;
     const data = event.data as WorkerReportedData;
-    if (data?.worker) lastReports.set(data.worker, data.text);
+    if (!data?.worker) continue;
+    latest.set(data.worker, {
+      seq: event.seq,
+      report: event.type === 'worker:reported' ? data.text : latest.get(data.worker)?.report ?? null,
+    });
   }
   const workers = markWorkedSinceReport(foldWorkerStates(events));
   if (workers.length === 0) return 'You have not dispatched any workers in this conversation.';
-  return ['Your workers, from the server\'s record of this conversation (dispatch order):',
-    ...workers.map((state) => describeWorker(state, lastReports.get(state.worker) ?? null, cli)),
+  const project = foldProjectState(events);
+  const listed = compactWorkerList(workers, (state) => isSettledWorker(state, latest.get(state.worker)?.seq ?? null, project));
+  const note = settledWorkersNote(workers.length - listed.length, `${cli} session workers ${conversationId} --all`);
+  return [
+    'Your workers, from the server\'s record of this conversation (dispatch order):',
+    ...listed.map((state) => describeWorker(state, latest.get(state.worker)?.report ?? null, cli)),
+    ...(note ? [`${note} \`${cli} session transcript <worker> --last 2\` reads what one last reported.`] : []),
   ].join('\n');
 }
 
@@ -315,7 +331,7 @@ function buildCoordinatorRestoreBlock(
     readsImages: sessionReadsImages(ConversationService.getInstance().getLatestSegment(conversationId)?.model),
     profile: profileForRecorded(ConversationService.getInstance().getProfile(conversationId), coordinatorProfileSettings()),
   });
-  const roster = renderWorkerRoster(events, cli);
+  const roster = renderWorkerRoster(conversationId, events, cli);
 
   // The project state is not here. It follows in its own block, written by
   // `project-orientation.ts`, which the compaction is one of the reasons for

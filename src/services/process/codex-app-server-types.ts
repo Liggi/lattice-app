@@ -85,7 +85,13 @@ export interface CodexLocalImageUserInput {
   detail?: 'auto' | 'low' | 'high' | 'original' | null;
 }
 
-export type CodexUserInput = CodexTextUserInput | CodexImageUserInput | CodexLocalImageUserInput;
+export interface CodexSkillUserInput {
+  type: 'skill';
+  name: string;
+  path: string;
+}
+
+export type CodexUserInput = CodexTextUserInput | CodexImageUserInput | CodexLocalImageUserInput | CodexSkillUserInput;
 
 export type CodexRequestId = string | number;
 
@@ -188,7 +194,10 @@ export interface CodexThreadTokenUsage {
 export interface CodexTokenUsageBreakdown {
   totalTokens?: number;
   inputTokens?: number;
+  /** The part of inputTokens read from the cache. */
   cachedInputTokens?: number;
+  /** The part of inputTokens written to the cache. */
+  cacheWriteInputTokens?: number;
   outputTokens?: number;
   reasoningOutputTokens?: number;
 }

@@ -64,7 +64,7 @@ const mobileSafeAreaInsetsStyle: React.CSSProperties = {
 
 /**
  * The chat's running jobs, at the top of its panel: the same rows a project's
- * Running list draws, with the count, a progress strip and when each will end
+ * Running list draws, with its sheets, the count and when each will end
  * or that it is stuck. Nothing when no job is running.
  */
 function RunningJobs({ jobs, onOpenJob }: { jobs: JobProgress[]; onOpenJob?: (jobId: string) => void }) {

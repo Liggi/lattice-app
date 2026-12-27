@@ -182,6 +182,8 @@ export class CodexAppServerClient extends EventEmitter {
     // or removing a key never moves an existing conversation to another account.
     const resumed = await this.rpc<CodexThreadResumeResponse>('thread/resume', {
       threadId,
+      // The adapter reads only thread metadata. Codex keeps the history for the next turn.
+      excludeTurns: true,
       model: options.model,
       cwd: options.cwd,
       approvalPolicy: CODEX_APPROVAL_POLICY,
@@ -320,7 +322,7 @@ export class CodexAppServerClient extends EventEmitter {
   private async startAndInitialize(): Promise<void> {
     const env = agentEnv();
     delete env.OPENAI_API_KEY;
-    const apiKey = ConfigService.getInstance().getConfig().openai?.apiKey;
+    const apiKey = ConfigService.getInstance().getConfig().openai?.apiKey?.trim();
     if (apiKey) env[API_KEY_ENV] = apiKey;
 
     this.child = spawn('codex', [
@@ -332,6 +334,10 @@ export class CodexAppServerClient extends EventEmitter {
     ], {
       cwd: this.cwd,
       env,
+      // A terminal restart sends SIGINT to Lattice's whole foreground group. If Codex
+      // receives it too, its exit handler writes a failed turn:end during shutdown
+      // and the next boot sees an idle turn. Keep the pipes and own shutdown ourselves.
+      detached: process.platform !== 'win32',
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 

@@ -38,6 +38,8 @@ const DESCRIPTIONS: Record<GenerationFeature, string> = {
   workerActivity: 'worker activity lines',
   workerReportSummary: 'worker report summaries',
   projectName: 'project names',
+  noteGists: 'what characters’ notes come to',
+  journal: 'characters’ journals',
   questionCheck: 'question checks',
 };
 

@@ -132,7 +132,7 @@ describe('pluginInboxItem', () => {
 
   it('counts a plugin\'s Priority items in the feed\'s Priority count, which the sidebar and Work tab show', () => {
     const feed = buildInboxFeed({
-      now: NOW, conversations: [], openDecision: () => null, project: () => null, workers: () => [], failure: () => null, shipping: () => null,
+      now: NOW, conversations: [], openDecisions: () => [], project: () => null, workers: () => [], failure: () => null, shipping: () => null,
       pluginItems: [pluginInboxItem('taskboard-inbox', fleetTask), pluginInboxItem('reminders', { ...checkIn, priority: false })],
     });
     expect(feed.priorityCount).toBe(1);

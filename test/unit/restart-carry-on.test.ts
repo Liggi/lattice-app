@@ -16,6 +16,9 @@ const drained = vi.hoisted(() => [] as string[]);
 vi.mock('../../src/harness/setup.js', () => ({
   getHarnessSessionManager: () => ({ getLog: (id: string) => ({ all: () => logs.get(id) ?? [] }) }),
 }));
+vi.mock('../../src/services/infrastructure/config-service.js', () => ({
+  ConfigService: { getInstance: () => ({ getConfig: () => ({ server: { host: '127.0.0.1', port: 3999 } }) }) },
+}));
 vi.mock('../../src/services/sessions/session-inbox.js', () => ({
   enqueueInboxItem: (input: Record<string, unknown>) => { enqueued.push(input); return 'row'; },
   drainInbox: async (id: string) => { drained.push(id); },
@@ -62,6 +65,32 @@ describe('carrying sessions on after a daemon restart', () => {
     await carryOnAfterDaemonReconnect();
     expect(drained).toHaveLength(4);
     expect(enqueued).toHaveLength(2);
+  });
+
+  it('says what was lost with a /compact, and carries on a turn that began after an earlier one', async () => {
+    const compact = { text: '/compact', source: 'command' };
+    const lost = [{ taskId: 'b1', taskType: 'local_bash', description: 'Sleep' }];
+    const after = (id: string) => [
+      ev(id, 1, 'run:start'), ev(id, 2, 'content'), ev(id, 3, 'turn:end'), ev(id, 4, 'input:sent', compact), ev(id, 5, 'context:compaction', { phase: 'started' }),
+    ];
+    lose('conv-compact', after('conv-compact'));
+    lose('conv-lost', after('conv-lost'), lost);
+    lose('conv-woken', [
+      ...after('conv-woken'), ev('conv-woken', 6, 'context:compaction', { phase: 'completed' }), ev('conv-woken', 7, 'turn:end', { compact: true, trigger: 'manual' }),
+      ev('conv-woken', 8, 'content'), ev('conv-woken', 9, 'context:compaction', { phase: 'started' }),
+    ]);
+
+    expect(enqueued.map((e) => e.sessionId)).toEqual(['conv-lost', 'conv-woken']);
+    expect(String(enqueued[0].text)).toContain('while you were waiting on background tasks');
+    expect(String(enqueued[0].text)).toContain('"Sleep" (b1)');
+    expect(String(enqueued[1].text)).toContain('that turn was cut off');
+
+    const order: string[] = [];
+    vi.stubGlobal('fetch', async (url: string) => { order.push(url.split('/').at(-2)!); expect(drained).toHaveLength(0); return new Response('{"ok":true}'); });
+    await carryOnAfterDaemonReconnect();
+    vi.unstubAllGlobals();
+    expect(order).toEqual(['conv-compact', 'conv-lost', 'conv-woken']);
+    expect(drained).toEqual(['conv-compact', 'conv-lost', 'conv-woken']);
   });
 
   it('ignores the boot sweep\'s own process_lost and other run:end reasons', async () => {

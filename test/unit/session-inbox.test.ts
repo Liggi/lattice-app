@@ -104,7 +104,7 @@ describe('composeInboxInput', () => {
       row({ id: 'b', source: 'worker-report', worker: 'conv-w', worker_model: 'claude-opus-5', text: 'Fixed it.', created_at: '2026-09-20T10:05:00.000Z' }),
       row({ id: 'c', text: 'second', created_at: '2026-09-20T10:06:00.000Z' }),
     ], 'lattice');
-    expect(out).toMatch(/^\[From the server: 3 items arrived while you were busy, oldest first\.\]\n\[End of server note\]\n/);
+    expect(out).toMatch(/^\[From the server: 3 unread items, oldest first\.\]\n\[End of server note\]\n/);
     expect(out.indexOf('[From the user · ')).toBeLessThan(out.indexOf('[Report from worker conv-w · claude-opus-5 · '));
     expect(out.indexOf('Fixed it.')).toBeLessThan(out.indexOf('second'));
     expect(out).not.toContain('may have reached you');
@@ -112,9 +112,9 @@ describe('composeInboxInput', () => {
 
   it('says an item may have been seen when a drain reached a send before', () => {
     expect(inbox.composeInboxInput([row({ attempts: 1 })], 'lattice'))
-      .toMatch(/^\[From the server: this message may have reached you before the server restarted; check your last turn/);
+      .toMatch(/^\[From the server: this message may have reached you already; check your last turn/);
     expect(inbox.composeInboxInput([row({ id: 'a' }), row({ id: 'b', attempts: 1 })], 'lattice'))
-      .toContain('Some may have reached you before the server restarted');
+      .toContain('Some may have reached you already');
   });
 });
 
@@ -139,7 +139,7 @@ describe('drainInbox', () => {
     expect(calls[0].url).toBe('http://127.0.0.1:3999/api/harness/conv-c/send');
     expect(calls[0].body.inboxIds).toEqual([a, b]);
     expect(calls[0].body.model).toBe('gpt-5.5');
-    expect(calls[0].body.input).toContain('2 items arrived');
+    expect(calls[0].body.input).toContain('2 unread items');
     expect(inbox.hasUnreadInboxItems('conv-c')).toBe(false);
     expect(inbox.getInboxItem(a)).toMatchObject({ read_seq: 77, attempts: 1 });
   });
@@ -172,6 +172,19 @@ describe('drainInbox', () => {
 });
 
 describe('retry circuit', () => {
+  it('keeps a queued drain from sending after the circuit opens', async () => {
+    const send = vi.fn();
+    vi.stubGlobal('fetch', send);
+    inbox.enqueueInboxItem({ sessionId: 'conv-c', source: 'user', text: 'one' });
+    const admission = await admitTurn('conv-c', 'drain');
+    const queued = inbox.drainInbox('conv-c');
+    for (let i = 0; i < 3; i++) inbox.drainAfterRunFailure('conv-c', 'timeout');
+    admission.release();
+    await queued;
+    expect(send).not.toHaveBeenCalled();
+    expect(inbox.unreadInboxItems('conv-c')).toHaveLength(1);
+  });
+
   it('backs off after a run failure, stops draining once three failures open the circuit, and Retry drains once', async () => {
     vi.useFakeTimers();
     try {
@@ -293,7 +306,7 @@ describe('/send inbox branch', () => {
     const { app, send } = build({ provider: 'codex', status: 'idle' });
     const res = await request(app).post('/api/harness/conv-c/send').send({ input: 'batch', inboxIds: ['x', 'y'], admission: admission.id });
     expect(res.status).toBe(200);
-    expect(send).toHaveBeenCalledWith('conv-c', 'batch', undefined);
+    expect(send).toHaveBeenCalledWith('conv-c', 'batch', { skillRequests: [] });
     expect(appended).toEqual([{ sessionId: 'conv-c', type: 'input:read', data: { ids: ['x', 'y'] } }]);
     expect(res.body.readSeq).toBe(nextSeq);
     admission.release();
@@ -456,5 +469,22 @@ describe('migration from the two old queues', () => {
       DatabaseProvider.resetInstance();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('when a coordinator was told a job stalled or failed', () => {
+  it('finds the newest notice for that job alone, by index', async () => {
+    const { jobNoticeAt } = await import('../../src/services/sessions/job-stall-watch.js');
+    const before = Date.now() - 1000;
+    const notice = (deliveryId: string) => inbox.enqueueInboxItem({ sessionId: 'conv-coordinator', source: 'agent', sender: 'the server', text: 'notice', deliveryId });
+    notice('job-failed:conv-worker:100% of rows_2:5');
+    expect(jobNoticeAt('conv-worker', '100% of rows_2', before)).toBeGreaterThan(before);
+    expect(jobNoticeAt('conv-worker', '100% of rows_2', Date.now() + 1000)).toBeNull();
+    expect(jobNoticeAt('conv-worker', '100% of rows', before)).toBeNull();
+    expect(jobNoticeAt('conv-worker', '100% of rowsX2', before)).toBeNull();
+    const plan = DatabaseProvider.getInstance().getDb()
+      .prepare('EXPLAIN QUERY PLAN SELECT MAX(created_at) FROM session_inbox WHERE delivery_id >= ? AND delivery_id < ? AND created_at >= ?')
+      .all('a:', 'a;', '') as Array<{ detail: string }>;
+    expect(plan.map((step) => step.detail).join()).toContain('idx_session_inbox_delivery_time');
   });
 });

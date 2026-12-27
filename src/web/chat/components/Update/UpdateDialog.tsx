@@ -9,6 +9,7 @@ import { api } from '../../services/api';
 import { markdownComponents } from '../MessageList/MessageItem';
 import { PRIMARY_BTN, QUIET_BTN } from '../Feedback/FeedbackCheck';
 import { updateStatusQueryKey } from '../../hooks/useUpdateStatus';
+import { reloadForUpdate } from '../../../stale-build-reload';
 import type { UpdateStatus } from '@/types/update';
 
 const POLL_MS = 1_000;
@@ -67,7 +68,7 @@ export function UpdateDialog({ status: initial, onClose }: UpdateDialogProps): J
       const next = await pollStatus();
       if (cancelled) return;
       if (next && next.current === target) {
-        window.location.reload();
+        reloadForUpdate();
         return;
       }
       if (next) setStatus(next);

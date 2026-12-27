@@ -10,7 +10,7 @@ const camp: Place = { country: 'maple', dweller: 'fox', crew: 0, near: { look: 0
 const host = (over: Partial<Member> = {}): Member => ({ who: 0, place: 0, bearing: 'resting', habit: 'juggle', animal: 'fox', ...over });
 const settled = (moon: boolean, phone: boolean, place: Place, member = host()): Company => {
   const company = createCompany(groundFor(moon, phone, place));
-  company.update([member], 0, true, false);
+  company.update([member], 0, true);
   return company;
 };
 const views = [[false, true], [false, false], [true, true], [true, false]] as const;
@@ -58,7 +58,7 @@ describe('what somebody carries', () => {
     const working = host({ bearing: 'working', activity: 'make', carries: ['casebook', 'checklist'], consulted: { at: 1, uses: 'casebook' } }), company = settled(false, true, project(), working);
     // It was before anybody looked.
     expect(new Set(uses(company, 0))).toEqual(new Set([undefined]));
-    company.update([{ ...working, consulted: { at: 2, uses: 'checklist' } }], 60, false, false);
+    company.update([{ ...working, consulted: { at: 2, uses: 'checklist' } }], 60, false);
     const seen = uses(company, 60);
     expect(new Set(seen)).toEqual(new Set([undefined, 'checklist']));
     expect(seen.slice(seen.lastIndexOf('checklist') + 1).length).toBeGreaterThan(60);
@@ -66,7 +66,7 @@ describe('what somebody carries', () => {
 
   it('is taken out in turn in a quiet moment, by a worker too', () => {
     const company = createCompany(groundFor(false, true, project()));
-    company.update([host({ bearing: 'working' }), { who: 3, place: 3, bearing: 'resting', carries: ['sketchbook', 'album'] }], 0, true, true);
+    company.update([host({ bearing: 'working' }), { who: 3, place: 3, bearing: 'resting', carries: ['sketchbook', 'album'] }], 0, true);
     expect(new Set([...uses(company, 0, 3), ...uses(company, 60, 3), ...uses(company, 120, 3)])).toEqual(new Set([undefined, 'sketchbook', 'album']));
   });
 });

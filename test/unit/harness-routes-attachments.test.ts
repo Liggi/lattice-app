@@ -98,6 +98,7 @@ describe('harness routes — attachments', () => {
     expect(send).toHaveBeenCalledWith('conv-abc', 'switch', {
       model: 'gpt-5.6-terra',
       reasoningEffort: 'ultra',
+      skillRequests: [],
     });
   });
 

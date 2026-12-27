@@ -60,6 +60,7 @@
 import type { SessionManager } from '@liggi/agent-ui-harness/server';
 import { type LostTask, type RunEndData, type SessionEvent } from '@liggi/agent-ui-harness/protocol';
 import type { SqliteEventStorageAdapter } from './sqlite-event-storage.js';
+import { startupStep } from '../server/startup-timing.js';
 import { createLogger } from '../services/infrastructure/logger.js';
 import { noteCompactionCutOff, queueCarryOnNote, shouldCarryOn } from '../services/sessions/restart-carry-on.js';
 
@@ -82,9 +83,10 @@ export { RESTART_NOTE_SENDER } from '../services/sessions/restart-carry-on.js';
 function closeSessionsWithLostTasks(
   sessionManager: SessionManager,
   storage: SqliteEventStorageAdapter,
+  unfinished: ReturnType<SqliteEventStorageAdapter['listUnfinishedTasks']>,
 ): { closed: Map<string, LostTask[]>; errors: number } {
   const bySession = new Map<string, { runId: string; tasks: LostTask[] }>();
-  for (const row of storage.listUnfinishedTasks()) {
+  for (const row of unfinished) {
     const entry = bySession.get(row.sessionId) ?? { runId: row.runId, tasks: [] };
     entry.tasks.push(row.task);
     bySession.set(row.sessionId, entry);
@@ -143,14 +145,16 @@ export function runStartupRecoverySweep(
   const before = new Map<string, { events: SessionEvent[]; lastAt: number }>();
   try {
     const nonTerminal = storage.listSessionsWithNonTerminalTail();
-    const withTasks = storage.listUnfinishedTasks().map((row) => row.sessionId);
-    for (const sessionId of new Set([...nonTerminal, ...withTasks])) {
+    // Read once: only this server writes to these logs, and nothing else runs
+    // until the sweep returns.
+    const unfinished = storage.listUnfinishedTasks();
+    for (const sessionId of new Set([...nonTerminal, ...unfinished.map((row) => row.sessionId)])) {
       if (sessionManager.hasSession(sessionId)) continue;
       // The same window the harness derives from when it decides to close a session.
       const tail = storage.read(sessionId, { beforeSeq: Number.MAX_SAFE_INTEGER, limit: 50 });
       if (tail.length > 0) before.set(sessionId, { events: tail, lastAt: tail[tail.length - 1].timestamp });
     }
-    const lost = closeSessionsWithLostTasks(sessionManager, storage);
+    const lost = closeSessionsWithLostTasks(sessionManager, storage, unfinished);
     lostTasks = lost.closed;
     result.lostTaskSessions = lost.closed.size;
     result.errors += lost.errors;
@@ -161,6 +165,7 @@ export function runStartupRecoverySweep(
     return result;
   }
 
+  startupStep('findInterrupted');
   result.candidatesFound = candidates.length;
 
   if (candidates.length === 0) {

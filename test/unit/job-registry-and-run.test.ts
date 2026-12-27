@@ -3,13 +3,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { LatticeJobProvider } from '@liggi/lattice-plugin-kit';
-import { JobProgressStore } from '../../src/services/sessions/job-progress';
+import { endedAt as endedAtOf, EXIT_UNKNOWN_REASON, JobProgressStore } from '../../src/services/sessions/job-progress';
 import { JobWatch } from '../../src/services/sessions/job-watch';
+import { tellSessionsOfEndedJobs } from '../../src/services/sessions/job-ended-notice';
+import { unhandledFailures } from '../../src/services/sessions/job-stall-watch';
 import { collectJobsFeed, decodeLocalJobId, encodeLocalJobId, mapLocalJob } from '../../src/services/sessions/job-registry';
-import { readAppendedEvents } from '../../src/cli/run-command';
+import { readAppendedEvents, serviceFlagProblem } from '../../src/cli/run-command';
+import { needsLook } from '../../src/types/job-stall';
 import { filterJobs, formatJobDetail, formatJobsList, resolveJobMatch } from '../../src/cli/jobs-command';
 import type { JobRecord, JobsFeedResponse } from '../../src/types/jobs';
-import { jobLabelProblem, MAX_JOB_LABEL } from '../../src/types/jobs';
+import { isWork, jobLabelProblem, MAX_JOB_LABEL } from '../../src/types/jobs';
 
 const MIN = 60_000;
 
@@ -231,6 +234,58 @@ describe('unified JobRegistry feed', () => {
     expect(feed.activeCount).toBe(3);
   });
 
+  it('keeps a service apart from the work: listed, stoppable, never stuck, never counted', async () => {
+    const store = new JobProgressStore(path.join(tmpDir(), 'jobs.json'));
+    const now = 1_700_000_000_000;
+    store.start({ session: 'conv-s', label: 'Website preview', source: { kind: 'events' }, total: 0, managed: true, pid: process.pid, command: 'python3 -m http.server 4186', service: true, waiting: 'visits' }, 0, now - 6 * 60 * MIN);
+    const raw = store.all(now)[0];
+    expect(raw.waiting).toBeUndefined();
+    expect(needsLook(raw, now)).toBe(false);
+
+    const alone = await collectJobsFeed({ localJobs: store.all(now), providers: [], resolveProject: () => ({ id: 'conv-p', name: 'P' }), now });
+    const service = alone.jobs[0];
+    expect(service).toMatchObject({ service: true, state: 'working', stateReason: null, canStop: true });
+    expect(isWork(service)).toBe(false);
+    expect(alone.activeCount).toBe(0);
+    expect(alone.stalledCount).toBe(0);
+
+    store.start({ session: 'conv-s', label: 'Site build', source: { kind: 'events' }, total: 0, managed: true, pid: process.pid, command: 'pnpm build' }, 0, now - MIN);
+    const withWork = await collectJobsFeed({ localJobs: store.all(now), providers: [], resolveProject: () => null, now });
+    expect(withWork.activeCount).toBe(1);
+
+    expect(() => store.start({ session: 'conv-s', label: 'Counted', source: { kind: 'events' }, total: 10, managed: true, service: true }, 0, now)).toThrow(/nothing to count/);
+  });
+
+  it('moves a running server to Services without restarting it, and refuses counted work', () => {
+    const store = new JobProgressStore(path.join(tmpDir(), 'jobs.json'));
+    const now = 1_700_000_000_000;
+    store.start({ session: 'conv-s', label: 'Private preview', source: { kind: 'events' }, total: 0, managed: true, pid: process.pid, waiting: 'Private preview visits' }, 0, now - 60 * MIN);
+    expect(mapLocalJob(store.all(now)[0], now, () => null).state).toBe('waiting');
+
+    const moved = store.markService('conv-s', 'Private preview', now);
+    expect(moved).toMatchObject({ service: true, pid: process.pid, startedAt: now - 60 * MIN });
+    expect(moved.waiting).toBeUndefined();
+    expect(endedAtOf(moved)).toBeUndefined();
+    const later = store.update('conv-s', 'Private preview', { logTail: ['GET / 200'], outputAt: now + MIN }, now + MIN)!;
+    expect(later.service).toBe(true);
+    expect(mapLocalJob(later, now + MIN, () => null)).toMatchObject({ service: true, state: 'working' });
+
+    store.start({ session: 'conv-s', label: 'Scored', source: { kind: 'events' }, total: 50, managed: true, pid: process.pid }, 0, now);
+    expect(() => store.markService('conv-s', 'Scored', now)).toThrow(/can't be a service/);
+    expect(() => store.markService('conv-s', 'Nothing', now)).toThrow(/No job/);
+  });
+
+  it('stops a service through the same Stop as any job', async () => {
+    const store = new JobProgressStore(path.join(tmpDir(), 'jobs.json'));
+    const watch = new JobWatch({ store, alive: () => true, liveWatch: false });
+    await watch.start({ session: 'conv-s', label: 'Docs preview', managed: true, pid: 999998, pgid: 999998, service: true }, 1_000);
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    const stopped = watch.stopJob('conv-s', 'Docs preview', 'Stopped from Jobs', 5_000);
+    expect(killSpy).toHaveBeenCalledWith(-999998, 'SIGTERM');
+    killSpy.mockRestore();
+    expect(mapLocalJob(stopped, 5_000, () => null)).toMatchObject({ state: 'cancelled', service: true, canStop: false });
+  });
+
   it('sets a running job\'s title without moving its progress, and later updates keep it', () => {
     const store = new JobProgressStore(path.join(tmpDir(), 'jobs.json'));
     const now = 1_700_000_000_000;
@@ -380,6 +435,55 @@ describe('lattice jobs CLI helpers', () => {
     expect(detailText).toContain('Command:    python3 backfill.py');
     expect(detailText).toContain('Recent output (last 2 of 2 captured lines):');
     expect(detailText).toContain('  line 2');
+  });
+});
+
+describe('lattice run --service', () => {
+  it('refuses the flags that count or wait, and names them', () => {
+    expect(serviceFlagProblem({ '--session': 'conv-a' })).toBeNull();
+    expect(serviceFlagProblem({ '--why': 'review' })).toBeNull();
+    const problem = serviceFlagProblem({ '--total': '10', '--waiting': 'visits' });
+    expect(problem).toContain('--total, --waiting');
+  });
+});
+
+describe('a job its session left running', () => {
+  function told() {
+    const file = path.join(tmpDir(), 'jobs.json');
+    const store = new JobProgressStore(file);
+    const sent: { session: string; text: string; id: string }[] = [];
+    const send = (session: string, text: string, id: string) => { sent.push({ session, text, id }); };
+    const start = (label: string, background?: string) => store.start({ session: 'conv-a', label, source: { kind: 'events' }, total: 0, managed: true, ...(background && { background }) }, 0);
+    return { file, store, sent, send, start };
+  }
+
+  it('is told of by a message, whichever way it ends, and no other job is', () => {
+    const { store, sent, send, start } = told();
+    tellSessionsOfEndedJobs(store, send);
+    start('Passes', '/tmp/a.log');
+    start('Fails', '/tmp/b.log');
+    start('Is stopped', '/tmp/c.log');
+    start('In the foreground');
+    expect(sent).toEqual([]);
+    store.finish('conv-a', 'Passes', { exitCode: 0, done: 80, total: 80 });
+    store.finish('conv-a', 'Fails', { exitCode: 1, done: 80, total: 80, failedCount: 2, logTail: ['2 failed', '78 passed'] });
+    store.stop('conv-a', 'Is stopped', 'Not needed');
+    store.finish('conv-a', 'In the foreground', { exitCode: 1 });
+    expect(sent.map(({ session, text }) => [session, text.split('\n')])).toEqual([
+      ['conv-a', ['"Passes", which you started in the background, passed (exit code 0), 80 of 80 done.', 'Everything it printed: /tmp/a.log']],
+      ['conv-a', ['"Fails", which you started in the background, ended: Exited with code 1, 80 of 80 done, 2 failed.', 'Its last lines:', '```', '2 failed', '78 passed', '```', 'Everything it printed: /tmp/b.log']],
+      ['conv-a', ['"Is stopped", which you started in the background, ended: Not needed.', 'Everything it printed: /tmp/c.log']],
+    ]);
+    // Its coordinator is told only of the failure no message went out for.
+    expect(unhandledFailures(store.all(), Date.now()).map((job) => job.label)).toEqual(['In the foreground']);
+  });
+
+  it('is told of when the server is back, if it ended while there was none', () => {
+    const { file, store, sent, send, start } = told();
+    start('Ended meanwhile', '/tmp/a.log');
+    store.finish('conv-a', 'Ended meanwhile', { exitCode: 0 });
+    tellSessionsOfEndedJobs(new JobProgressStore(file), send);
+    expect(sent).toHaveLength(1);
   });
 });
 

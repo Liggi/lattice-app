@@ -38,7 +38,8 @@ export interface RetryCircuitOptions {
 }
 
 export const DEFAULT_RETRY_CIRCUIT: RetryCircuitOptions = {
-  windowMs: 2 * 60_000,
+  // Keep three 185s startup timeouts and their retry delays in the same window.
+  windowMs: 10 * 60_000,
   tripAfter: 3,
   backoffMs: [2_000, 6_000],
 };

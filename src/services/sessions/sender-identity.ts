@@ -70,17 +70,36 @@ function dispatchedTasks(senders: readonly string[]): Map<string, string> {
   return tasks;
 }
 
+interface Dispatch { worker: string | null; task: string | null; at: number }
+/** Every dispatch read so far, by where it is. An event never changes, so only new ones are read. */
+let dispatches: { db: Database.Database; read: Map<string, Dispatch> } | null = null;
+const DISPATCHED = `type IN ('worker:started', 'worker:reassigned')`;
+
+/** Where every dispatch is, oldest first. The index alone answers this. */
+const dispatchPlaces = (database: Database.Database): Array<{ session: string; seq: number }> =>
+  database.prepare(`SELECT session_id AS session, seq FROM harness_events WHERE ${DISPATCHED} ORDER BY seq ASC`).all() as Array<{ session: string; seq: number }>;
+
+/** Reads those not read yet, some at a time. After a restart that is all of them, and in one go it held the server for 1.3 seconds (6,664 dispatches, 26 December 2026). */
+export function* readAssignments(places = dispatchPlaces(db())): Generator<void> {
+  const database = db();
+  if (dispatches?.db !== database) dispatches = { db: database, read: new Map() };
+  const { read } = dispatches, one = database.prepare(`SELECT json_extract(data, '$.worker') AS worker, json_extract(data, '$.task') AS task, timestamp AS at FROM harness_events WHERE session_id = ? AND seq = ?`);
+  let n = 0;
+  for (const { session, seq } of places) {
+    const key = `${session} ${seq}`;
+    if (read.has(key)) continue;
+    read.set(key, one.get(session, seq) as Dispatch);
+    if ((n += 1) % 100 === 0) yield;
+  }
+}
+
 function readDispatches(): NonNullable<typeof dispatchCache> {
   const database = db();
-  const { count } = database.prepare(
-    `SELECT COUNT(*) AS count FROM harness_events WHERE type IN ('worker:started', 'worker:reassigned')`,
-  ).get() as { count: number };
+  const { count } = database.prepare(`SELECT COUNT(*) AS count FROM harness_events WHERE ${DISPATCHED}`).get() as { count: number };
   if (dispatchCache?.db !== database || dispatchCache.count !== count) {
-    const rows = database.prepare(
-      `SELECT json_extract(data, '$.worker') AS worker, json_extract(data, '$.task') AS task, timestamp AS at FROM harness_events
-        WHERE type IN ('worker:started', 'worker:reassigned')
-        ORDER BY seq ASC`,
-    ).all() as Array<{ worker: string | null; task: string | null; at: number }>;
+    const places = dispatchPlaces(database);
+    for (const _ of readAssignments(places));
+    const rows = places.map(({ session, seq }) => dispatches!.read.get(`${session} ${seq}`)!);
     const latest = new Map<string, string | null>();
     const history = new Map<string, Array<{ at: number; task: string }>>();
     for (const row of rows) {

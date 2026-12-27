@@ -1,4 +1,5 @@
 import React from 'react';
+import { ink } from '../../../utils/ink.js';
 
 /**
  * Linear's status and priority glyphs, redrawn as SVG.
@@ -137,7 +138,7 @@ export function LinearLabel({ name, color }: { name: string; color?: string }): 
   return (
     <span
       className="inline-flex items-center gap-1 rounded-full px-2 py-[1px] text-[11px] whitespace-nowrap"
-      style={{ backgroundColor: `${c}1F`, color: c, border: `1px solid ${c}33` }}
+      style={{ backgroundColor: `${c}1F`, color: ink(c), border: `1px solid ${c}33` }}
     >
       <span className="inline-block rounded-full" style={{ width: 5, height: 5, backgroundColor: c }} />
       {name}

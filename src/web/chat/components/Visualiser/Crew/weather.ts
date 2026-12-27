@@ -46,14 +46,16 @@ function pools(layout:Layout){
     light(glow,phone?108:262,phone?196:188,phone?86:130,56,moon?'#8fb8ff':gold,.3)
   }else if(moon){
     // The sun catches the silver tops. The crew work in the long shadow
-    // below the concourse. A pool of light escapes from the airlock.
-    const x=phone?47:242,y=phone?116:117
-    poly('#16153d46',-44,y+5,x+63,y+3,x+36,y+42,-30,y+53)
-    poly('#fc965634',x-10,y-8,x+10,y-8,x+25,y+24,x+6,y+33,x-36,y+29)
-    streak(p,x-5,y+3,21,25)
-    light(glow,x,y-9,56,52,orange,.45)
-    light(glow,x+20,y-59,75,44,'#71c5ff',.22)
-    light(glow,x-4,y-30,62,21,'#ff9a51',.20)
+    // below the concourse. A pool of light escapes from the airlock, where there is one.
+    if(!dress?.country){
+      const x=phone?47:242,y=phone?116:117
+      poly('#16153d46',-44,y+5,x+63,y+3,x+36,y+42,-30,y+53)
+      poly('#fc965634',x-10,y-8,x+10,y-8,x+25,y+24,x+6,y+33,x-36,y+29)
+      streak(p,x-5,y+3,21,25)
+      light(glow,x,y-9,56,52,orange,.45)
+      light(glow,x+20,y-59,75,44,'#71c5ff',.22)
+      light(glow,x-4,y-30,62,21,'#ff9a51',.20)
+    }
     light(glow,phone?92:372,35,122,44,'#ff7988',.32)
     light(glow,phone?124:117,7,64,50,'#af81ff',.21)
     light(glow,phone?231:517,48,65,43,'#ff9286',.28)

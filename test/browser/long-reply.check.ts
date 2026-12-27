@@ -115,7 +115,8 @@ for (const world of worlds) test(`${world}: the first sentence of it is quoted f
   await list.evaluate((it) => { it.dispatchEvent(new Event('touchmove', { bubbles: true })); });
   await line.getByText(FIRST).evaluate((it) => { it.scrollIntoView({ block: 'center' }); });
   const press = (it: ReturnType<Page['locator']>): Promise<void> => (isMobile ? it.tap() : it.click());
-  await press(talk.getByRole('button', { name: /^(New reply|Reply)$/ }));
+  await press(talk.getByRole('textbox', { name: /^Reply to / }));
+  await press(talk.getByRole('button', { name: 'Quote a sentence' }));
   await press(line.getByText(FIRST));
   await expect(page.locator('.reply-quote > span')).toHaveText(`“${FIRST}”`);
   const box = page.locator('[data-composer-box] [role=textbox]');

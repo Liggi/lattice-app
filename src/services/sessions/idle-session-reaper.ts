@@ -23,7 +23,8 @@
  * every session is in after a server restart, and the next message resumes the
  * conversation via --resume through the standard path. The event log records
  * run:end, so status honestly reports completed and the activity stream pushes
- * the transition to the sidebar.
+ * the transition to the sidebar. Both events carry the reason `idle_timeout`,
+ * so a worker's report still wakes the session; a Stop would hold it.
  *
  * A session is only reaped when ALL hold:
  * - harness-derived status is idle (never mid-turn, starting, or stopping)
@@ -36,6 +37,7 @@
 import { getHarnessSessionManager } from '@/harness/setup.js';
 import { getEventStorage } from '@/harness/event-message-reader.js';
 import { deriveSessionStatusFromEvents } from '@/harness/derive-session-status.js';
+import type { StopRequestedData } from '@liggi/agent-ui-harness/protocol';
 import { createLogger } from '@/services/infrastructure/logger.js';
 import { ConversationService } from '@/services/sessions/conversation-service.js';
 import type { SessionInfoService } from '@/services/sessions/session-info-service.js';
@@ -56,7 +58,7 @@ export interface IdleReapResult {
 export interface IdleReapDeps {
   manager?: {
     getSessionIds(): string[];
-    stop(sessionId: string): Promise<void>;
+    stop(sessionId: string, data: StopRequestedData): Promise<void>;
     inspect?(sessionId: string): { processAlive?: boolean } | null;
   } | null;
   storage?: {
@@ -136,7 +138,7 @@ export async function reapIdleSessions(
     }
 
     try {
-      await manager.stop(sessionId);
+      await manager.stop(sessionId, { reason: 'idle_timeout' });
       reaped.push(sessionId);
       logger.info('Reaped idle keep-alive session', {
         sessionId,

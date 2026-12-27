@@ -64,6 +64,8 @@ export interface SessionCardProps {
    * send newer than the read's boundary clears a reply-shaped arrow it answered.
    */
   userSentAt?: number | null;
+  /** It has a question waiting on the user. The icon alone says so: the row has no second line. */
+  isAsking?: boolean;
 }
 
 export function SessionCard({
@@ -76,6 +78,7 @@ export function SessionCard({
   isRenamingSessionName = false,
   ambientRead,
   userSentAt,
+  isAsking = false,
 }: SessionCardProps): JSX.Element {
   const needsAttention = useSessionAttention(conversation.conversationId);
   const insights = conversation.insights;
@@ -170,8 +173,10 @@ export function SessionCard({
 
   const { conversations } = useConversations();
   const activity = deriveSessionActivity(conversation, conversations, needsAttention);
-  const activityLabel = describeSessionActivity(activity, conversation);
-  const iconState = activity.kind === 'working' ? { kind: activity.kind, level: activity.level }
+  const showsAsking = isAsking && activity.kind !== 'needs-you' && activity.kind !== 'failed';
+  const activityLabel = showsAsking ? 'Has a question for you' : describeSessionActivity(activity, conversation);
+  const iconState = showsAsking ? { kind: 'needs-you' as const, strength: 1 }
+    : activity.kind === 'working' ? { kind: activity.kind, level: activity.level }
     : activity.kind === 'needs-you' ? { kind: activity.kind, strength: activity.strength }
     : { kind: activity.kind };
   // Phones have no hover, so a tap on the icon toggles its card instead of
@@ -209,7 +214,7 @@ export function SessionCard({
   // fading live sessions out.
   const lastActivityTs = lastUsedAt(conversation);
   const staleHours = Math.max(0, (Date.now() - lastActivityTs) / 3_600_000);
-  const staleOpacity = isCurrent || activity.kind === 'needs-you'
+  const staleOpacity = isCurrent || isAsking || activity.kind === 'needs-you'
     ? 1
     : Math.max(0.6, 1 - Math.max(0, staleHours - 6) * (0.4 / 42));
   // Every row carries its compact age on the right, so rows compare at a glance.
@@ -239,10 +244,10 @@ export function SessionCard({
     <div
       data-testid={`session-${conversation.conversationId}`}
       data-current={isCurrent || undefined}
-      className={`nav-row group relative flex items-start gap-2.5 px-2 py-1.5 rounded-sm cursor-pointer transition-colors ${
+      className={`nav-row fading-row group relative flex items-start gap-2.5 px-2 py-1.5 rounded-sm cursor-pointer transition-colors ${
         isCurrent ? 'bg-surface' : 'hover:bg-surface-2'
       }`}
-      style={{ opacity: staleOpacity }}
+      style={{ '--fresh': staleOpacity } as React.CSSProperties}
       onClick={isCardInteractive ? onClick : undefined}
       onKeyDown={isCardInteractive ? handleCardKeyDown : undefined}
       role="button"
@@ -256,7 +261,7 @@ export function SessionCard({
             aria-label={activityLabel}
             onPointerDown={handleIconPointerDown}
             onClick={handleIconClick}
-            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] ${isCurrent ? 'text-fg-2' : 'nav-row-dim text-fg-3'}`}
+            className={`fading-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] ${isCurrent ? 'text-fg-2' : 'nav-row-dim text-fg-3'}`}
           >
             <SessionStateIcon
               state={iconState}
@@ -317,7 +322,7 @@ export function SessionCard({
                   setIsInlineRenaming(true);
                 } : undefined}
                 title={onRenameSessionName ? 'Double-click to rename' : undefined}
-                className={`text-sm leading-snug ${isCurrent ? 'text-fg' : 'nav-row-text text-fg-2'} break-words text-balance`}
+                className={`text-sm leading-snug ${isCurrent ? 'text-fg' : 'fading-name nav-row-text text-fg-2'} break-words text-balance`}
               >
                 {sessionName}
               </div>
@@ -331,7 +336,7 @@ export function SessionCard({
           )}
         </div>
 
-        {statusLine && (
+        {!isAsking && statusLine && (
           <div className="mt-0.5 flex items-baseline gap-1.5 text-[12.5px] leading-[1.35]">
             <span className={`shrink-0 font-medium ${statusLine.labelClassName}`}>{statusLine.label}</span>
             <span className={`truncate ${isCurrent || asksForYou ? 'text-fg-2' : 'nav-row-dim text-fg-3'}`}>{statusLine.text}</span>

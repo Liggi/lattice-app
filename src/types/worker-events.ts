@@ -15,6 +15,7 @@
  * (thread rendering, Workers panel), so this module has no dependencies.
  */
 
+import type { DecisionListing } from './decisions.js';
 import type { ProjectState } from './project-state.js';
 import type { UnreadInboxSummary } from './inbox.js';
 import type { PendingWork } from '../harness/derive-pending-work.js';
@@ -341,6 +342,53 @@ export function workerWaitPhrase(text: string): string | null {
   return phrase || null;
 }
 
+interface TurnEventBlock { type?: string; text?: unknown; id?: string; tool_use_id?: string }
+
+/** The events that say where a turn stands; any other type is passed over. */
+export const TURN_WAIT_EVENT_TYPES = [
+  'content', 'result', 'input:sent', 'input:incorporated', 'turn:end', 'stop:requested',
+  'run:start', 'run:ready', 'run:end', 'run:error',
+] as const;
+
+/**
+ * What a session's open turn is waiting on, or null when it is not waiting.
+ * Antigravity keeps one turn open while a background command or timer it
+ * started runs, so its wait is never a report and the session reads as running.
+ *
+ * Two things have to hold. The last thing the turn did is say `Waiting on: …`,
+ * so any output, tool result or message since then is the session at work
+ * again. And something the turn started has not finished: in a week of
+ * Antigravity workers, 25 of 176 such lines were written just as the command
+ * ended, and the worker carried on at once (24 Dec 2026). Silence alone is
+ * never a wait.
+ */
+export function openTurnWait(newestFirst: Iterable<{ type: string; data: unknown }>): string | null {
+  let wait: string | null = null;
+  const finished = new Set<string>();
+  for (const event of newestFirst) {
+    if (!(TURN_WAIT_EVENT_TYPES as readonly string[]).includes(event.type)) continue;
+    const data = event.data as { parentToolUseId?: string | null; blocks?: TurnEventBlock[]; compact?: boolean } | null | undefined;
+    if (data?.parentToolUseId != null) continue;
+    const blocks = Array.isArray(data?.blocks) ? data.blocks : [];
+    if (wait === null) {
+      wait = event.type === 'content' ? declaredWaitIn(blocks) : null;
+      if (wait === null) return null;
+    }
+    if (event.type.startsWith('run:') || (event.type === 'turn:end' && !data?.compact)) return null;
+    for (const block of blocks) {
+      if (block.type === 'tool_result' && block.tool_use_id) finished.add(block.tool_use_id);
+      else if (block.type === 'tool_use' && block.id && !finished.has(block.id)) return wait;
+    }
+  }
+  return null;
+}
+
+/** The wait a message ends on; null when it ends on a tool call or on any other text. */
+export function declaredWaitIn(blocks: readonly TurnEventBlock[]): string | null {
+  const last = blocks.at(-1);
+  return last?.type === 'text' && typeof last.text === 'string' ? workerWaitPhrase(last.text) : null;
+}
+
 /** Whether the text is a `Waiting on:` line and nothing more: no findings, no body under it. */
 export function isBareWait(text: string): boolean {
   if (!workerWaitPhrase(text)) return false;
@@ -462,6 +510,8 @@ export interface WorkerState {
    * carries: an older thread that still lists it is one it has left.
    */
   movedOn?: boolean;
+  /** The threads it was on before, oldest first, each with when it left it. Absent until it has moved on. */
+  earlier?: { thread: number | null; until: number }[];
 }
 
 export interface WorkerEventLike {
@@ -506,6 +556,7 @@ export function foldWorkerStates(events: readonly WorkerEventLike[]): WorkerStat
         // there by events that meant it, and stays.
         const reassigned = event.data as WorkerReassignedData;
         state.task = reassigned.task;
+        (state.earlier ??= []).push({ thread: state.thread, until: event.timestamp });
         state.thread = typeof reassigned.thread === 'number' ? reassigned.thread : null;
         state.movedOn = true;
         break;
@@ -544,6 +595,31 @@ export function foldWorkerStates(events: readonly WorkerEventLike[]): WorkerStat
 }
 
 /**
+ * How many of the most recently active workers a compact list keeps even when
+ * they are finished. A coordinator often gives a finished worker its next
+ * piece of work: replaying 3,157 restores after a compaction, 90% of the
+ * finished workers it was next in touch with were among the latest 8, and 91%
+ * among the latest 10 (2026-12-24).
+ */
+const RECENT_WORKERS_LISTED = 8;
+
+/**
+ * The workers a compact list shows, in the order given: every one that is not
+ * settled, and the most recently active. Used by the restored context and
+ * `session workers`, so the two name the same workers.
+ */
+export function compactWorkerList<T extends Pick<WorkerState, 'since'>>(workers: readonly T[], settled: (worker: T) => boolean): T[] {
+  const recent = new Set([...workers].sort((a, b) => b.since - a.since).slice(0, RECENT_WORKERS_LISTED));
+  return workers.filter((worker) => recent.has(worker) || !settled(worker));
+}
+
+/** What a compact list says about the workers it leaves out; '' when it leaves out none. `all` is the command that lists them. */
+export function settledWorkersNote(count: number, all: string): string {
+  if (count === 0) return '';
+  return `${count} older finished worker${count === 1 ? ' is' : 's are'} archived and not listed: nothing running or queued, no open thread, and no question or report still to be dealt with. \`${all}\` lists every worker.`;
+}
+
+/**
  * What `GET /api/conv/:id/workers` returns per worker: the folded state plus
  * what lives outside the coordinator's log. `archived` is the coordinator's
  * call that the worker is done (it archives the session); `reportReached`
@@ -578,6 +654,13 @@ export interface WorkerCardState extends WorkerState {
    * already here leaves it alone. Absent from an older server.
    */
   returnedAt?: number | null;
+  /**
+   * Archived with nothing left for the coordinator to act on
+   * (`isSettled`), which is what a compact list leaves out. Absent when
+   * the parent keeps no project record, or the server predates the field; then
+   * nothing is left out.
+   */
+  settled?: boolean;
   reportReached: boolean;
   /**
    * What the worker's process is doing now, from the harness — see
@@ -600,6 +683,12 @@ export interface WorkerCardState extends WorkerState {
    * again, which is not the same as one that has stopped.
    */
   queued?: boolean;
+  /**
+   * What the worker's open turn is waiting on (see `openTurnWait`). Served only
+   * while `runtime` is `working`; null otherwise. Not a report: the turn is
+   * still open and the coordinator has been sent nothing.
+   */
+  turnWait?: string | null;
   /**
    * Work the worker armed that is still running after its turn ended: its own
    * subagents, a workflow, a background command or Monitor, a scheduled
@@ -694,7 +783,8 @@ export function workerPendingState(worker: Pick<WorkerCardState, 'runtime' | 'pe
  * Whether work is happening now. The cube and the activity phrase both claim
  * it, so this follows the runtime rather than the assignment phase.
  */
-export function workerIsWorking(worker: Pick<WorkerCardState, 'phase' | 'runtime' | 'queued' | 'pendingWork'>): boolean {
+export function workerIsWorking(worker: Pick<WorkerCardState, 'phase' | 'runtime' | 'queued' | 'pendingWork' | 'turnWait'>): boolean {
+  if (worker.turnWait) return false;
   return workerPendingState(worker) === 'working' || ((worker.phase === 'working' || workerResumedAfterReport(worker))
     && worker.runtime !== 'idle' && worker.runtime !== 'exited' && worker.runtime !== 'stopping');
 }
@@ -705,13 +795,16 @@ const PENDING_WAIT_WORDS: Record<'background_task' | 'scheduled_wakeup', string>
 };
 
 /**
- * What a reported worker is waiting on, while it still is. Resuming clears it
+ * What a worker is waiting on, while it still is: what its open turn says, or
+ * what its last report said. For a report, resuming clears it
  * without a new report — a turn in progress, or any output since the report,
  * which stays true after that turn ends — and the next report replaces it. Shared by the panel and the CLI
  * roster for the same reason as `workerRuntimeWord`.
  */
-export function workerWaitingOn(worker: Pick<WorkerCardState, 'phase' | 'runtime' | 'queued' | 'waitingOn' | 'workedSinceReport' | 'pendingWork'>): string | null {
-  if (worker.phase === 'asked' || workerResumedAfterReport(worker)) return null;
+export function workerWaitingOn(worker: Pick<WorkerCardState, 'phase' | 'runtime' | 'queued' | 'waitingOn' | 'workedSinceReport' | 'pendingWork' | 'turnWait'>): string | null {
+  if (worker.phase === 'asked') return null;
+  if (worker.turnWait) return worker.turnWait;
+  if (workerResumedAfterReport(worker)) return null;
   if (worker.phase === 'reported' && !worker.workedSinceReport && worker.waitingOn) return worker.waitingOn;
   // Armed work stands in for a wait the worker did not declare, or one its
   // later output cleared: the command is still running, so it is waiting.
@@ -757,6 +850,8 @@ export function workerRuntimeWord(worker: Pick<WorkerCardState, 'runtime' | 'que
 /** `GET /project`: the written state, plus what is queued at the workers carrying its open threads. */
 export type ProjectStateResponse = ProjectState & {
   unread?: Record<string, UnreadInboxSummary>;
+  /** The coordinator's unresolved question cards. */
+  questions?: DecisionListing[];
 };
 
 /** A session named in a wait line, as `GET /workers` resolves it. */

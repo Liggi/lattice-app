@@ -14,7 +14,7 @@ import type { EventStorageAdapter } from '@liggi/agent-ui-harness/server';
 import type { LostTask, SessionEvent } from '@liggi/agent-ui-harness/protocol';
 import { createLogger } from '../services/infrastructure/logger.js';
 import { parseJson } from '../utils/json.js';
-import { DECISION_ANSWERED_EVENT, DECISION_ASKED_EVENT, DECISION_DISMISSED_EVENT, DECISION_SETTLED_EVENT, DECISION_WITHDRAWN_EVENT } from '../types/decisions.js';
+import { DECISION_LOG_EVENTS } from '../types/decisions.js';
 
 const logger = createLogger('SqliteEventStorage');
 
@@ -36,8 +36,9 @@ const CREATE_TABLE = `
   ) WITHOUT ROWID
 `;
 
+export const SESSION_TIME_INDEX = 'idx_harness_events_ts';
 const CREATE_INDEX = `
-  CREATE INDEX IF NOT EXISTS idx_harness_events_ts
+  CREATE INDEX IF NOT EXISTS ${SESSION_TIME_INDEX}
   ON harness_events (session_id, timestamp)
 `;
 
@@ -104,8 +105,21 @@ export const STATUS_BEARING_EVENT_TYPES = [
   'retry:circuit-closed',
 ] as const;
 
-/** What says whether a question card is still open: asked, answered, settled by a message, dismissed, withdrawn. */
-const DECISION_EVENT_TYPES = [DECISION_ASKED_EVENT, DECISION_ANSWERED_EVENT, DECISION_SETTLED_EVENT, DECISION_DISMISSED_EVENT, DECISION_WITHDRAWN_EVENT] as const;
+
+/** What several readers of a session's status ask for, each after every event it writes. */
+const STATUS_WINDOW_LIMIT = 200;
+/** More than are working at once: 33 sessions ended a turn in an hour on a busy server. */
+const STATUS_WINDOWS_KEPT = 64;
+const RUN_MARKERS = new Set<string>(['run:start', 'run:end', 'run:error']);
+const TASK_EVENTS = new Set<string>(['task:started', 'task:updated', 'task:notification']);
+
+interface StatusWindow {
+  /** The newest event of any type when it was read. */
+  seq: number;
+  /** Tasks of the latest run from before the window. */
+  older: SessionEvent[];
+  recent: SessionEvent[];
+}
 
 export class SqliteEventStorageAdapter implements EventStorageAdapter {
   private stmtWrite: Database.Statement;
@@ -119,9 +133,13 @@ export class SqliteEventStorageAdapter implements EventStorageAdapter {
   private stmtListSessionsWithNonTerminalTail: Database.Statement;
   private stmtListUnfinishedTasks: Database.Statement;
   private stmtReadStatusWindow: Database.Statement;
+  private stmtReadStatusAfter: Database.Statement;
+  /** The latest whole status windows, for each session's next read to add to. The most recently read is last. */
+  private statusWindows = new Map<string, StatusWindow>();
   private stmtReadRunTasksBefore: Database.Statement;
   private stmtReadTail: Database.Statement;
   private stmtReadDecisions: Database.Statement;
+  private stmtReadRun: Database.Statement;
 
   constructor(db: Database.Database) {
     ensureHarnessEventsSchema(db);
@@ -185,24 +203,36 @@ export class SqliteEventStorageAdapter implements EventStorageAdapter {
     // finished: no process boundary since, and no task:notification or
     // non-running task:updated for the same taskId after it. At boot every
     // one of these belongs to a process this server cannot hear.
+    //
+    // `finished` is gathered once: looking for each task's end separately
+    // parsed every later task event again for every task, and a process that
+    // had started a hundred of them held a restart up for seconds.
     this.stmtListUnfinishedTasks = db.prepare(`
+      WITH current AS MATERIALIZED (
+        SELECT t.session_id, COALESCE((
+          SELECT MAX(b.seq) FROM harness_events b
+          WHERE b.session_id = t.session_id AND b.type IN ('run:start', 'run:end', 'run:error')
+        ), 0) AS since
+        FROM (SELECT DISTINCT session_id FROM harness_events WHERE type = 'task:started') t
+      ),
+      finished AS MATERIALIZED (
+        SELECT d.session_id, json_extract(d.data, '$.taskId') AS task_id, MAX(d.seq) AS seq
+        FROM current c CROSS JOIN harness_events d
+        WHERE d.session_id = c.session_id AND d.seq > c.since
+          AND d.type IN ('task:updated', 'task:notification')
+          -- A patch with no status (Claude's is_backgrounded) leaves the task running.
+          AND (d.type = 'task:notification' OR COALESCE(json_extract(d.data, '$.patch.status'), 'running') != 'running')
+        GROUP BY 1, 2
+      )
       SELECT s.session_id AS session_id, s.run_id AS run_id,
              json_extract(s.data, '$.taskId') AS task_id,
              json_extract(s.data, '$.taskType') AS task_type,
              json_extract(s.data, '$.description') AS description
-      FROM harness_events s
-      WHERE s.type = 'task:started'
-        AND s.seq > COALESCE((
-          SELECT MAX(b.seq) FROM harness_events b
-          WHERE b.session_id = s.session_id AND b.type IN ('run:start', 'run:end', 'run:error')
-        ), 0)
+      FROM current c CROSS JOIN harness_events s
+      WHERE s.session_id = c.session_id AND s.type = 'task:started' AND s.seq > c.since
         AND NOT EXISTS (
-          SELECT 1 FROM harness_events d
-          WHERE d.session_id = s.session_id AND d.seq > s.seq
-            AND d.type IN ('task:updated', 'task:notification')
-            AND json_extract(d.data, '$.taskId') = json_extract(s.data, '$.taskId')
-            -- A patch with no status (Claude's is_backgrounded) leaves the task running.
-            AND (d.type = 'task:notification' OR COALESCE(json_extract(d.data, '$.patch.status'), 'running') != 'running')
+          SELECT 1 FROM finished f
+          WHERE f.session_id = s.session_id AND f.task_id = json_extract(s.data, '$.taskId') AND f.seq > s.seq
         )
         -- A background task's tool call has already returned; one that has not is a
         -- foreground call, cut off with its turn (see deriveUnfinishedTasks).
@@ -221,17 +251,24 @@ export class SqliteEventStorageAdapter implements EventStorageAdapter {
     // a session whose literal last event is task:notification but with a
     // turn:end before it is genuinely idle). The harness's deriveStatus
     // ultimately decides — this query is a coarse pre-filter.
+    //
+    // Steps from one session id to the next and reads each session's end, so
+    // the cost follows the number of sessions and not every event ever stored.
     this.stmtListSessionsWithNonTerminalTail = db.prepare(`
-      SELECT he.session_id AS session_id
-      FROM harness_events he
-      INNER JOIN (
-        SELECT session_id, MAX(seq) AS max_seq
-        FROM harness_events
-        WHERE type NOT IN ('task:started', 'task:updated', 'task:notification')
-        GROUP BY session_id
-      ) latest
-        ON he.session_id = latest.session_id AND he.seq = latest.max_seq
-      WHERE he.type NOT IN ('run:end', 'run:error', 'turn:end')
+      WITH RECURSIVE stored(session_id) AS (
+        SELECT MIN(session_id) FROM harness_events
+        UNION ALL
+        SELECT (SELECT MIN(he.session_id) FROM harness_events he WHERE he.session_id > stored.session_id)
+        FROM stored WHERE stored.session_id IS NOT NULL
+      )
+      SELECT session_id FROM stored
+      WHERE (
+        SELECT he.type FROM harness_events he
+        WHERE he.session_id = stored.session_id
+          AND he.type NOT IN ('task:started', 'task:updated', 'task:notification')
+        ORDER BY he.seq DESC
+        LIMIT 1
+      ) NOT IN ('run:end', 'run:error', 'turn:end')
     `);
 
     this.stmtReadStatusWindow = db.prepare(`
@@ -240,6 +277,13 @@ export class SqliteEventStorageAdapter implements EventStorageAdapter {
         AND type IN (${STATUS_BEARING_EVENT_TYPES.map(() => '?').join(', ')})
       ORDER BY seq DESC
       LIMIT ?
+    `);
+
+    this.stmtReadStatusAfter = db.prepare(`
+      SELECT * FROM harness_events
+      WHERE session_id = ? AND seq > ?
+        AND +type IN (${STATUS_BEARING_EVENT_TYPES.map(() => '?').join(', ')})
+      ORDER BY seq ASC
     `);
 
     // Task lifecycle events of the latest run older than `beforeSeq`: see readStatusWindow.
@@ -269,10 +313,24 @@ export class SqliteEventStorageAdapter implements EventStorageAdapter {
       WHERE session_id = ?
         AND seq IN (
           SELECT seq FROM harness_events INDEXED BY ${SESSION_TYPE_INDEX}
-          WHERE session_id = ? AND type IN (${DECISION_EVENT_TYPES.map(() => '?').join(', ')})
+          WHERE session_id = ? AND type IN (${DECISION_LOG_EVENTS.map(() => '?').join(', ')})
         )
       ORDER BY seq DESC
       LIMIT ?
+    `);
+
+    // The run's start from the type index, newest first: a long session's
+    // earlier runs are not walked.
+    this.stmtReadRun = db.prepare(`
+      SELECT * FROM harness_events
+      WHERE session_id = ? AND run_id = ?
+        AND seq >= (
+          SELECT seq FROM harness_events INDEXED BY ${SESSION_TYPE_INDEX}
+          WHERE session_id = ? AND type = 'run:start' AND run_id = ?
+          ORDER BY seq DESC
+          LIMIT 1
+        )
+      ORDER BY seq ASC
     `);
 
     logger.info('Event storage initialized');
@@ -319,6 +377,11 @@ export class SqliteEventStorageAdapter implements EventStorageAdapter {
     return rows.map(rowToEvent);
   }
 
+  /** Everything stored of one run, from its run:start on, oldest first. */
+  readRun(sessionId: string, runId: string): SessionEvent[] {
+    return (this.stmtReadRun.all(sessionId, runId, sessionId, runId) as Array<Record<string, unknown>>).map(rowToEvent);
+  }
+
   count(sessionId: string): number {
     const row = this.stmtCount.get(sessionId) as { count: number };
     return row.count;
@@ -336,7 +399,7 @@ export class SqliteEventStorageAdapter implements EventStorageAdapter {
 
   /** The session's latest question-card events (`types/decisions.ts`), oldest first. */
   readDecisionEvents(sessionId: string, limit = 50): SessionEvent[] {
-    const rows = this.stmtReadDecisions.all(sessionId, sessionId, ...DECISION_EVENT_TYPES, limit) as Array<Record<string, unknown>>;
+    const rows = this.stmtReadDecisions.all(sessionId, sessionId, ...DECISION_LOG_EVENTS, limit) as Array<Record<string, unknown>>;
     rows.reverse();
     return rows.map(rowToEvent);
   }
@@ -348,19 +411,48 @@ export class SqliteEventStorageAdapter implements EventStorageAdapter {
    * two and take its `task:started` with them; `derivePendingWork` then called
    * a session with four lookups running idle (2026-09-29). A window of one
    * only asks whether the session has ever run, so it skips the extra read.
+   *
+   * Pictures come without their data, which says nothing of a status: it was 112MB of the 119MB in the windows of 33
+   * sessions (27 Dec 2026). The events are shared between callers, so they are not to be changed.
    */
-  readStatusWindow(sessionId: string, limit = 200): SessionEvent[] {
+  readStatusWindow(sessionId: string, limit = STATUS_WINDOW_LIMIT): SessionEvent[] {
+    if (limit !== STATUS_WINDOW_LIMIT) {
+      const { older, recent } = this.readWholeStatusWindow(sessionId, limit);
+      return [...older, ...recent];
+    }
+    // Events are only ever added. Reading and parsing all 200 again for each reader after each one was the most the
+    // server did (27 Dec 2026), so only what has been added is read.
+    const seq = this.maxSeq(sessionId);
+    let window = this.statusWindows.get(sessionId);
+    if (!window || window.seq > seq) window = { seq, ...this.readWholeStatusWindow(sessionId, limit) };
+    else if (window.seq < seq) window = { ...this.addTo(window, sessionId, limit), seq };
+    this.statusWindows.delete(sessionId);
+    this.statusWindows.set(sessionId, window);
+    if (this.statusWindows.size > STATUS_WINDOWS_KEPT) this.statusWindows.delete(this.statusWindows.keys().next().value!);
+    return [...window.older, ...window.recent];
+  }
+
+  private readWholeStatusWindow(sessionId: string, limit: number): Pick<StatusWindow, 'older' | 'recent'> {
     const rows = this.stmtReadStatusWindow.all(
       sessionId,
       ...STATUS_BEARING_EVENT_TYPES,
       limit,
     ) as Array<Record<string, unknown>>;
     rows.reverse();
-    if (rows.length === limit && limit > 1) {
-      const older = this.stmtReadRunTasksBefore.all(sessionId, rows[0].seq, sessionId) as Array<Record<string, unknown>>;
-      rows.unshift(...older);
-    }
-    return rows.map(rowToEvent);
+    const older = rows.length === limit && limit > 1
+      ? this.stmtReadRunTasksBefore.all(sessionId, rows[0].seq, sessionId) as Array<Record<string, unknown>>
+      : [];
+    return { older: older.map(rowToEvent), recent: rows.map(rowWithoutPictures) };
+  }
+
+  private addTo(window: StatusWindow, sessionId: string, limit: number): Pick<StatusWindow, 'older' | 'recent'> {
+    const added = (this.stmtReadStatusAfter.all(sessionId, window.seq, ...STATUS_BEARING_EVENT_TYPES) as Array<Record<string, unknown>>).map(rowWithoutPictures);
+    if (added.length === 0) return window;
+    const all = [...window.recent, ...added];
+    const from = Math.max(0, all.length - limit);
+    const run = all.filter(({ type }) => RUN_MARKERS.has(type)).at(-1)?.seq ?? 0;
+    const older = [...window.older, ...all.slice(0, from)].filter(({ type, seq }) => TASK_EVENTS.has(type) && seq > run);
+    return { older, recent: all.slice(from) };
   }
 
   findLatestRunReady(sessionId: string): SessionEvent | null {
@@ -407,6 +499,17 @@ export class SqliteEventStorageAdapter implements EventStorageAdapter {
       copied: result.changes,
     });
   }
+}
+
+function rowWithoutPictures(row: Record<string, unknown>): SessionEvent {
+  const event = rowToEvent(row);
+  for (const block of (event.data as { blocks?: Array<{ content?: unknown }> } | null)?.blocks ?? []) {
+    if (!Array.isArray(block.content)) continue;
+    for (const { type, source } of block.content as Array<{ type?: string; source?: { data?: string } }>) {
+      if (type === 'image' && source?.data) source.data = '';
+    }
+  }
+  return event;
 }
 
 function rowToEvent(row: Record<string, unknown>): SessionEvent {

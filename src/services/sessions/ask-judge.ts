@@ -11,6 +11,7 @@ import { parseJson } from '../../utils/json.js';
 import type { DecisionOptionData } from '../../types/decisions.js';
 import type { InboxArtifact } from '../../types/inbox-feed.js';
 
+/** Called with the Anthropic API key, whose organisation cannot use Opus 5.6 (it needs data retention on): check a new model answers before moving to it. */
 export const JUDGE_MODEL = 'claude-opus-5-5';
 export const JUDGE_EFFORT = 'high' as const;
 const PRICE_PER_MTOK = { input: 4, output: 20 };

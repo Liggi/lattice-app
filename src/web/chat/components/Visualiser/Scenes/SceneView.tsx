@@ -1,8 +1,9 @@
 import { type JSX, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
-import { MessageSquareText, UserRound } from 'lucide-react';
+import { MessageSquareText } from 'lucide-react';
 import type { DisconnectCause } from '@liggi/agent-ui-harness/client';
 import type { SessionEvent } from '@liggi/agent-ui-harness/protocol';
 import { workerWaitingOn, type WorkerCardState } from '@/types/worker-events';
+import { drawnAs } from '@/utils/cast';
 import { parseJson } from '@/utils/json';
 import { useWatchWorkers } from '../../../hooks/useWorkers';
 import { useConversationJobs, useNow } from '../../ConversationView/RunningJobsStrip';
@@ -12,12 +13,13 @@ import { JobsHere, type Owner } from '../Jobs/JobsHere';
 import { station, active as isLive } from '../Jobs/station';
 import { useJustEnded } from '../Jobs/use-just-ended';
 import { isMoving, JobSheetRow, sheetStateOf } from '../../shared/JobSheets';
+import { jobName } from '../../shared/job-summary';
 import { standing, type Bearing, type Station } from '../Crew/actors';
 import type { Point } from '../Walking/ground';
 import { keyOf, personIn, type Place } from '@/utils/project-places';
 import { useConversations } from '../../../contexts/ConversationsContext';
 import { useContactLost } from '../contact';
-import { useCoverThread } from '../cover-thread';
+import { useCoverTranscript } from '../../../views/cover-transcript';
 import { plain } from '../facts';
 import { CLOSE, nearStations, stove } from '../Elsewhere/nook';
 import { TINTS } from '../Elsewhere/tints';
@@ -25,17 +27,23 @@ import { stations as portStations } from '../Orbit/places';
 import { foregroundDepth, plan, stations as quayStations } from '../Quayside/places';
 import type { Exchange } from '../Talk/exchange';
 import { Talk, type Manner } from '../Talk/Talk';
-import { EDGE, type Member } from '../Together/company';
+import { skyOf } from '../Talk/Letter';
+import { EDGE, type Handwork, type Member } from '../Together/company';
 import { newsFrom } from '../Together/news';
-import { ACTIVITY_WORDS, onlySentOut, turnActivity } from './activity';
+import { ACTIVITY_WORDS, lastGesture, onlySentOut, turnActivity } from './activity';
+import { usePosed } from './use-posed';
+import { usePress } from './use-press';
 import { Doing, doingWords } from './Doing';
 import { MakeProjectPill, type OnMakeProject } from '../Camp/MakeProject';
 import { CAMP, tentAt } from '../Camp/places';
-import { pullBack, type PullBack, type Seen } from '../Camp/pull-back';
-import { Face } from '../Character/Face';
-import { Sheet } from '../Character/Sheet';
+import { lift, pullBack, type PullBack, type Seen } from '../Camp/pull-back';
+import { lastBook, readBook } from '../Character/books';
+import { type Place as SheetPlace, Sheet } from '../Character/Sheet';
+import { PersonCard } from '../Character/PersonCard';
+import { useToast } from '../../Toast/Toast';
 import { useKept } from '../Camp/use-kept';
 import type { Character, PersonBrief } from '@/types/character';
+import type { JournalPerson } from '@/types/journal';
 import { hang, type Hanging } from './painter';
 import { keepReady, onStill, stillOf, stopAhead } from './stills';
 import { bearingOf, facesOf, placeWorkers, selfOf, type Briefs } from './people';
@@ -53,8 +61,10 @@ interface SceneViewProps {
   character: Character | null | undefined;
   /** The people here, who may have been elsewhere before. Undefined from a server that knows nobody. */
   briefs: Briefs | undefined;
-  /** The agent this conversation is with: a project's coordinator, or Claude, Codex or Gemini. */
+  /** What to call whoever the conversation is with, from a server that gives them no name: a project's coordinator, or Claude, Codex or Gemini. */
   name: string;
+  /** It is a project, rather than one assistant's conversation. */
+  leads: boolean;
   /** False until the conversation and its workers have loaded: until then nobody is drawn. */
   ready: boolean;
   /** Whether `workers` has ever been told. It may be how they were when this was last open: they are drawn as that, and whoever has come or gone since does so when the server says. */
@@ -70,11 +80,11 @@ interface SceneViewProps {
   pending: string | null;
   /** Its open question to the user, which its speech bubble opens. */
   onQuestion: (() => void) | null;
-  workers: WorkerCardState[];
+  workers: readonly WorkerCardState[];
   /** How many of their reports have not been seen to. */
   owed: number;
   references: WaitTextContext['references'];
-  onOpenWorker: (conversationId: string) => void;
+  onOpenWorker: (conversationId: string, open?: 'chat') => void;
   onOpenJob: (jobId: string) => void;
   /** Opens the panel that lists every worker; absent while it is open. */
   onShowPanel?: () => void;
@@ -89,7 +99,7 @@ interface SceneViewProps {
 const cameAt = ({ startedAt, returnedAt }: WorkerCardState): number => Math.max(startedAt, returnedAt ?? 0);
 
 /** The size of the picture in a view, and where in it the view opens, in screen pixels. */
-interface Fit extends Setting { zoom: number; x: number; y: number; width: number; height: number; column: number }
+interface Fit extends Setting { zoom: number; x: number; y: number; width: number; height: number; column: number; /** Too short a screen for a giant over a full crew. */ low?: boolean }
 
 /** Whoever the conversation is with. Its workers are 1 to 12, by who they are to look at. */
 const HOST = 0;
@@ -108,6 +118,8 @@ const SIGHT_MARGIN = 8;
 const GIANTS = { phone: { head: 22, foot: 306 }, desktop: { head: 88, foot: 262 } };
 /** In the phone's harbour whoever comes ashore does so further down than that. */
 const ASHORE = 334;
+/** And how far down the lowest of a full crew does. */
+const CROWD = 345;
 
 const seenOf = ({ phone, zoom }: Fit, tent: Point): Seen => { const { padX, padY } = plan(phone); return { zoom, padX, padY, tent }; };
 
@@ -119,9 +131,45 @@ const wholeOf = (phone: boolean): { width: number; height: number } => {
 
 const stationsOf = (world: World, phone: boolean, near: Place['near']): readonly Station[] => (near ? nearStations(phone, near) : (world === 'moon' ? portStations : quayStations)(phone));
 
-function fitTo(world: World, width: number, height: number, column: number, place?: Place, lowest = 0): Fit {
+/** Everyone there, from the top of the highest head to under the lowest feet, and where each one's feet are, in the drawing's own pixels. */
+interface Crew { top: number; foot: number; feet: readonly Point[] }
+/** Over the reply box, in screen pixels: a little air, or that and the button to what came since, which reaches 58 over it. In a low, wide view that button is in the corner (since.css), `CORNER` across with half a person beside it. */
+const AIR = 10, CATCH_UP = 62, CORNER = 290;
+const lowAndWide = (width: number, column: number): boolean => width >= 640 && column <= 480;
+const underOf = ({ place, width, column }: Pick<Fit, 'place' | 'width' | 'column'>): number => (place?.near || lowAndWide(width, column) ? AIR : CATCH_UP);
+/** How far down the picture has to be for everyone's feet to be clear of what is over it. */
+const clearOf = (fit: Fit, { foot, feet }: Pick<Crew, 'foot' | 'feet'>, x: number, zoom: number): number => {
+  const cornered = fit.place?.near || !lowAndWide(fit.width, fit.column) ? [] : feet.filter(([across]) => across * zoom - x > fit.width - CORNER);
+  return Math.ceil(Math.max(foot * zoom + underOf(fit), ...cornered.map(([, down]) => down * zoom + CATCH_UP)) - fit.height);
+};
+/** Somebody's height, and a bubble over them. */
+const TALL = 32, BUBBLE = 27;
+
+/** Everyone in the picture and clear of what is over it. The landscape goes first, then the head of whoever lives there, and only then are people drawn smaller. */
+function keepCrew(world: World, fit: Fit, crew: Crew | null): Fit {
+  const { phone, place, width, height } = fit, size = plan(phone), near = place?.near, whole = wholeOf(phone);
+  const feet = size.padY + stationsOf(world, phone, near)[near?.kit ?? HOST][1] + 4, { top, foot } = crew ?? { top: feet - TALL, foot: feet };
+  const room = height - underOf(fit), covers = Math.max(width / whole.width, height / whole.height);
+  let { zoom } = fit;
+  // Smaller than it was drawn is too small to stand back any further for the landscape.
+  if (!near && zoom < 1) zoom = Math.max(zoom, Math.min(1, width / size.width, room / (foot - top + BUBBLE)));
+  if (!near) zoom = Math.max(covers, Math.min(zoom, room / (foot - top)));
+  const x = zoom === fit.zoom ? fit.x : Math.round((size.padX + size.width / 2) * zoom - width / 2);
+  const y = Math.max(Math.round(fit.y * zoom / fit.zoom), clearOf(fit, crew ?? { foot, feet: [] }, x, zoom));
+  // With no room even so, whoever the conversation is with comes first.
+  return { ...fit, zoom, x, y: Math.min(y, Math.max(Math.floor(top * zoom), Math.floor((feet - TALL) * zoom))) };
+}
+
+/** Goes by a full crew and not by who is there, so that the giant is the same size whoever comes. */
+const isLow = ({ phone, place, width, height }: Fit): boolean => phone && place !== undefined && !place.near && (height - CATCH_UP) / Math.max(1, width / wholeOf(true).width) < GIANTS.phone.head + CROWD;
+/** The place as it is drawn on this screen. */
+const drawnAt = (place: Place | undefined, low?: boolean): Place | undefined => (place && !place.near && low ? { ...place, low } : place);
+
+const fitTo = (world: World, width: number, height: number, column: number, place: Place | undefined, crew: Crew | null): Fit => keepCrew(world, layOut(world, width, height, column, place, crew?.foot), crew);
+function layOut(world: World, width: number, height: number, column: number, place?: Place, lowest = 0): Fit {
   // By the column rather than the room left in it, so a growing composer never swaps one drawing for the other. Nor does a phone's keyboard.
-  const phone = width < 480 || width / column < 0.8;
+  // A narrow view that is lower still, as beside a panel on a phone held sideways, has the wider one, where fewer people stand below others.
+  const phone = width / column < (width < 480 ? 1.2 : 0.8);
   const size = plan(phone);
   const whole = wholeOf(phone);
   if (place?.near) {
@@ -134,9 +182,11 @@ function fitTo(world: World, width: number, height: number, column: number, plac
   const covers = Math.max(width / whole.width, height / whole.height);
   if (place) {
     // From the top of its head to whoever stands lowest, so that neither is out of sight, and a row to spare for what rounding takes. It stands back for that where there isn't the height.
-    const { head, foot } = GIANTS[phone ? 'phone' : 'desktop'], rows = head + Math.max(phone && world === 'harbour' ? ASHORE : foot, lowest - size.padY) + 1, zoom = Math.max(covers, Math.min(width / ground.width, height / rows));
+    const { head, foot } = GIANTS[phone ? 'phone' : 'desktop'], rows = head + Math.max(phone && world === 'harbour' ? ASHORE : foot, lowest - size.padY) + 1;
+    // On a phone what is over the bottom of the picture takes some of that height.
+    const room = phone ? height - CATCH_UP : height, zoom = Math.max(covers, Math.min(width / ground.width, room / rows));
     // Any room left over goes to where people come in: the water with its boat in the harbour, and the sky on the Moon.
-    const above = Math.max(0, height / zoom - rows) * (world === 'moon' ? 0.6 : 0.15);
+    const above = Math.max(0, room / zoom - rows) * (world === 'moon' ? 0.6 : 0.15);
     return { world, phone, place, zoom, width, height, column, x: Math.round((size.padX + size.width / 2) * zoom - width / 2), y: Math.round(Math.max(0, size.padY - head - above) * zoom) };
   }
   const snug = Math.max(covers, Math.min(width / ground.width, height / ground.height));
@@ -187,23 +237,31 @@ function sightOf({ phone, zoom }: Fit, view: HTMLElement): View['crop'] {
  * The picture is larger than the view, which scrolls over it like any other
  * page. Everyone and their cards are in the picture and go with it.
  */
-export default function SceneView({ world, conversationId, place: given, character, briefs, name, ready, known, lost, running, events, note, pending, onQuestion, workers, owed, references, onOpenWorker, onOpenJob, onShowPanel, onFail, exchange, onOpenChat, onMakeProject }: SceneViewProps): JSX.Element {
+export default function SceneView({ world, conversationId, place: given, character, briefs, name: unnamed, leads, ready, known, lost, running, events, note, pending, onQuestion, workers, owed, references, onOpenWorker, onOpenJob, onShowPanel, onFail, exchange, onOpenChat, onMakeProject }: SceneViewProps): JSX.Element {
+  // They go by their own name wherever they have one. Which model they run on is the composer's to say.
+  const name = briefs?.[conversationId]?.name ?? unnamed;
   const frame = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const cards = useRef<HTMLDivElement>(null);
   const picture = useRef<HTMLDivElement>(null);
   const hanging = useRef<Hanging>(null);
-  /** Whoever the last press began on. Somebody coming in fast can be out from under it by the time it ends. */
-  const pressed = useRef<HTMLElement | null>(null);
+  const press = usePress(scroller);
   const [fit, setFit] = useState<Fit | null>(null);
   const [hovered, setHovered] = useState<number | null>(null);
   const [pinned, setPinned] = useState<number | null>(null);
-  /** Whose page is open, by conversation. */
-  const [about, setAbout] = useState<string | null>(null);
+  /** Time to get from somebody to the links on their card. */
+  const grace = useRef<number | null>(null);
+  const stay = (): void => { if (grace.current !== null) window.clearTimeout(grace.current); };
+  const away = (): void => { stay(); grace.current = window.setTimeout(() => setHovered(null), LEAVE_MS); };
+  useEffect(() => () => { if (grace.current !== null) window.clearTimeout(grace.current); }, []);
+  /** The sheets that are open, each from the one before it. Only the last is up. `brief` is of somebody who isn't in the picture. */
+  const [sheets, setSheets] = useState<{ session: string; brief?: PersonBrief; opensAt?: string | null; place?: SheetPlace & { name: string } }[]>([]);
+  const sheet = sheets.at(-1), about = sheet?.session ?? null, setAbout = (session: string | null): void => setSheets(session === null ? [] : [{ session }]);
+  const { showToast } = useToast();
   const now = useNow(30_000);
   const place = given ?? undefined, placeKey = keyOf(place), placed = given !== undefined;
   const all = useConversationJobs(conversationId);
-  const jobs = all.filter(isLive);
+  const jobs = all.filter((job) => !job.service && isLive(job));
   const jobsMoving = jobs.some((job) => isMoving(job, now));
   const asking = onQuestion !== null;
   // The server writes workers' activity lines only while something shows them.
@@ -234,11 +292,16 @@ export default function SceneView({ world, conversationId, place: given, charact
   const keepsake = useKept(character, { known: known && ready, place, workers: workers.length, watched: watchedSince.current !== null });
 
   const news = watchedSince.current !== null ? newsFrom(events, new Map([...at].map(([look, { worker }]) => [worker.worker, look])), watchedSince.current) : [];
+  const gestured = watchedSince.current !== null ? [{ who: HOST, last: lastGesture(events, watchedSince.current) }, ...[...at].map(([who, { station }]) => ({ who, last: station.gesture }))] : [];
+  const reduced = useSyncExternalStore(watchMotion, () => window.matchMedia(REDUCED).matches);
+  const handwork = usePosed(gestured.flatMap(({ who, last }): Handwork[] => (last && last.at >= watchedSince.current! ? [{ who, ...last }] : [])), reduced);
 
   // Everyone stays put while the composer grows, unless it would cover someone. Someone who has moved the view keeps what they moved it to.
   const laid = useRef<Fit | null>(null);
-  const lowest = useRef(0);
+  const crewAt = useRef<Crew | null>(null);
   const opened = useRef({ x: 0, y: 0 });
+  /** Where it was last heard to be. As the reply box shrinks, WebKit can cut the view's own position short for a moment, which is nobody moving it. */
+  const heard = useRef({ x: 0, y: 0 });
   /** What they moved it to, for a new size of picture to keep in the middle. */
   const kept = useRef<{ x: number; y: number } | null>(null);
   const [sight, setSight] = useState<View['crop'] | null>(null);
@@ -250,6 +313,9 @@ export default function SceneView({ world, conversationId, place: given, charact
     if (!view || !laid.current) return;
     // A pinned card travels with the worker, but only the landscape belongs behind a draft.
     if (cards.current && frame.current) cards.current.style.height = `${view.scrollTop + frame.current.clientHeight}px`;
+    // One along the edge of the view stays there.
+    const docked = cards.current?.querySelector<HTMLElement>('.scene-card[data-docked]');
+    if (docked) docked.style.translate = `${view.scrollLeft}px ${view.scrollTop - skyOf(view)}px`;
     const next = sightOf(laid.current, view);
     setSight((now) => (now && now.every((n, i) => n === next[i]) ? now : next));
   }, []);
@@ -262,48 +328,60 @@ export default function SceneView({ world, conversationId, place: given, charact
     setRoom(height);
     const last = laid.current;
     const same = last && last.world === world && last.width === width && keyOf(last.place) === placeKey ? last : null;
-    const moved = same !== null && Math.hypot(view.scrollLeft - opened.current.x, view.scrollTop - opened.current.y) > 2;
-    const room = lowest.current * (same?.zoom ?? 0) - (same?.y ?? 0);
-    if (same && (moved ? wholeOf(same.phone).height * same.zoom >= height : same.column === column && height <= same.height && room <= height)) {
+    const moved = same !== null && Math.hypot(heard.current.x - opened.current.x, heard.current.y - opened.current.y) > 2;
+    const clear = !same || !crewAt.current || (clearOf({ ...same, height }, crewAt.current, same.x, same.zoom) <= same.y + 1 && crewAt.current.top * same.zoom - same.y >= -1);
+    if (same && (moved ? wholeOf(same.phone).height * same.zoom >= height : same.column === column && height <= same.height && clear)) {
       lookAround();
       return;
     }
-    const next = fitTo(world, width, height, column, place, lowest.current);
+    const next = fitTo(world, width, height, column, place, crewAt.current);
+    // What a keyboard or a growing reply takes of it later doesn't make it another screen.
+    next.low = last?.phone === next.phone && last.width === width && keyOf(last.place) === placeKey ? last.low : isLow(next);
     // Too short a view for everyone fits no better a second time.
     if (same && !moved && JSON.stringify(next) === JSON.stringify(same)) {
       lookAround();
       return;
     }
     const scaled = (from: number, length: number): number => (from + length / 2) * next.zoom / same!.zoom - length / 2;
-    kept.current = moved && next.phone === same.phone ? { x: scaled(view.scrollLeft, width), y: scaled(view.scrollTop, height) } : null;
+    kept.current = moved && next.phone === same.phone ? { x: scaled(heard.current.x, width), y: scaled(heard.current.y, height) } : null;
     laid.current = next;
     setFit(laid.current);
   }, [world, placed, place, placeKey, lookAround]);
   /** The camp as it was, over the project it is becoming. */
   const leaving = useRef<PullBack | null>(null);
+  /** The other world as it was, until this one is on the screen. */
+  const held = useRef<HTMLCanvasElement | null>(null);
+  const wasIn = useRef(world);
+  /** The world whose own picture was last up. */
+  const lastUp = useRef<World | null>(null);
   const camp = useRef<{ alone: boolean; tent: (phone: boolean) => Point } | null>(null);
-  const reduced = useSyncExternalStore(watchMotion, () => window.matchMedia(REDUCED).matches);
   // Before anything below lays out the new place, while the canvas and the view are still the camp's.
   useLayoutEffect(() => {
     const was = camp.current, last = laid.current, view = scroller.current, drawn = hanging.current?.canvas;
     camp.current = place ? { alone: place.near?.alone === true, tent: (phone) => (place.near ? CAMP[phone ? 'phone' : 'desktop'].tent : tentAt(world === 'moon', phone)) } : null;
+    if (wasIn.current !== world) {
+      wasIn.current = world;
+      // Changing its mind on the way leaves the last whole picture up.
+      if (last && view && drawn && lastUp.current === last.world && !held.current && !document.hidden) held.current = lift(view, drawn, last.zoom);
+    }
     if (!was?.alone || !place?.camp || place.near || !last || !view || !drawn || reduced || document.hidden) return;
     leaving.current?.drop();
     leaving.current = pullBack(view, drawn, seenOf(last, was.tent(last.phone)));
   // `placeKey` says all there is to say about `place`.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [placeKey, world]);
-  useEffect(() => () => leaving.current?.drop(), []);
+  useEffect(() => () => { leaving.current?.drop(); held.current?.remove(); }, []);
 
   /** Lays out what is said again, for the room there is now. */
   const layWords = useRef<(() => void) | null>(null);
-  useCoverThread(frame, useCallback(() => { refit(); layWords.current?.(); }, [refit]));
+  useCoverTranscript(frame, useCallback(() => { refit(); layWords.current?.(); }, [refit]));
   useLayoutEffect(() => {
     const view = scroller.current;
     if (!fit || !view) return;
     view.scrollTo(fit.x, fit.y);
     opened.current = { x: view.scrollLeft, y: view.scrollTop };
     if (kept.current) view.scrollTo(kept.current.x, kept.current.y);
+    heard.current = { x: view.scrollLeft, y: view.scrollTop };
     setCardView({ x: view.scrollLeft, y: view.scrollTop });
     lookAround();
   }, [fit, lookAround]);
@@ -313,6 +391,8 @@ export default function SceneView({ world, conversationId, place: given, charact
   const [drawn, setDrawn] = useState<Setting | null>(null);
   /** Where everyone is in the last picture. */
   const [whereabouts, setWhereabouts] = useState<Whereabouts[]>([]);
+  /** The last picture that is known to have reached the screen. */
+  const [onScreen, setOnScreen] = useState<Setting | null>(null);
   const [inSight, setInSight] = useState(true);
   const failed = useRef(onFail);
   failed.current = onFail;
@@ -321,7 +401,7 @@ export default function SceneView({ world, conversationId, place: given, charact
     let it: Hanging;
     try {
       const drew = (setting: Setting, now: Whereabouts[]): void => { setDrawn(setting); setWhereabouts(now); };
-      it = hang({ drawn: drew, moved: setWhereabouts, failed: (error) => failed.current(error) });
+      it = hang({ drawn: drew, moved: setWhereabouts, up: (setting, sky) => { setOnScreen(setting); scroller.current?.style.setProperty('--scene-sky', sky); }, failed: (error) => failed.current(error) });
     } catch (error) {
       failed.current(error);
       return;
@@ -360,7 +440,11 @@ export default function SceneView({ world, conversationId, place: given, charact
     ...job, who: lookFor(job.session), moving: isMoving(job, now), trouble: ['stalled', 'unreadable'].includes(sheetStateOf(job, now)),
   })), ended.map((job) => ({ ...job, who: lookFor(job.session) })), watchedSince.current) : undefined;
   const tickets = jobs.length ? jobs : ended;
-  const view = laidOut && sight ? JSON.stringify({ world, machine, phone: fit.phone, place, people: [...people.values()].sort((a, b) => a.who - b.who), running: jobsMoving, landed: workers.length > 0, news, owed, keeps: keepsake.keeps, brings: keepsake.brings, crop: sight } satisfies View) : null;
+  const shown = pinned ?? hovered;
+  /** Whose card is up, if any is. Somebody's gives way to their sheet, and the coordinator's to their bubble. */
+  const carded = shown === null || (shown === HOST && exchange?.open) || (about !== null && faces.has(shown)) ? null : shown;
+  const marked = carded !== null && faces.has(carded) ? carded : undefined;
+  const view = laidOut && sight ? JSON.stringify({ world, machine, marked, phone: fit.phone, place: drawnAt(place, fit.low), people: [...people.values()].sort((a, b) => a.who - b.who), running: jobsMoving, landed: workers.length > 0, news, owed, handwork, keeps: keepsake.keeps, brings: keepsake.brings, crop: sight } satisfies View) : null;
   useLayoutEffect(() => {
     if (view === null) return;
     hanging.current?.show(parseJson(view) as View, awake, still);
@@ -379,13 +463,18 @@ export default function SceneView({ world, conversationId, place: given, charact
   useLayoutEffect(() => {
     if (!fit) return;
     const stations = stationsOf(world, fit.phone, place?.near);
-    lowest.current = Math.max(0, ...[...crew.values()].map((person) => stations[person.who === HOST ? place?.near?.kit ?? HOST : person.place][1] + standing(person, fit.phone, world === 'moon')[1] + 2)) + plan(fit.phone).padY;
+    const { padX, padY } = plan(fit.phone);
+    const feet = [...crew.values()].map((person): Point => {
+      const [x, y] = stations[person.who === HOST ? place?.near?.kit ?? HOST : person.place], [across, down] = standing(person, fit.phone, world === 'moon');
+      return [padX + x + across, padY + y + down + 2];
+    });
+    const downs = feet.map(([, down]) => down);
+    crewAt.current = { top: Math.min(...downs) - TALL, foot: Math.max(...downs), feet };
     refit();
   });
 
-  const close = (): void => { setPinned(null); setHovered(null); };
-  const seeFromHere = (): void => { if (scroller.current) setCardView({ x: scroller.current.scrollLeft, y: scroller.current.scrollTop }); };
-  const shown = pinned ?? hovered;
+  const close = (): void => { stay(); setPinned(null); setHovered(null); };
+  const seeFromHere = (): void => { if (scroller.current) setCardView({ x: scroller.current.scrollLeft, y: scroller.current.scrollTop - skyOf(scroller.current) }); };
   // Something arriving above the reply box can come up over whoever has a card open. They stay in sight, unless the user had moved the view off them.
   const roomBefore = useRef(roomHeight);
   useLayoutEffect(() => {
@@ -406,7 +495,32 @@ export default function SceneView({ world, conversationId, place: given, charact
     </div>
   );
 
-  function describe(who: number): { label: string; card: ReactNode } {
+  /** From somebody's card to their sheet, which gives the focus back to them when it closes. */
+  const openAbout = (who: number, session: string): void => {
+    frame.current?.querySelector<HTMLElement>(`.scene-spot[data-who="${who}"]`)?.focus({ preventScroll: true });
+    close();
+    setAbout(session);
+  };
+  /** From one sheet to that of somebody named on it, who may have left the picture. Their page is asked for first, and says what they look like. */
+  const onVisit = async ({ characterId, conversationId: session, name: called }: JournalPerson, opensAt: string | null, place: SheetPlace & { name: string }): Promise<void> => {
+    const here = Object.entries(briefs ?? {}).find(([, brief]) => brief.characterId === characterId)?.[0];
+    try {
+      const brief = here === undefined ? lastBook(characterId, conversationId) ?? await readBook(characterId, conversationId) : undefined;
+      setSheets((all) => (all.length ? [...all.slice(0, -1), { ...all.at(-1)!, place }, { session: here ?? session, brief, opensAt }] : all));
+    } catch {
+      showToast({ title: `${called}’s page couldn’t be opened`, type: 'error' });
+    }
+  };
+  /** Somebody's card. A server from before people had names says only what they are on. */
+  function describePerson(who: number, session: string, { on, role, state, progress, work = [], onChat }: { on: string; /** What they are to the user, for whoever the conversation is with. */ role?: string; state: string; progress: ReactNode; work?: typeof jobs; onChat: () => void }): Described {
+    const brief = briefs?.[session];
+    if (!brief) return { label: `${on}, ${state}`, card: <><strong>{on}</strong>{progress}{jobRows(work)}{pinned !== null && <button type="button" className="person-chat" onClick={onChat}><MessageSquareText size={16} aria-hidden />Chat</button>}</> };
+    return {
+      label: role ? `${brief.name}, ${role}, ${state}` : `${on}, ${brief.name}, ${state}`, person: true, progress,
+      card: <PersonCard {...{ brief, on, role, progress, now, onChat, onOpenJob }} from={conversationId} moon={world === 'moon'} jobs={work} onAbout={() => openAbout(who, session)} />,
+    };
+  }
+  function describe(who: number): Described {
     if (who === JOBS && machine && tickets.length) {
       const owner = (session: string): Owner => {
         const look = lookFor(session);
@@ -417,20 +531,16 @@ export default function SceneView({ world, conversationId, place: given, charact
       };
       const names = [...new Set(tickets.map((job) => owner(job.session).title))].join(', ');
       return {
-        label: `${tickets.length > 1 ? `${tickets.length} jobs` : tickets[0].label}, ${names}`,
+        label: `${tickets.length > 1 ? `${tickets.length} jobs` : jobName(tickets[0])}, ${names}`,
         card: <JobsHere jobs={tickets} owner={owner} now={now} moon={world === 'moon'} onOpen={pinned === JOBS ? onOpenJob : undefined} />,
       };
     }
-    if (who === JOBS) return { label: `Jobs: ${jobs.map((job) => job.label).join(', ')}`, card: jobRows(jobs) };
+    if (who === JOBS) return { label: `Jobs: ${jobs.map(jobName).join(', ')}`, card: jobRows(jobs) };
     if (who === HOST) {
       const state = asking ? 'Waiting for your answer'
-        : running ? plain(note) || (activity ? ACTIVITY_WORDS[activity] : 'Working')
+        : running ? (activity ? doingWords(activity, plain(note) || null) : plain(note) || 'Working')
         : pending ?? (out > 0 ? `Waiting for ${out === 1 ? 'a worker' : `${out} workers`}` : 'Waiting for the next message');
-      return { label: `${name}, ${state}`, card: <>
-        <Who brief={briefs?.[conversationId]} on={name} moon={world === 'moon'} />
-        <span>{state}</span>
-        {pinned !== null && <Ways brief={briefs?.[conversationId]} onChat={onOpenChat} onAbout={() => { close(); setAbout(conversationId); }} />}
-      </> };
+      return describePerson(who, conversationId, { on: name, role: leads ? 'Project lead' : character === null ? 'Part of a project' : 'Your AI assistant', state, progress: running && !asking && activity ? <Doing activity={activity} line={plain(note) || null} /> : <span>{state}</span>, onChat: onOpenChat });
     }
     const worker = at.get(who)?.worker;
     if (!worker) return { label: '', card: null };
@@ -441,21 +551,24 @@ export default function SceneView({ world, conversationId, place: given, charact
     const words = bearing === 'unknown' ? 'Can’t tell whether it is still working'
       : waitingOn ? 'Waiting'
       : bearing === 'working' ? worker.activity ?? 'Working' : state;
-    return {
-      label: `${worker.task}, ${doing ? doingWords(doing, worker.activity).join(', ') : words}`,
-      card: <>
-        <Who brief={briefs?.[worker.worker]} on={worker.task} moon={world === 'moon'} />
-        {doing ? <Doing activity={doing} line={worker.activity} /> : <span>{words === 'Waiting' && wait
+    const progress = doing ? <Doing activity={doing} line={worker.activity} /> : <span>{words === 'Waiting' && wait
           ? <>{worker.waitPhrase ? 'Waiting for' : 'Waiting on'} <WaitText text={wait} workers={workers} coordinatorId={conversationId} references={references} onOpenSession={onOpenWorker} /></>
-          : words}</span>}
-        {jobRows(jobs.filter((job) => job.session === worker.worker))}
-        {pinned !== null && <Ways brief={briefs?.[worker.worker]} onChat={() => onOpenWorker(worker.worker)} onAbout={() => { close(); setAbout(worker.worker); }} />}
-      </>,
-    };
+          : words}</span>;
+    const work = jobs.filter((job) => job.session === worker.worker);
+    return { reported: !doing && words === 'Reported', ...describePerson(who, worker.worker, {
+      on: worker.task, state: doing ? doingWords(doing, worker.activity) : words, progress, work, onChat: () => onOpenWorker(worker.worker, 'chat'),
+    }) };
   }
 
-  const showing = laidOut && drawn?.world === world && drawn.phone === fit.phone && keyOf(drawn.place) === placeKey;
+  const showing = laidOut && drawn?.world === world && drawn.phone === fit.phone && keyOf(drawn.place) === keyOf(drawnAt(place, fit.low));
   const whole = fit && wholeOf(fit.phone);
+  const arrived = showing && onScreen?.world === world;
+  useLayoutEffect(() => {
+    if (!arrived) return;
+    lastUp.current = world;
+    held.current?.remove();
+    held.current = null;
+  }, [arrived, world]);
   const ground = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!showing || !fit || !leaving.current || !ground.current) return;
@@ -464,13 +577,13 @@ export default function SceneView({ world, conversationId, place: given, charact
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showing]);
   // The place itself comes up with its name. Then whoever is there comes into it.
-  const stillBox = useRef<HTMLCanvasElement>(null), phone = fit?.phone;
+  const stillBox = useRef<HTMLCanvasElement>(null), phone = fit?.phone, low = fit?.low;
   const [stillFor, setStillFor] = useState(''), up = useRef(false);
   up.current = showing;
   useLayoutEffect(() => {
     if (!laidOut || phone === undefined || !place) return;
     const put = (): void => {
-      const canvas = stillBox.current, picture = stillOf({ world, phone, place });
+      const canvas = stillBox.current, picture = stillOf({ world, phone, place: drawnAt(place, low) });
       // One that comes in later than the scene itself is for the next time.
       if (!canvas || !picture || up.current) return;
       canvas.width = picture.width; canvas.height = picture.height;
@@ -481,23 +594,23 @@ export default function SceneView({ world, conversationId, place: given, charact
     return onStill(put);
   // `placeKey` says all there is to say about `place`.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [laidOut, world, phone, placeKey]);
+  }, [laidOut, world, phone, low, placeKey]);
   const hasStill = phone !== undefined && stillFor === `${world} ${phone} ${placeKey}`;
   const { conversations } = useConversations(), near = usePlacesNear(conversationId, workers, conversations);
   useLayoutEffect(() => { if (!showing) stopAhead(); }, [showing]);
   useEffect(() => {
-    if (showing && phone !== undefined) keepReady(near.map((it) => ({ ...it, phone })));
-  }, [showing, phone, near]);
+    if (showing && phone !== undefined) keepReady(near.map((it) => ({ ...it, phone, place: drawnAt(it.place, low) })), reduced);
+  }, [showing, phone, low, near, reduced]);
   const water = fit ? foregroundDepth(fit.phone) * fit.zoom : 0;
   const onPicture = ({ phone, zoom }: Fit, { x, y }: { x: number; y: number }): { left: number; top: number } => {
     const { padX, padY } = plan(phone);
     return { left: (padX + x) * zoom, top: (padY + y + 2) * zoom };
   };
   const figures: (Figure & { person?: Member })[] = !showing ? [] : [
-    ...whereabouts.flatMap(({ who, walking, ...at }) => {
+    ...whereabouts.flatMap(({ who, walking, bubble: carried, ...at }) => {
       const person = people.get(who);
       if (!person) return [];
-      const bubble = !walking && (person.activity !== undefined || person.bearing === 'asking' || person.unheard);
+      const bubble = walking ? carried : person.activity !== undefined || person.bearing === 'asking' || person.unheard;
       return [{
         person, who, walking, ...onPicture(fit, at),
         width: Math.max(32, (bubble ? person.activity ? 25 : 24 : 22) * fit.zoom), height: Math.max(33, (bubble ? 59 : 32) * fit.zoom),
@@ -516,6 +629,7 @@ export default function SceneView({ world, conversationId, place: given, charact
   const onTheWay = active?.walking ?? false;
   useLayoutEffect(() => { if (!onTheWay) seeFromHere(); }, [onTheWay]);
   const host = figures.find(({ who }) => who === HOST) ?? null;
+  const readingAbout = about === null ? undefined : about === conversationId ? HOST : [...at].find(([, session]) => session.worker.worker === about)?.[0];
   const doing = plain(note) || (activity ? ACTIVITY_WORDS[activity] : null);
   return (
     <div
@@ -534,32 +648,35 @@ export default function SceneView({ world, conversationId, place: given, charact
         close();
       }}
     >
-      <div ref={scroller} className="scene-view" onScroll={lookAround}>
-        {/* A click rather than a press, so that moving the picture leaves the card open. */}
+      {/* A click rather than a press, so that moving the picture leaves what is open. On the view, as there can be sky over the picture. */}
+      <div ref={scroller} className="scene-view" onScroll={({ currentTarget: view }) => { heard.current = { x: view.scrollLeft, y: view.scrollTop }; lookAround(); }}
+        onClick={(event) => {
+          const began = press.current;
+          if (!began || (event.target as Element).closest('button, .scene-card') || began.dragged(event)) return;
+          if (began.spot) { began.spot.click(); return; }
+          // One thing at a time, as with Escape: a card is over what was said.
+          if (pinned === null && !began.spent) exchange?.setOpen(false);
+          close();
+        }}>
         <div
           ref={ground}
           className="scene-ground"
           style={fit && whole ? {
-            // Until there is a picture. Past the end of one is the dark it fades to.
-            background: place && !showing && !hasStill ? TINTS[place.country] : undefined,
+            // Until there is a picture on the screen. Past the end of one is the dark it fades to.
+            background: place && !arrived && !hasStill ? TINTS[place.country] : undefined,
             width: whole.width * fit.zoom,
             height: whole.height * fit.zoom,
-            // Only pan as far as the water goes, unless the dock needs the
+            // Only pan as far as the water goes, or as where it opens, unless the dock needs the
             // entire margin as well to let the lowest worker come into view.
-            paddingBottom: `calc(clamp(var(--dock-height) - ${plan(fit.phone).padY * fit.zoom}px, ${water}px, var(--dock-height)) + var(--talk-room, 0px))`,
+            paddingBottom: `calc(max(clamp(var(--dock-height) - ${plan(fit.phone).padY * fit.zoom}px, ${water}px, var(--dock-height)), ${fit.y + fit.column - whole.height * fit.zoom}px) + var(--talk-room, 0px))`,
           } : undefined}
-          onPointerDown={(event) => { pressed.current = (event.target as Element).closest<HTMLElement>('.scene-spot'); }}
-          onClick={(event) => {
-            if ((event.target as Element).closest('button, .scene-card')) return;
-            if (pressed.current) pressed.current.click();
-            else close();
-          }}
         >
           <div className="scene-picture" aria-hidden hidden={!hasStill} style={fit && whole ? { height: whole.height * fit.zoom + water } : undefined}><canvas ref={stillBox} /></div>
           <div ref={picture} className="scene-picture" data-over={hasStill || undefined} aria-hidden hidden={!showing}
             style={fit && whole ? { height: whole.height * fit.zoom + water } : undefined} />
           {figures.flatMap(({ who, person, walking, left, top, width, height }) => {
             const answer = who !== HOST ? null : exchange ? () => { close(); exchange.setOpen(!exchange.open); } : onQuestion;
+            const summary = describe(who);
             return [
               <button
                 key={who}
@@ -574,23 +691,29 @@ export default function SceneView({ world, conversationId, place: given, charact
                 data-walking={walking || undefined}
                 data-bearing={person?.bearing}
                 data-activity={person?.activity}
-                aria-label={exchange && who === HOST ? `${describe(who).label}. ${exchange.open ? 'Put away' : 'Show'} what you said to each other` : answer && who === HOST ? `Answer ${name}` : describe(who).label}
+                aria-label={exchange && who === HOST ? `${summary.label}. ${exchange.open ? 'Put away' : 'Show'} what you said to each other` : answer && who === HOST ? `Answer ${name}` : summary.label}
+                data-marked={marked === who || undefined}
                 aria-pressed={answer ? undefined : pinned === who}
                 // Whoever is drawn in front gets the press when one passes another.
                 style={{ left, top, width, height, zIndex: figures.filter((other) => other.top < top).length }}
                 onPointerEnter={(event) => {
-                  if (event.pointerType === 'touch' || !window.matchMedia('(any-hover: hover)').matches) return;
+                  if (event.pointerType === 'touch' || !window.matchMedia(HOVERS).matches) return;
+                  stay();
                   seeFromHere();
                   setHovered(who);
                 }}
-                onPointerLeave={() => setHovered(null)}
+                onPointerLeave={() => (summary.person ? away() : setHovered(null))}
                 onFocus={({ currentTarget }) => {
                   if (!currentTarget.matches(':focus-visible')) return;
                   currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' });
                   seeFromHere();
                   setHovered(who);
                 }}
-                onBlur={() => setHovered(null)}
+                onBlur={({ relatedTarget }) => {
+                  // Safari takes the focus off somebody before it sends a click on a card, and doesn't say where it went.
+                  if (summary.person && (hovered !== who || cards.current?.contains(relatedTarget) || cards.current?.querySelector('.scene-card:hover'))) return;
+                  setHovered(null);
+                }}
                 onClick={({ currentTarget }) => {
                   if (answer) { answer(); return; }
                   // Safari doesn't focus what it clicks, and Escape needs somewhere to start. A reply being written keeps its keyboard.
@@ -603,9 +726,12 @@ export default function SceneView({ world, conversationId, place: given, charact
                 }}
               />,
               // Right after whoever it is about, so that Tab goes from them to its links.
-              active?.who === who && !(who === HOST && exchange?.open) && (
-                <div key="card" ref={cards} className="scene-cards">
-                  <Card key={who} active={active} figures={figures} from={cardView} pinned={pinned === who}>{describe(who).card}</Card>
+              active?.who === who && carded === who && (
+                <div key="card" ref={cards} className="scene-cards"
+                  onPointerEnter={summary.person && pinned === null ? stay : undefined}
+                  onPointerLeave={summary.person && pinned === null ? away : undefined}
+                  onBlur={({ currentTarget, relatedTarget }) => { if (summary.person && !currentTarget.contains(relatedTarget) && !currentTarget.querySelector('.scene-card:hover')) setHovered(null); }}>
+                  <Card key={who} person={summary.person} zoom={fit!.zoom} active={active} figures={figures} from={cardView} pinned={pinned === who}>{summary.card}</Card>
                 </div>
               ),
             ];
@@ -615,15 +741,19 @@ export default function SceneView({ world, conversationId, place: given, charact
       {exchange && fit && showing && (
         <Talk
           {...{ exchange, conversationId, name, still, ready, running, doing, host, frame, scroller, layWords, onOpenChat }}
-          about={briefs?.[conversationId] && { look: briefs[conversationId].look, name: briefs[conversationId].name, onOpen: () => setAbout(conversationId) }}
+          about={briefs?.[conversationId] && { look: drawnAs(briefs[conversationId]), name: briefs[conversationId].name, onOpen: () => setAbout(conversationId) }}
           covered={about !== null}
           moon={world === 'moon'}
           busy={running && activity !== undefined}
           onManner={setManner}
         />
       )}
-      {about !== null && briefs?.[about] && (
-        <Sheet key={about} brief={briefs[about]} from={conversationId} moon={world === 'moon'} onOpenChat={() => (about === conversationId ? onOpenChat() : onOpenWorker(about))} onClose={() => setAbout(null)} />
+      {sheet && about !== null && (briefs?.[about] ?? sheet.brief) && (
+        <Sheet key={`${sheets.length}:${about}`} brief={(briefs?.[about] ?? sheet.brief)!} from={conversationId} moon={world === 'moon'}
+          opensAt={sheet.opensAt} place={sheet.place} opener={(sheet.place ?? sheets.at(-2)?.place)?.opener} back={sheets.length > 1 ? { name: sheets.at(-2)!.place!.name, go: () => setSheets((all) => all.slice(0, -1)) } : undefined}
+          onVisit={(person, opensAt, place) => { void onVisit(person, opensAt, place); }}
+          session={about} {...(readingAbout === undefined || !people.has(readingAbout) ? { progress: null } : (({ progress, reported }) => ({ progress, reported }))(describe(readingAbout)))}
+          onOpenChat={() => (about === conversationId ? onOpenChat() : onOpenWorker(about, 'chat'))} onClose={() => { close(); setAbout(null); }} />
       )}
       {place?.near?.alone && character?.canPromote && character.keepsake && showing && !exchange?.open && about === null && lostAt === null && roomHeight >= PROJECT_ROOM && (
         <MakeProjectPill name={name} onMake={onMakeProject} />
@@ -640,33 +770,33 @@ export default function SceneView({ world, conversationId, place: given, charact
   );
 }
 
-/** Who somebody is, and what they are on. An older server knows nobody, and then it is only that. */
-const Who = ({ brief, on, moon }: { brief: PersonBrief | undefined; on: string; moon: boolean }): JSX.Element => (brief
-  ? <div className="scene-who"><Face look={brief.look} moon={moon} scale={2} /><span><strong>{brief.name}</strong><small>{on}</small></span></div>
-  : <div className="scene-who"><strong>{on}</strong></div>);
-
-const Ways = ({ brief, onChat, onAbout }: { brief: PersonBrief | undefined; onChat: () => void; onAbout: () => void }): JSX.Element => (
-  <div className="scene-does">
-    <button type="button" onClick={onChat}><MessageSquareText size={16} aria-hidden />Chat</button>
-    {brief && <button type="button" onClick={onAbout} aria-label={`About ${brief.name}`}><UserRound size={16} aria-hidden />Character</button>}
-  </div>
-);
+/** Someone in the picture, in words and on a card. `person` when it is about somebody known, whose links can be used without choosing them, and `reported` when their report is all there is to say of now. */
+interface Described { label: string; card: ReactNode; person?: boolean; progress?: ReactNode; reported?: boolean }
+/** Long enough to cross the gap to a card, or a corner of somebody else. */
+const LEAVE_MS = 360;
 
 /** How far the dark behind Since your message reaches above it while a card is open: `--reach` in since.css. */
 const LIST_SHADE = 24;
 
+/** Somebody's card goes beside them where the view is at least this big. In a smaller one that would be over the others, so it goes along the top or, over somebody there, the bottom. In a low, wide one, as on a phone held sideways, it takes the side they are not on. */
+const BESIDE = { width: 600, height: 300 };
+/** Somebody can be pointed at without being chosen. */
+const HOVERS = '(any-hover: hover)';
+/** The arrow over whoever a card is about, and their hair, in the picture's own pixels. */
+const MARK = 17;
+
 /** What someone is doing, next to them and clear of everyone else. */
-function Card({ active, figures, from, pinned, children }: { active: Figure; figures: readonly Figure[]; from: { x: number; y: number }; pinned: boolean; children: ReactNode }): JSX.Element {
+function Card({ active, zoom, figures, from, pinned, children, person }: { active: Figure; zoom: number; figures: readonly Figure[]; from: { x: number; y: number }; pinned: boolean; children: ReactNode; person?: boolean }): JSX.Element {
   const card = useRef<HTMLDivElement>(null);
   // Since your message grows and shrinks with what is in it.
   const [, placeAgain] = useReducer((n: number) => n + 1, 0);
-  // The jobs' card changes size with whose are shown.
+  // The jobs' card changes size with whose are shown, and somebody's when what they did before comes in.
   useLayoutEffect(() => {
-    if (active.who !== JOBS || !card.current?.querySelector('.press-jobs')) return;
+    if (!card.current || !(person || (active.who === JOBS && card.current.querySelector('.press-jobs')))) return;
     const size = new ResizeObserver(placeAgain);
     size.observe(card.current);
     return () => size.disconnect();
-  }, [active.who]);
+  }, [active.who, person]);
   const watched = useRef<{ list: Element; observer: ResizeObserver } | null>(null);
   useEffect(() => () => watched.current?.observer.disconnect(), []);
   useLayoutEffect(() => {
@@ -674,7 +804,7 @@ function Card({ active, figures, from, pinned, children }: { active: Figure; fig
     if (!card.current || !view || !scene) return;
     const { clientWidth: width, scrollWidth } = view;
     // A card with links on it ends above that list, where all of it can be reached.
-    const over = pinned ? scene.parentElement?.querySelector(':scope > .since[data-page="lines"] > .since-column') ?? null : null;
+    const over = person || pinned ? scene.parentElement?.querySelector(':scope > .since[data-page="lines"] > .since-column') ?? null : null;
     if (over !== (watched.current?.list ?? null)) {
       watched.current?.observer.disconnect();
       watched.current = over && { list: over, observer: new ResizeObserver(placeAgain) };
@@ -682,9 +812,26 @@ function Card({ active, figures, from, pinned, children }: { active: Figure; fig
     }
     const full = scene.clientHeight;
     const height = over ? Math.max(0, Math.min(full, over.getBoundingClientRect().top - scene.getBoundingClientRect().top - LIST_SHADE)) : full;
+    // Never undefined, with which toggleAttribute turns it on and off by turns.
+    const docked = person === true && (width < BESIDE.width || full < BESIDE.height);
+    card.current.toggleAttribute('data-docked', docked);
+    if (docked) {
+      const half = full < BESIDE.height && width >= 480, wide = Math.min(436, half ? Math.max(300, width / 2 - 24) : width - 16);
+      const left = !half ? (width - wide) / 2 : active.left - from.x > width / 2 ? 8 : width - wide - 8;
+      Object.assign(card.current.style, { top: '8px', left: `${Math.round(left)}px`, width: `${wide}px`, maxWidth: '', minWidth: '', translate: `${view.scrollLeft}px ${view.scrollTop - skyOf(view as HTMLElement)}px` });
+      card.current.style.setProperty('--room', `${Math.max(44, height - 25)}px`);
+      const above = active.top - active.height - MARK * zoom - from.y, below = height - (active.top - from.y);
+      // Under a pointer it leaves them clear, so that a click is on them and not on its Chat. What doesn't fit then scrolls.
+      if (!half && window.matchMedia(HOVERS).matches) card.current.style.setProperty('--room', `${Math.max(44, Math.min(height - 25, Math.max(above - 10, below - 16) - 9))}px`);
+      const tall = card.current.offsetHeight;
+      if (!half && above < tall + 10 && below > above) card.current.style.top = `${Math.max(8, height - tall - 8)}px`;
+      return;
+    }
+    card.current.style.translate = '';
     const scrollHeight = view.scrollHeight - view.clientHeight + height;
+    const marked = person ? { ...active, height: active.height + MARK * zoom } : active;
     if (active.walking) {
-      carryCard({ x: view.scrollLeft, y: view.scrollTop, width, height }, card.current, active);
+      carryCard({ x: view.scrollLeft, y: view.scrollTop, width, height }, card.current, marked);
       return;
     }
     // They may have stopped out of sight. It is placed as if the view had gone there with them.
@@ -693,7 +840,12 @@ function Card({ active, figures, from, pinned, children }: { active: Figure; fig
     const glimpsed = active.top > from.y && active.top - active.height < from.y + full - 12;
     const room = { x: along(from.x, width, active.left, scrollWidth), y: glimpsed ? from.y : along(from.y, height, active.top, scrollHeight), width, height };
     // Somebody going past doesn't push it about.
-    placeCard(room, card.current, active, figures.filter((figure) => !figure.walking));
+    placeCard(room, card.current, marked, figures.filter((figure) => !figure.walking).map((figure) => (figure.who === active.who ? marked : figure)));
   });
-  return <div ref={card} role="status" className="scene-card" data-pinned={pinned || undefined}><div className="scene-body">{children}</div></div>;
+  const body = useRef<HTMLDivElement>(null);
+  /** Whether some of it is further down. A scrollbar says so only on some computers. */
+  const markMore = (): void => { const it = body.current; it?.toggleAttribute('data-more', it.scrollHeight - it.clientHeight - it.scrollTop > 4); };
+  // After it has been given its room, above.
+  useLayoutEffect(markMore);
+  return <div ref={card} role={person ? 'group' : 'status'} className="scene-card" data-person={person || undefined} data-pinned={pinned || undefined}><div ref={body} className="scene-body" onScroll={markMore}>{children}</div></div>;
 }

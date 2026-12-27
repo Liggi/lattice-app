@@ -1,6 +1,7 @@
 /* Draws the landscape away from the page, so that laying out a town never holds up a click or a scroll. */
 import { home } from './art/home';
 import type { Place } from './art/types';
+import { keptAreGone, LOOK_MS } from './kept';
 import { settlement } from './moon/settlement';
 import { createPace, type Pace } from './pace';
 import { camp } from './strips/camp';
@@ -62,9 +63,21 @@ function aim(it: Hung): void {
   scope.postMessage({ type: 'aimed', scene: it.name, place });
 }
 
+function stopIfGone(): boolean {
+  if (!keptAreGone()) return false;
+  for (const each of hung.values()) stop(each);
+  scope.postMessage({ type: 'gone' });
+  return true;
+}
+/** While nothing moves, it still has to stay on the page. */
+function lookAgain(it: Hung): void {
+  it.timer = setTimeout(() => { if (!stopIfGone()) lookAgain(it); }, LOOK_MS);
+}
+
 function draw(it: Hung): void {
   const { scene, env } = it;
   if (!env?.width || !env.height || (isHome(it.name) && !env.home)) return;
+  if (stopIfGone()) return;
   const easing = scene.draw(it.canvas, env.still ? 0 : ((it.stoppedAt ?? performance.now()) - it.stood) / 100, env);
   if (!it.drawn) {
     it.drawn = true;
@@ -72,8 +85,10 @@ function draw(it: Hung): void {
   }
   aim(it);
   if (easing || (!env.still && it.stoppedAt === null)) it.pace.next(() => draw(it));
+  else if (it.stoppedAt === null) lookAgain(it);
 }
 
+keptAreGone();
 scope.onmessage = ({ data }) => {
   if (data.type === 'hang') {
     hung.set(data.scene, {

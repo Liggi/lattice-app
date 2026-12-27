@@ -20,7 +20,7 @@ function due(events: ProjectEventLike[], now: number, extra: { workers?: Array<{
   return decayingAsks({
     state: foldProjectState(events),
     liveWorkers: (extra.workers ?? []).map((worker) => ({ movedOn: false, ...worker })),
-    card: extra.card ?? null,
+    cards: extra.card ? [extra.card] : [],
     repliedAt: extra.replied ?? new Map(),
     now,
   }).map((ask) => ask.thread.seq);
@@ -90,6 +90,6 @@ describe('ask decay', () => {
     const thread = foldProjectState([usersCall('place names')]).open[0];
     const line = decayedLine(thread, 7.4 * 3_600_000);
     expect(line).toBe(`You left thread [${thread.seq}] "place names?" unanswered for 7 hours, so it has moved to the project's backlog.`
-      + ` You can restore it from there. Only if the work is truly blocked on you, unpark it (\`--unpark ${thread.seq}\`) and post a new \`lattice ask --thread ${thread.seq}\` card; otherwise leave it parked.`);
+      + ` You can restore it from there. Only if the work is truly blocked on you, ask again: revise its question with \`lattice ask --revises <id>\` (\`lattice ask --list\` shows the id), or, if it has none, unpark it (\`--unpark ${thread.seq}\`) and post a \`lattice ask --thread ${thread.seq}\` card. Otherwise leave it parked.`);
   });
 });

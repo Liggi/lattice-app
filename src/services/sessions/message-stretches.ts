@@ -11,7 +11,7 @@ import type { SessionEvent } from '@liggi/agent-ui-harness/protocol';
 import { getEvents } from '../../session-history/repository.js';
 import { DatabaseProvider } from '../infrastructure/database-provider.js';
 import { externalizeEventImages } from '../../harness/event-images.js';
-import { DECISION_ACTION_RAN_EVENT, DECISION_ANSWERED_EVENT, DECISION_ASKED_EVENT, DECISION_DISMISSED_EVENT, DECISION_SETTLED_EVENT, DECISION_WITHDRAWN_EVENT } from '../../types/decisions.js';
+import { DECISION_LOG_EVENTS } from '../../types/decisions.js';
 import { EXPLAIN_ASKED_EVENT, EXPLAIN_CHECKED_EVENT, EXPLAIN_DISPUTED_EVENT, EXPLAIN_FINISHED_EVENT, EXPLAIN_HINT_EVENT } from '../../types/explain.js';
 import { FEEDBACK_PROPOSED_EVENT } from '../../types/feedback.js';
 import { REPLY_HELD_EVENT, REPLY_SENT_EVENT, REPLY_UNDONE_EVENT } from '../../types/held-replies.js';
@@ -25,7 +25,7 @@ const TYPES = [
   'content', 'turn:end', 'run:start', 'run:end', 'run:error',
   'input:sent', 'input:resent', INBOX_QUEUED_EVENT, INBOX_READ_EVENT, INBOX_WITHDRAWN_EVENT, INPUT_DELIVERED_EVENT,
   ...WORKER_EVENT_TYPES, WORKER_REPORT_SUMMARY_EVENT,
-  DECISION_ASKED_EVENT, DECISION_ANSWERED_EVENT, DECISION_SETTLED_EVENT, DECISION_DISMISSED_EVENT, DECISION_WITHDRAWN_EVENT, DECISION_ACTION_RAN_EVENT,
+  ...DECISION_LOG_EVENTS,
   REPLY_HELD_EVENT, REPLY_UNDONE_EVENT, REPLY_SENT_EVENT,
   EXPLAIN_ASKED_EVENT, EXPLAIN_CHECKED_EVENT, EXPLAIN_HINT_EVENT, EXPLAIN_DISPUTED_EVENT, EXPLAIN_FINISHED_EVENT,
   FEEDBACK_PROPOSED_EVENT, PROJECT_NOTED_EVENT,

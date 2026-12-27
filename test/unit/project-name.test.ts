@@ -29,6 +29,8 @@ vi.mock('../../src/services/sessions/session-info-service.js', () => ({
     }),
   },
 }));
+const emitInsightsUpdate = vi.fn(async () => {});
+vi.mock('../../src/services/sessions/session-activity-watcher.js', () => ({ getSessionActivityWatcher: () => ({ emitInsightsUpdate }) }));
 vi.mock('../../src/services/sessions/conversation-service.js', () => ({
   ConversationService: {
     getInstance: () => ({ getConversation: () => ({ coordinator: isCoordinator }) }),
@@ -116,6 +118,8 @@ describe('generating and storing a project name', () => {
     const name = await generateProjectName('conv-proj', 'Own the ongoing development of Lattice orchestrator and the restyled app');
 
     expect(name).toBe('Lattice workspace improvements');
+    // An open sidebar shows it without waiting for the turn to end.
+    expect(emitInsightsUpdate).toHaveBeenCalledWith('conv-proj', 'patched');
     expect(updateSessionInfo).toHaveBeenCalledWith('conv-proj', { project_name: 'Lattice workspace improvements' });
     const [, update] = updateSessionInfo.mock.calls[0] as [string, Record<string, unknown>];
     expect(update).not.toHaveProperty('custom_name');

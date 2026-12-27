@@ -302,6 +302,85 @@ for (const world of worlds) test.describe(world, () => {
     await expect.poll(inSight).toEqual(['Blue']);
   });
 
+  test('what was just sent stands whole and still, with nothing to scroll, until its answer comes', async ({ lattice, page, isMobile }, info) => {
+    const { id, say, talk, list } = await open(lattice, page, world, info.outputDir);
+    await say(LONG);
+    const sent = page.locator('.talk-line[data-first]'), waiting = page.locator('.talk-unread');
+    /** How much of each is out of sight, and where the message is. */
+    const hidden = (it: Locator): Promise<number> => it.evaluate((node) => node.scrollHeight - node.clientHeight);
+    const at = async (): Promise<number> => (await sent.boundingBox())!.y;
+    // Seven lines on a phone, and three on a desktop.
+    await write(page, info, 'There’s still some jank sometimes. When you send a message and you get that clipped bubble at the bottom you can kind of half scroll it, and the messages before it come through one at a time.');
+    await expect(talk).toHaveAttribute('data-phase', 'sent');
+    await page.waitForTimeout(400);
+    expect(await hidden(list)).toBe(0);
+    const before = await at();
+    await list.evaluate((it) => { it.scrollTop -= 45; });
+    if (!isMobile) {
+      await sent.hover();
+      await page.mouse.wheel(0, -45);
+      await page.waitForTimeout(200);
+    }
+    expect(await at()).toBe(before);
+    // Another under it leaves both whole.
+    await write(page, info, 'And the new key?');
+    await expect(waiting.locator('[data-line^="h-"]')).toHaveCount(1);
+    expect(await hidden(list)).toBe(0);
+    expect(await hidden(waiting)).toBe(0);
+    await lattice.call(`/api/test/act/${id}`, { read: true });
+    await expect(waiting).toHaveCount(0);
+    await say(TIDES);
+    await expect(talk).toHaveAttribute('data-phase', 'voice');
+    await expect(list.getByText(TIDES)).toBeInViewport({ ratio: 0.9 });
+  });
+
+  test('one too long to show whole scrolls through itself alone, and an answer to several comes into sight', async ({ lattice, page }, info) => {
+    const { id, say, talk, list, drag } = await open(lattice, page, world, info.outputDir);
+    await say(COVERS);
+    const long = Array.from({ length: 40 }, (_, i) => `Point ${i + 1} goes beside its crossing.`).join('\n');
+    await write(page, info, long);
+    await expect(talk).toHaveAttribute('data-phase', 'sent');
+    await expect.poll(() => list.evaluate((it) => it.scrollHeight - it.clientHeight - it.scrollTop)).toBeLessThanOrEqual(1);
+    await drag(-5000);
+    await expect(list.locator('.talk-line')).toHaveCount(1);
+    await expect(list).not.toContainText(COVERS);
+    await write(page, info, 'Then print both covers.');
+    await lattice.call(`/api/test/act/${id}`, { read: true });
+    await expect(page.locator('.talk-unread')).toHaveCount(0);
+    await say(TIDES);
+    await expect(talk).toHaveAttribute('data-phase', 'voice');
+    await expect(list.getByText(TIDES)).toBeInViewport({ ratio: 0.9 });
+  });
+
+  test('what was said before is a tap away while an answer is awaited, and the answer leaves it where it is', async ({ lattice, page }, info) => {
+    const { say, talk, list, line, drag, top, putAway, tap, balloon } = await open(lattice, page, world, info.outputDir);
+    await say(LONG);
+    const earlier = talk.getByRole('button', { name: 'Earlier messages' });
+    await write(page, info, 'Is the lane dry?');
+    await expect(talk).toHaveAttribute('data-phase', 'sent');
+    await earlier.click();
+    await expect(talk).toHaveAttribute('data-phase', 'voice');
+    await expect(list.getByText('Marker 12 is checked')).toBeInViewport({ ratio: 0.9 });
+    await drag(-150);
+    const place = await top();
+    // Put away and opened again, it is where it was left.
+    await page.waitForTimeout(100);
+    await putAway();
+    await tap();
+    await expect(talk).toHaveAttribute('data-phase', 'voice');
+    expect(Math.abs(await top() - place)).toBeLessThanOrEqual(2);
+    await say(COVERS);
+    await expect(line(COVERS)).toHaveCount(1);
+    expect(Math.abs(await top() - place)).toBeLessThanOrEqual(2);
+    await page.waitForTimeout(100);
+    await putAway();
+    await expect.poll(balloon).toBe(true);
+    // Sending goes on from there.
+    await write(page, info, 'Print a spare too.');
+    await expect(talk).toHaveAttribute('data-phase', 'sent');
+    await expect(list.locator('.talk-line')).toHaveCount(1);
+  });
+
   test('what was just sent and what is being done about it are whole over a phone’s keyboard, with a job under them', async ({ lattice, page, isMobile }, info) => {
     test.skip(!isMobile, 'a phone’s keyboard');
     const { id, say, tap, drag, talk, list } = await open(lattice, page, world, info.outputDir), box = page.getByRole('textbox').last();

@@ -13,9 +13,14 @@
  *                                                             showed after it
  *   `explain:hint     { id, idea }`                           a hint opened
  *   `explain:disputed { id, idea, text }`                     "I covered this"
- *   `explain:finished { id, passed, text, inboxId }`          the user is done;
+ *   `explain:finished { id, passed, text, marks, flags, … }`  the user is done;
  *                                                             the agent gets
  *                                                             one line
+ *
+ * Two readings of a check: the marks shown while the user types are steady,
+ * so they lean on the check before; whether the explanation passes is read
+ * from its own text alone (`explainVerdict`), so credit an earlier draft
+ * earned never carries a later one.
  *
  * The checks are the telemetry: `lattice explain log` replays them, so the
  * agent can see where the user got stuck.
@@ -67,6 +72,11 @@ export interface ExplainAskedData {
   prompt: string;
   ideas: ExplainIdea[];
   misconceptions: ExplainMisconception[];
+  /**
+   * Posted without a TypeSafe key: nothing marks the draft, the user writes
+   * it and sends it, and the agent judges it in the thread.
+   */
+  practice?: boolean;
 }
 
 export type IdeaMark = 'none' | 'part' | 'met';
@@ -97,6 +107,9 @@ export interface ExplainFinishedData {
   passed: boolean;
   text: string;
   inboxId: string;
+  /** How the finished text did on its own. Absent on a practice card, and on cards finished before 2026-12-22, which show their last check. */
+  marks?: Record<string, IdeaMark>;
+  flags?: ExplainFlag[];
 }
 
 export interface ExplainState {
@@ -198,6 +211,36 @@ export function explainStatus(asked: ExplainAskedData, marks: Record<string, Ide
   if (shown.every((mark) => mark === 'met')) return 'demonstrated';
   if (shown.some((mark) => mark !== 'none')) return 'add-more';
   return 'keep-going';
+}
+
+export interface ExplainVerdict {
+  marks: Record<string, IdeaMark>;
+  flags: ExplainFlag[];
+  passed: boolean;
+}
+
+/** What a check says of its own text, with nothing held over from the drafts before it. */
+export function explainVerdict(asked: ExplainAskedData, checked: Pick<ExplainCheckedData, 'text' | 'scores' | 'misconceptionP' | 'flags'>): ExplainVerdict {
+  const marks = Object.fromEntries(asked.ideas.map((idea) => [idea.id, markForScore(checked.scores[idea.id]?.score ?? 0)]));
+  const flags = checked.flags
+    .filter((flag) => (checked.misconceptionP[flag.id] ?? 0) >= MISCONCEPTION_ON)
+    .map((flag) => ({ id: flag.id, sentence: flag.sentence && checked.text.includes(flag.sentence) ? flag.sentence : null }));
+  return { marks, flags, passed: explainStatus(asked, marks, flags) === 'demonstrated' };
+}
+
+/**
+ * What the card shows after a check: the steady marks, until either they or
+ * the text itself say everything is there. Then it shows the text's own
+ * verdict, so the card says "demonstrated" exactly when finishing would pass,
+ * and an idea that falls short shows which one it is.
+ */
+export function shownAfterCheck(
+  asked: ExplainAskedData,
+  steady: Pick<ExplainCheckedData, 'marks' | 'flags'>,
+  verdict: ExplainVerdict,
+): Pick<ExplainCheckedData, 'marks' | 'flags' | 'status'> {
+  const { marks, flags } = verdict.passed || explainStatus(asked, steady.marks, steady.flags) === 'demonstrated' ? verdict : steady;
+  return { marks, flags, status: explainStatus(asked, marks, flags) };
 }
 
 export const STATUS_TEXT: Record<ExplainStatus, string> = {

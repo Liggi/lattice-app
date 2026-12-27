@@ -26,18 +26,22 @@
 
 import { deriveSessionStatusFromEvents } from '../../harness/derive-session-status.js';
 import { getEventStorage } from '../../harness/event-message-reader.js';
+import { SESSION_TIME_INDEX, SESSION_TYPE_INDEX } from '../../harness/sqlite-event-storage.js';
 import { createLogger } from '../infrastructure/logger.js';
 import { DatabaseProvider } from '../infrastructure/database-provider.js';
 import { userName } from '../user-profile.js';
+import { prepared } from '../../utils/prepared.js';
+import { jobWatch } from './job-watch.js';
 import { drainInbox, enqueueInboxItem, hasUnreadInboxItems } from './session-inbox.js';
 import { readWorkerStates } from './worker-events.js';
 import { readWorkerRuntime } from './worker-runtime.js';
 import type { WorkerRuntime, WorkerState } from '../../types/worker-events.js';
+import { SERVER_SENDER } from '../../types/inbox.js';
 
 const logger = createLogger('WaitWatch');
 
 /** Who the lines this sends are from; the same voice as the restart carry-on note. */
-const SENDER = 'the server';
+const SENDER = SERVER_SENDER;
 
 /** How many status events back to look for a background task or wakeup still pending. */
 const STATUS_WINDOW = 1000;
@@ -98,6 +102,12 @@ export interface WaitWatchDeps {
   runtime?: (sessionId: string) => WorkerRuntime;
   liveness?: (sessionId: string, runtime: WorkerRuntime) => Liveness;
   queued?: (sessionId: string) => boolean;
+  /** Whether a job it started in the background is running: the server messages it when that ends. */
+  backgroundJob?: (sessionId: string) => boolean;
+}
+
+function hasBackgroundJob(sessionId: string): boolean {
+  return jobWatch().store.running().some((job) => job.session === sessionId && job.background !== undefined);
 }
 
 /**
@@ -120,7 +130,7 @@ export function unarmedWaitReason(
   // `unknown` is no harness to ask, which is not evidence of anything.
   if (runtime === 'unknown') return null;
   const self = livenessOf(state.worker, runtime);
-  if (self.active || self.pendingWork || queuedOf(state.worker)) return null;
+  if (self.active || self.pendingWork || queuedOf(state.worker) || (deps.backgroundJob ?? hasBackgroundJob)(state.worker)) return null;
 
   const classified = classifyWait(state.waitingOn, [coordinator, ...roster].filter((id) => id !== state.worker));
   const { kind } = classified;
@@ -149,7 +159,7 @@ export function unarmedWaitLine(phrase: string, reason: string): string {
   return (
     `Your last report says you are waiting on ${phrase}, but nothing is set up to wake you: ${reason}. ` +
     'Nothing will reach you on its own. Check on it now; if it has not happened yet, arm a background command, ' +
-    'Monitor or ScheduleWakeup that ends when it does, then end your turn with the same `Waiting on:` line. ' +
+    'Monitor, ScheduleWakeup or `lattice run --background` job that ends when it does, then end your turn with the same `Waiting on:` line. ' +
     'If what you are really waiting on is front, including a decision front is getting from the user, say that in the line instead.'
   );
 }
@@ -185,7 +195,7 @@ function nudgeDeliveredAt(worker: string): Date | null {
 }
 
 export function isArchived(sessionId: string): boolean {
-  const row = DatabaseProvider.getInstance().getDb().prepare(
+  const row = prepared(DatabaseProvider.getInstance().getDb(),
     `SELECT archived FROM sessions WHERE session_id = ? OR conversation_id = ? LIMIT 1`,
   ).get(sessionId, sessionId) as { archived: number } | undefined;
   return row?.archived === 1;
@@ -272,17 +282,34 @@ export async function checkWaitingWorkers(coordinator: string, deps: WaitWatchDe
   return sent;
 }
 
-/** Coordinators with worker activity recently enough that a wait could still matter. */
-export function activeCoordinators(sinceMs: number): string[] {
+/**
+ * Coordinators with an event of one of these types at or after `sinceMs`.
+ *
+ * Neither index holds both the type and the time, and a plain filter on the
+ * two read every recent event's whole row until one matched: 2.7s on a 30GB
+ * log, on the main thread, for each watch every minute (2026-12-27). Matching
+ * the two indexes on seq reads no rows. It looks at every recent event rather
+ * than the newest of each type, because an event can be stored after one with
+ * a later time.
+ */
+export function coordinatorsWithEventsSince(types: readonly string[], sinceMs: number): string[] {
   const rows = DatabaseProvider.getInstance().getDb().prepare(
     `SELECT c.conversation_id AS id FROM conversations c
       WHERE c.coordinator = 1
-        AND EXISTS (SELECT 1 FROM harness_events e
-                     WHERE e.session_id = c.conversation_id
-                       AND e.type IN ('worker:reported', 'worker:started', 'worker:answered')
-                       AND e.timestamp >= ?)`,
-  ).all(sinceMs) as Array<{ id: string }>;
+        AND EXISTS (SELECT 1 FROM harness_events recent INDEXED BY ${SESSION_TIME_INDEX}
+                     WHERE recent.session_id = c.conversation_id
+                       AND recent.timestamp >= ?
+                       AND EXISTS (SELECT 1 FROM harness_events e INDEXED BY ${SESSION_TYPE_INDEX}
+                                    WHERE e.session_id = c.conversation_id
+                                      AND e.type IN (${types.map(() => '?').join(', ')})
+                                      AND e.seq = recent.seq))`,
+  ).all(sinceMs, ...types) as Array<{ id: string }>;
   return rows.map((row) => row.id);
+}
+
+/** Coordinators with worker activity recently enough that a wait could still matter. */
+export function activeCoordinators(sinceMs: number): string[] {
+  return coordinatorsWithEventsSince(['worker:reported', 'worker:started', 'worker:answered'], sinceMs);
 }
 
 /** How far back a coordinator's last worker event may be for its waits to be checked. */

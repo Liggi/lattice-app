@@ -10,8 +10,11 @@ interface ServerConfig {
   port?: number;
   defaultPermissionMode?: string;
   defaultModel?: string;
+  defaultClaudeEffort?: string;
   defaultProvider?: 'claude' | 'codex' | 'antigravity' | 'inkling' | 'endpoint';
   defaultCodexModel?: string;
+  defaultCodexEffort?: string;
+  codexLevels?: import('@/constants/codex-models').CodexLevels;
   defaultAntigravityModel?: string;
   defaultEndpointModel?: string;
   defaultWorkingDirectory?: string;

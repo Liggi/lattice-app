@@ -25,6 +25,10 @@ function fail(message: string): never {
   process.exit(1);
 }
 
+function jobTag(job: Pick<JobRecord, 'state' | 'service'>): string {
+  return job.service && isActiveJobState(job.state) ? 'SERVICE' : stateTag(job.state);
+}
+
 function stateTag(state: JobLifecycleState): string {
   switch (state) {
     case 'stalled': return 'STALLED';
@@ -156,7 +160,7 @@ export function formatJobsList(feed: JobsFeedResponse, shown: JobRecord[], mode:
 
   const blocks: string[] = [];
   for (const job of shown) {
-    const tag = stateTag(job.state).padEnd(8, ' ');
+    const tag = jobTag(job).padEnd(8, ' ');
     const where = job.project?.name ? `${job.providerLabel} · ${job.project.name}` : job.providerLabel;
     const line1 = `${tag}  ${job.label}  [${where}]`;
 
@@ -188,7 +192,7 @@ export function formatJobsList(feed: JobsFeedResponse, shown: JobRecord[], mode:
 export function formatJobDetail(job: JobRecord, now = Date.now()): string {
   const lines: string[] = [];
   lines.push(`${job.label}`);
-  lines.push(`State:      ${stateTag(job.state)}${job.stateReason ? ` — ${job.stateReason}` : ''}`);
+  lines.push(`State:      ${jobTag(job)}${job.stateReason ? ` — ${job.stateReason}` : ''}`);
   lines.push(`ID:         ${job.id}`);
   lines.push(`Source:     ${job.providerLabel}`);
   if (job.why) lines.push(`Why:        ${job.why}`);

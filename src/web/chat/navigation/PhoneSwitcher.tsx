@@ -33,7 +33,8 @@ export function spendTap({ clientX, clientY, detail }: MouseEvent): void {
   };
   const done = (): void => { for (const kind of kinds) window.removeEventListener(kind, stop, true); };
   for (const kind of kinds) window.addEventListener(kind, stop, true);
-  window.setTimeout(done, 500);
+  // From when what it uncovered is on the screen: a page that is busy drawing that takes the second tap late.
+  requestAnimationFrame(() => requestAnimationFrame(() => window.setTimeout(done, 470)));
 }
 
 function Row({ item, previous, onChoose }: { item: Conversation; previous: boolean; onChoose: (event: MouseEvent) => void }): JSX.Element {
@@ -162,7 +163,8 @@ function Switcher({ here }: { here: string }): JSX.Element {
   const keyboard = computeKeyboardInset(layoutHeight, visible);
   useLayoutEffect(() => {
     const footer = buttonRef.current!.closest<HTMLElement>('.lattice-chat-footer')!;
-    if (!footer.contains(document.activeElement)) return;
+    // Or on the letter over it, which moves up with the picture.
+    if (!footer.contains(document.activeElement) && !document.activeElement?.closest('.letter-reply')) return;
     const below = layoutHeight - document.getElementById('root')!.getBoundingClientRect().bottom;
     if (keyboard <= below) return;
     const { top } = footer.closest('.lattice-chat-column')!.getBoundingClientRect();

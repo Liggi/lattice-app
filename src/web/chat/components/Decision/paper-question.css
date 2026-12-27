@@ -1,0 +1,90 @@
+/* A question on the letter of whoever asks it (PaperQuestion.tsx), in the letter's own colours from talk.css. The `ask-` parts are the toolkit's DecisionCard. */
+.paper .ask-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 4px; padding-bottom: 6px; }
+.paper:not([data-loose]) .ask-head { position: sticky; top: 0; z-index: 2; margin-top: -13px; padding-top: 13px; }
+.paper .ask-head h2 { min-width: 0; font-size: 19px; font-weight: 640; line-height: 1.22; letter-spacing: -.022em; text-wrap: balance; white-space: pre-line; }
+.paper[data-stuck] .ask-head { background: linear-gradient(color-mix(in srgb, var(--paper) 75%, #fff), var(--paper)); }
+.paper[data-stuck] .ask-head::after { content: ''; position: absolute; inset: 100% 0 auto; height: 12px; background: linear-gradient(var(--paper), transparent); pointer-events: none; }
+/* The pinned question brings its own edge. */
+.talk .talk-list:has(.paper[data-stuck]) { --over: 0px; }
+/* It has its room from the start, so that the question doesn't wrap afresh when it comes. */
+.paper .paper-mini { display: flex; flex: none; align-items: center; justify-content: center; gap: 4px; min-width: 45px; height: 38px; margin-block: -7px; border-radius: 9px; background: var(--color-surface-2); color: var(--color-accent); font-size: 14px; font-weight: 550; visibility: hidden; }
+.paper[data-stuck][data-away] .paper-mini { visibility: visible; }
+
+.paper :is(.ask-rest, .ask-detail, .paper-change, [data-testid='inbox-context']) { color: var(--color-fg-2); font-size: 14px; line-height: 1.42; text-wrap: pretty; white-space: pre-line; }
+.paper [data-testid='inbox-context'] { padding: 0; list-style: none; }
+.paper [data-testid='inbox-context'] li { padding: 0; }
+.paper [data-testid='inbox-context'] a { color: var(--color-accent); }
+.paper .ask-question > * + :is(.ask-detail, .paper-change, [data-testid='inbox-context'], [data-testid='inbox-metrics'], [data-testid='inbox-artifact']) { margin-top: 7px; }
+.paper .ask-head + * { margin-top: 0 !important; }
+.paper .ask-detail { padding: 8px 11px; border-radius: 7px; background: var(--color-surface); color: var(--color-fg); }
+.paper .paper-change strong { color: var(--color-accent); font-weight: 600; }
+.paper [data-testid='inbox-metrics'] dt { overflow: visible; white-space: normal; }
+.paper [data-testid='inbox-metrics'] .text-rose-400 { color: #a22c3c; }
+.paper [data-testid='inbox-metrics'] .text-emerald-400 { color: #17694a; }
+
+.paper .paper-links { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; column-gap: 10px; margin-block: 4px 5px; }
+.paper .paper-links button { display: flex; align-items: center; min-height: 42px; white-space: nowrap; }
+.paper .paper-images { gap: 9px; color: var(--color-accent); font-size: 14px; font-weight: 560; }
+.paper .paper-images span { display: flex; }
+.paper .paper-images img { width: 18px; height: 34px; object-fit: cover; object-position: top; border-radius: 3px; box-shadow: 0 0 0 1px var(--paper); }
+.paper .paper-images img + img { margin-left: -5px; }
+.paper .paper-earlier { gap: 6px; color: var(--color-fg-3); font-size: 13px; font-weight: 500; }
+
+.paper .ask-options { margin-top: 8px; }
+.paper .paper-links + .ask-options { margin-top: 0; }
+.paper .ask-choice { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 14px; border-top: 1px solid var(--color-line); }
+.paper .ask-choice > button { width: calc(100% + 16px); min-height: 44px; margin-inline: -8px; padding: 7px 8px; border-radius: 6px; text-align: left; -webkit-tap-highlight-color: transparent; }
+.paper .ask-choice > button:disabled { opacity: .55; }
+.paper .ask-choice > button[data-selected] { background: var(--color-surface-2); }
+.paper .ask-label { display: block; color: var(--color-accent); font-size: 15px; font-weight: 610; line-height: 20px; letter-spacing: -.01em; text-wrap: pretty; }
+.paper .ask-why { display: block; margin-top: 2px; color: var(--color-fg-2); font-size: 13.5px; line-height: 18px; text-wrap: pretty; }
+/* A space, so that it goes when the word after it wraps. */
+.paper .ask-gap { word-spacing: 6px; }
+.paper .ask-pick { color: var(--color-fg-3); font-size: 12px; font-weight: 550; letter-spacing: 0; white-space: nowrap; }
+.paper .ask-pick::before { content: ''; display: inline-block; width: 9px; height: 10px; margin-right: 5px; background: currentColor; clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 72%, 0 100%); }
+.paper .tac-options-hi { border-color: transparent; background: var(--color-surface-2); }
+
+/* What belongs to one option, at the end of its row. */
+.paper .ask-media { order: 1; }
+.paper .ask-media button { position: relative; display: grid; place-items: center; width: 44px; height: 58px; overflow: hidden; border-radius: 6px; background: var(--color-surface-2); cursor: zoom-in; }
+.paper .ask-media button[data-wide] { width: 74px; height: 48px; }
+.paper .ask-media img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.paper .ask-media span { position: absolute; right: 2px; bottom: 2px; padding: 0 4px; border-radius: 4px; background: #17131fd9; color: #fff; font-size: 11px; font-weight: 600; line-height: 15px; }
+
+/* Two options with a picture each: every picture whole, over its answer. */
+.paper[data-pair] .ask-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: auto auto; column-gap: 14px; margin-top: 10px; }
+.paper[data-pair] .ask-choice { display: grid; grid-row: span 2; grid-template: subgrid / minmax(0, 1fr); align-items: start; justify-items: center; border: 0; }
+.paper[data-pair] .ask-media { order: 0; align-self: end; max-width: 100%; }
+.paper[data-pair] .ask-media button { display: block; width: auto; max-width: 100%; height: clamp(120px, 18dvh, 204px); background: none; }
+.paper[data-pair] .ask-media button[data-wide] { width: 100%; height: auto; }
+.paper[data-pair] .ask-media img { width: auto; max-width: 100%; object-fit: contain; }
+.paper[data-pair] .ask-media button[data-wide] img { width: 100%; height: auto; }
+.paper[data-pair] .ask-choice > button { width: 100%; margin: 0; text-align: center; }
+.paper[data-pair] .ask-gap { word-spacing: 2px; }
+.paper[data-pair] .ask-pick { font-size: 11px; }
+.paper[data-pair] .ask-pick::before { display: none; }
+
+.paper textarea { display: block; width: 100%; margin-top: 8px; scroll-margin-block: 60px; max-height: 40dvh; padding: 8px 10px; border: 1px solid var(--color-line-2); border-radius: 8px; background: var(--color-bg); color: var(--color-fg); font-size: 16px; line-height: 1.4; field-sizing: content; min-height: 5.25rem; resize: none; }
+.talk[data-tight] .paper textarea { min-height: 2.9rem; }
+.paper textarea:focus { outline: 2px solid var(--color-accent); outline-offset: -1px; }
+.paper .ask-error { margin-top: 7px; color: #a22c3c; font-size: 13.5px; line-height: 1.4; }
+.paper .ask-foot { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: -8px; border-top: 1px solid var(--color-line); color: var(--color-fg-3); font-size: 13.5px; font-weight: 500; }
+.paper textarea ~ .ask-foot { border: 0; }
+.paper .ask-foot button { display: flex; align-items: center; gap: 6px; min-height: 44px; }
+.paper .ask-foot button:last-child:not(:first-child) { margin-left: auto; }
+.paper .ask-foot .ask-send { color: var(--color-accent); font-weight: 620; }
+.paper .ask-foot .ask-send:disabled { opacity: .55; cursor: default; }
+
+/* Once it is dealt with only the question is left, and what became of it. */
+.paper .ask-settled, .paper .ask-settled :is(div, span):not([class*='emerald']) { color: var(--color-fg-2); }
+.paper .ask-settled button { color: var(--color-accent); background: none; }
+.paper .ask-settled svg { color: var(--color-fg-3); }
+
+@media (hover: hover) {
+  .paper .ask-choice > button:not(:disabled):hover { background: var(--color-surface-2); }
+  .paper :is(.paper-links, .ask-foot) button:not(:disabled):hover { text-decoration: underline; }
+}
+@container scene (min-width: 650px) {
+  .talk[data-phase='voice']:has(.talk-line[data-ask] .paper) { max-width: 38rem; }
+  .paper[data-pair] .ask-media button:not([data-wide]) { height: clamp(150px, 24dvh, 245px); }
+}

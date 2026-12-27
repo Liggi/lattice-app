@@ -33,6 +33,7 @@ import { languages } from '@codemirror/language-data';
 import { parser as markdownParser, parseCode } from '@lezer/markdown';
 import { tags as t } from '@lezer/highlight';
 import { guessLanguage } from './guess-language.js';
+import { ink } from '../../utils/ink.js';
 
 /** What the Composer reads and moves, in the textarea's terms: offsets into the text. */
 export interface ComposerInputHandle {
@@ -82,16 +83,16 @@ const markdownLanguage = new Language(
 
 /** The same colours as code in a sent message (shiki's github-dark-default). */
 const codeHighlight = HighlightStyle.define([
-  { tag: [t.keyword, t.operatorKeyword, t.controlKeyword, t.definitionKeyword, t.moduleKeyword, t.modifier], color: '#ff7b72' },
-  { tag: [t.string, t.special(t.string), t.regexp, t.character], color: '#a5d6ff' },
-  { tag: [t.lineComment, t.blockComment, t.docComment], color: '#8b949e' },
-  { tag: [t.number, t.bool, t.null, t.atom, t.constant(t.variableName), t.standard(t.variableName)], color: '#79c0ff' },
-  { tag: [t.function(t.variableName), t.function(t.propertyName), t.definition(t.function(t.variableName))], color: '#d2a8ff' },
-  { tag: [t.typeName, t.className, t.namespace, t.definition(t.typeName)], color: '#ffa657' },
-  { tag: [t.tagName], color: '#7ee787' },
-  { tag: [t.attributeName], color: '#79c0ff' },
-  { tag: [t.inserted], color: '#aff5b4' },
-  { tag: [t.deleted], color: '#ffdcd7' },
+  { tag: [t.keyword, t.operatorKeyword, t.controlKeyword, t.definitionKeyword, t.moduleKeyword, t.modifier], color: ink('#ff7b72') },
+  { tag: [t.string, t.special(t.string), t.regexp, t.character], color: ink('#a5d6ff') },
+  { tag: [t.lineComment, t.blockComment, t.docComment], color: ink('#8b949e') },
+  { tag: [t.number, t.bool, t.null, t.atom, t.constant(t.variableName), t.standard(t.variableName)], color: ink('#79c0ff') },
+  { tag: [t.function(t.variableName), t.function(t.propertyName), t.definition(t.function(t.variableName))], color: ink('#d2a8ff') },
+  { tag: [t.typeName, t.className, t.namespace, t.definition(t.typeName)], color: ink('#ffa657') },
+  { tag: [t.tagName], color: ink('#7ee787') },
+  { tag: [t.attributeName], color: ink('#79c0ff') },
+  { tag: [t.inserted], color: ink('#aff5b4') },
+  { tag: [t.deleted], color: ink('#ffdcd7') },
 ]);
 
 // ── Guessed languages for fences that name none ──
@@ -279,11 +280,12 @@ const theme = EditorView.theme({
   '&': { color: 'var(--color-composer-text)', fontSize: '14px' },
   '&.cm-focused': { outline: 'none' },
   '.cm-scroller': { fontFamily: 'inherit', lineHeight: '1.625', overflow: 'auto' },
-  '.cm-content': { padding: '12px 0 4px', caretColor: 'var(--foreground, currentColor)' },
+  // A host can move the text up with --composer-text-top; the height stays the same.
+  '.cm-content': { padding: 'var(--composer-text-top, 12px) 0 calc(16px - var(--composer-text-top, 12px))', caretColor: 'var(--foreground, currentColor)' },
   '.cm-line': { padding: '0 14px' },
   '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--foreground, currentColor)' },
   '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': {
-    backgroundColor: 'rgba(34, 211, 238, 0.25)',
+    backgroundColor: 'var(--color-selection, rgba(34, 211, 238, 0.25))',
   },
   '.cm-md-mark': { color: 'var(--color-composer-text-faint)' },
   '.cm-md-strong': { fontWeight: '600' },
@@ -299,7 +301,7 @@ const theme = EditorView.theme({
   '.cm-line.cm-md-fence': {
     fontFamily: MONO,
     fontSize: '12px',
-    color: '#e6edf3',
+    color: 'var(--code-fg, #e6edf3)',
     background: 'var(--color-bg, #1c1917)',
     borderLeft: LINE,
     borderRight: LINE,
@@ -480,7 +482,7 @@ export const ComposerEditor = forwardRef<ComposerInputHandle, ComposerEditorProp
         // Drawn outside the editable text, so an empty box holds no text.
         <div
           aria-hidden
-          className="pointer-events-none absolute left-0 top-0 px-3.5 pt-3 text-sm leading-relaxed text-composer-text-faint"
+          className="pointer-events-none absolute left-0 top-0 px-3.5 pt-[var(--composer-text-top,12px)] text-sm leading-relaxed text-composer-text-faint"
         >
           {placeholder}
         </div>

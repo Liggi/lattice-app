@@ -9,6 +9,7 @@
  */
 import { workerIsWorking, type WorkerCardState } from '../types/worker-events.js';
 import type { Activity } from './work-activity.js';
+import type { Gestured } from './work-gestures.js';
 
 /** The workers' places, in the order they fill, so a small team is spread around the place. 0 is the coordinator's. */
 export const PLACES = [1, 5, 9, 3, 7, 12, 4, 8, 11, 2, 6, 10] as const;
@@ -40,6 +41,8 @@ export interface Station {
    * composer is a lot of reading. Null between turns.
    */
   doing: Activity | null;
+  /** The last thing it did that shows in its hands, if the server has seen one since it started. A page shows only what happened while it watched. */
+  gesture?: Gestured;
 }
 
 /** Who there is room for, and their turn in the order they were all sent out: those working come first and then the latest. `workers` is all of them, archived ones included. */

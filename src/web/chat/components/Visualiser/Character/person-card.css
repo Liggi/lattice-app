@@ -1,0 +1,88 @@
+/* Somebody's card over a scene (PersonCard.tsx), on the letter's paper, whose cut corners are in talk.css. */
+.scene .scene-card[data-person] {
+  --paper: #fff1d2; --lip: #e6ab64; --rim: #231632; --ink: #36212b; --minor: #674634; --chat: #195d65; --on-chat: #fff; --rule: #95562e42;
+  --cue: var(--chat); --color-fg: var(--ink); --color-fg-2: var(--minor); --color-fg-3: var(--minor); --color-bg: var(--paper);
+  --cut: polygon(9px 0, calc(100% - 9px) 0, calc(100% - 9px) 3px, calc(100% - 3px) 3px, calc(100% - 3px) 9px, 100% 9px, 100% calc(100% - 9px), calc(100% - 3px) calc(100% - 9px), calc(100% - 3px) calc(100% - 3px), calc(100% - 9px) calc(100% - 3px), calc(100% - 9px) 100%, 9px 100%, 9px calc(100% - 3px), 3px calc(100% - 3px), 3px calc(100% - 9px), 0 calc(100% - 9px), 0 9px, 3px 9px, 3px 3px, 9px 3px);
+  z-index: 16; padding: 3px 3px 6px; pointer-events: auto; border: 0; border-radius: 0; background: none; box-shadow: none; filter: drop-shadow(0 4px 0 #0b041942) drop-shadow(0 7px 13px #1c102756);
+  color: var(--ink); font-size: 14px; line-height: 1.37;
+}
+.scene[data-world='moon'] .scene-card[data-person] { --paper: #def5f6; --lip: #83c7da; --rim: #151831; --ink: #13293d; --minor: #294e68; --chat: #195585; --rule: #21599738; }
+/* The paper's edge, in place of the stem and arrow. Over their head there is an arrow of its own. */
+.scene-card[data-person]:is(*, [data-side])::before, .scene-card[data-person]:is(*, [data-side])::after { inset: 0; width: auto; height: auto; border: 0; transform: none; filter: none; clip-path: var(--cut); background: var(--rim); pointer-events: none; }
+.scene-card[data-person]:is(*, [data-side])::after { inset: 3px; background: var(--lip); }
+.scene-card[data-person] .scene-body { position: relative; z-index: 1; --side: 14px; --below: 13px; margin: 0; padding: 12px var(--side) var(--below); border-radius: inherit; clip-path: var(--cut); background: linear-gradient(color-mix(in srgb, var(--paper) 70%, white), var(--paper)); }
+/* There is more of it further down: an arrow under the portrait, where it is over none of what they are doing, and its last line fades. Sticky needs the body not to be a grid, whose rows would hold it, and counts from inside its padding. */
+.scene-card[data-person] .scene-body { --more: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 5' shape-rendering='crispEdges'%3E%3Cpath fill='%23674634' d='M0 0h2v1h1v1h1v1h1v-1h1v-1h1v-1h2v1h-1v1h-1v1h-1v1h-1v1h-1v-1h-1v-1h-1v-1h-1v-1h-1z'/%3E%3C/svg%3E"); display: block; }
+.scene[data-world='moon'] .scene-card[data-person] .scene-body { --more: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 5' shape-rendering='crispEdges'%3E%3Cpath fill='%23294e68' d='M0 0h2v1h1v1h1v1h1v-1h1v-1h1v-1h2v1h-1v1h-1v1h-1v1h-1v1h-1v-1h-1v-1h-1v-1h-1v-1h-1z'/%3E%3C/svg%3E"); }
+.scene-card[data-person] .scene-body[data-more]::after {
+  content: ''; position: sticky; z-index: 1; bottom: calc(-1 * var(--below)); display: block; height: 26px; margin: -26px calc(-1 * var(--side)) 0; pointer-events: none;
+  background: var(--more) 50px calc(100% - 6px) / 18px 10px no-repeat, linear-gradient(transparent, var(--paper) 40%) 0 0 / 112px 100% no-repeat, linear-gradient(transparent, var(--paper)) 0 100% / 100% 9px no-repeat;
+}
+.scene-card[data-person] :is(button, a):focus-visible { outline: 2px solid currentColor; outline-offset: 2px; border-radius: 9px; }
+.scene-card[data-person] strong { font-size: 22px; font-weight: 650; line-height: 1.19; letter-spacing: -.025em; color: var(--ink); }
+
+/* Every line starts at one of two edges: the portrait's, with the labels under it, and `--words`. A small drawing before some of them takes the same room each time.
+   The rows are as tall as their words. Left to `auto`, Safari kept the first card opened on a page as tall as when its assignment still fitted on one line, and ran the next rows into it. */
+.person-card { --picture: 96px; --words: calc(var(--picture) + 4px); --drawing: 18px; --after: 6px; position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-auto-rows: max-content; align-items: center; column-gap: 9px; min-width: 0; }
+.person-who, .person-name, .person-chat, .person-label { display: flex; align-items: center; min-width: 0; text-align: left; }
+.person-who, .person-on { padding-left: var(--words); }
+.person-who { min-height: 44px; }
+.person-who > span:last-child { display: grid; gap: 1px; min-width: 0; }
+.person-portrait { position: relative; display: block; flex: none; width: 96px; height: 88px; }
+.person-card .person-portrait { position: absolute; left: -3px; top: 0; }
+.person-name { gap: 4px; }
+.person-name svg { flex: none; opacity: .7; }
+.person-who:hover strong, button.person-row:hover b { text-decoration: underline; text-underline-offset: 3px; }
+/* Who they are, a pause, and then what they are on. Only what they are doing now has a colour, which is Chat's. */
+.person-card .scene-doing { display: grid; grid-template-columns: var(--drawing) minmax(0, 1fr); gap: var(--after); text-align: left; line-height: 20px; }
+.person-trait { display: flex; align-items: center; color: var(--ink); font-size: 14.5px; font-weight: 500; line-height: 20px; white-space: nowrap; }
+.scene .person-trait .trait-mark { width: 16px !important; height: 16px !important; object-fit: contain; }
+.person-trait > .trait-mark { margin: 0 calc(var(--after) + (var(--drawing) - 16px) / 2) 0 calc((var(--drawing) - 16px) / 2); }
+.person-trait > span { margin-left: 7px; }
+.person-card .scene-doing { color: var(--chat); font-size: 14.5px; font-weight: 600; }
+/* Most of these are small in their square, which may go over the edges of its room. */
+.person-card .scene-doing canvas { width: 22.5px; height: 22.5px; margin: -2px calc((var(--drawing) - 22.5px) / 2); }
+.person-chat { justify-content: center; gap: 6px; height: 34px; padding: 0 12px; border-radius: 10px; background: var(--chat, var(--color-surface-2)); color: var(--on-chat, var(--color-fg)); font-weight: 600; line-height: 1; box-shadow: 0 1px 3px #06051f33; }
+.person-chat:hover { filter: brightness(1.1); }
+.scene-card[data-person] .person-chat:focus-visible { outline-color: var(--cue); }
+.person-card > .person-chat { width: 34px; padding: 0; }
+@media (pointer: coarse) { .person-chat { height: 44px; } .person-card > .person-chat { width: 44px; } }
+.person-on { grid-column: 1 / -1; display: grid; align-content: start; gap: 8px; min-width: 0; min-height: 44px; margin-top: 2px; }
+.person-who:has(.person-trait) ~ .person-on { margin-top: 14px; }
+.person-on > b { font-size: 15px; font-weight: 500; line-height: 1.35; text-wrap: pretty; }
+.person-doing { display: grid; gap: 3px; min-width: 0; color: var(--minor); font-size: 13.5px; text-wrap: pretty; }
+
+/* Under the line, what they have running and what they did before. */
+.person-rows { grid-column: 1 / -1; display: grid; grid-auto-rows: max-content; margin: 15px 0 -3px; padding-top: 8px; border-top: 1px solid var(--rule); }
+.person-row { display: grid; grid-template-columns: var(--words) minmax(0, 1fr) 15px; align-content: center; align-items: start; min-height: 34px; padding: 6px 0; text-align: left; color: var(--minor); font-size: 13.5px; line-height: 19px; }
+@media (pointer: coarse) { .person-row { min-height: 44px; } }
+.person-label { height: 19px; font-size: 13px; }
+.person-row b { display: block; color: var(--ink); font-weight: 450; overflow-wrap: anywhere; text-wrap: pretty; }
+.person-row small { display: block; font-size: 13px; line-height: 18px; }
+.person-row small[data-tone='caution'] { color: #8a4b00; }
+.person-row > svg { align-self: center; opacity: .55; }
+@container scene (max-width: 460px) { .scene-card[data-person] .scene-body { --side: 12px; --below: 12px; padding-top: 11px; } }
+/* In a short window the pauses are shorter, so that more of the card is in sight. */
+@media (max-height: 660px) {
+  .scene-card[data-person] .scene-body { padding-top: 9px; }
+  .person-on { gap: 5px; }
+  .person-who:has(.person-trait) ~ .person-on { margin-top: 7px; }
+  .person-rows { margin-top: 9px; padding-top: 4px; }
+}
+/* In a low view, as on a phone held sideways, the card scrolls. What is under the line starts in sight, so that it can be found. */
+@media (max-height: 500px) {
+  .scene-card[data-person] .scene-body { --below: 8px; padding-top: 6px; }
+  .person-card { column-gap: 6px; }
+  .person-trait > span { margin-left: 5px; }
+  .person-who ~ .person-on.person-on { gap: 2px; margin-top: 1px; }
+  .person-rows { margin-top: 2px; padding-top: 0; }
+}
+@container scene (max-width: 359px) {
+  /* Three traits, the first with a long name, are still on one line beside Chat. */
+  .person-card { --picture: 70px; --drawing: 16px; --after: 5px; column-gap: 5px; }
+  .scene-card[data-person] .scene-body { --side: 10px; }
+  .person-trait > span { margin-left: 4px; }
+  .scene-card[data-person] .scene-body[data-more]::after { background-position: 35px calc(100% - 6px), 0 0, 0 100%; background-size: 18px 10px, 84px 100%, 100% 9px; }
+  .person-card .person-portrait { width: 72px; height: 66px; }
+  .scene-card[data-person] strong { font-size: 18px; }
+}

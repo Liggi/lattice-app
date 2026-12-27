@@ -7,14 +7,15 @@
  * stands, on the right. On phone a row opens its job full width.
  */
 
+import { OpenerIcon } from '../Notifications/NotificationsProvider';
 import { type JSX, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, ArrowLeft, Cloud, Eye, Layers, PanelLeft, SquareTerminal } from 'lucide-react';
-import { isActiveJobState, isWork, type JobRecord, type JobsFeedResponse } from '@/types/jobs';
+import { AlertTriangle, ArrowLeft, Cloud, Eye, Layers, PanelLeft, Server, SquareTerminal } from 'lucide-react';
+import { isActiveJobState, isService, isWork, type JobRecord, type JobsFeedResponse } from '@/types/jobs';
 import { useJobsFeed } from '../../hooks/useJobsFeed';
 import { ChoiceChips, type ChoiceChip } from '../shared/ChoiceChips';
-import { CountBar } from '../shared/CountBar';
-import { JobCubeMark } from '../shared/JobCubeMark';
+import { JobSheets } from '../shared/JobSheets';
+import { recordNote, rowReason, troubleFirst } from '../shared/job-summary';
 import { ProjectMark } from '../shared/ProjectMark';
 import { StageBar } from '../shared/StageBar';
 import { BackTo, SearchButton } from '../../navigation/WayAround';
@@ -22,13 +23,16 @@ import { LatticeLogo } from '../shared/LatticeLogo';
 import '../shared/stepped-list.css';
 import { useNow } from '../ConversationView/RunningJobsStrip';
 import { JOB_PARAM, JOBS_PLACE_KEY, readJobsPlace, resolveLinkedJob, SOURCE_PARAM, TAB_PARAM, writeJobsPlace } from './job-links';
-import { countText, countTone, etaText, failureReason, formatClock, jobActivity, jobTitle, RunningDetail } from './RunningDetail';
+import { PullCheckBar, estimateBasis } from './PullRequestChecks';
+import { ciWaitSummary } from '@/types/ci-checks';
+import { countText, etaText, formatClock, formatDuration, jobActivity, jobTitle, InlineConfirm, RunningDetail } from './RunningDetail';
 
-export type JobsTab = 'now' | 'finished';
+export type JobsTab = 'now' | 'services' | 'finished';
 
 /** Now leads: what runs, with what just finished under it. Finished lists only the ended ones. */
 const JOB_TABS: ReadonlyArray<{ id: JobsTab; label: string }> = [
   { id: 'now', label: 'Now' },
+  { id: 'services', label: 'Services' },
   { id: 'finished', label: 'Finished' },
 ];
 
@@ -48,17 +52,24 @@ function shortClock(at: number, now: number): string {
   return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 }
 
-type RowFact = { text: string; tone: string; hint?: string };
+/** `wrap`: text that may be long (a check's name) wraps onto more lines instead of running off a phone row. */
+type RowFact = { text: string; tone: string; hint?: string; wrap?: boolean };
+/** When a job started or last moved: on a phone its name needs the room more, and its page has the time. */
+const PAST = 'text-fg-3 max-md:hidden';
 
 /** Top right of a row, always a time: when it should end, else a fixed start or end; never a ticking duration. */
 function rowWhen(job: JobRecord, now: number): RowFact {
+  if (job.pullRequest && isActiveJobState(job.state)) {
+    const endsAt = ciWaitSummary(job.pullRequest, now).endsAt;
+    if (endsAt) return { text: `Ends ~${shortClock(endsAt, now)}`, tone: 'text-sky-200/90', hint: estimateBasis(job.pullRequest) };
+  }
   if (job.state === 'stalled') {
-    if (job.done > 0) return { text: `Moved ${shortClock(job.movedAt, now)}`, tone: 'text-fg-3', hint: `Last moved ${formatClock(job.movedAt, now)}` };
-    return { text: `Started ${shortClock(job.startedAt, now)}`, tone: 'text-fg-3', hint: `Started ${formatClock(job.startedAt, now)}` };
+    if (job.done > 0) return { text: `Moved ${shortClock(job.movedAt, now)}`, tone: PAST, hint: `Last moved ${formatClock(job.movedAt, now)}` };
+    return { text: `Started ${shortClock(job.startedAt, now)}`, tone: PAST, hint: `Started ${formatClock(job.startedAt, now)}` };
   }
   if (isActiveJobState(job.state)) {
     if (job.etaAt && job.state === 'working') return { text: `Ends ~${shortClock(job.etaAt, now)}`, tone: 'text-sky-200/90', hint: etaText(job.etaAt, now) };
-    return { text: `Started ${shortClock(job.startedAt, now)}`, tone: 'text-fg-3', hint: `Started ${formatClock(job.startedAt, now)}` };
+    return { text: `Started ${shortClock(job.startedAt, now)}`, tone: PAST, hint: `Started ${formatClock(job.startedAt, now)}` };
   }
   const end = job.endedAt ?? job.updatedAt;
   return { text: shortClock(end, now), tone: 'text-fg-3', hint: `Ended ${formatClock(end, now)}` };
@@ -69,59 +80,71 @@ function progressKind(job: JobRecord): 'stages' | 'items' | 'uncounted' {
 }
 
 /**
- * Bottom right of a row: only what the cube on the left does not already say.
- * The stage a staged job is in, Stalled, the failure, Stopped, Waiting; blank
- * for a plain run and for Done.
+ * Beside the count: what the job is on, what it waits for, why it stalled or
+ * how it ended. Blank for a plain run and for Done, which the sheets say.
  */
-function rowStatus(job: JobRecord): RowFact {
-  switch (job.state) {
-    case 'failed':
-      return { text: failureReason(job) ?? 'Failed', tone: 'font-medium text-rose-300/90' };
-    case 'cancelled':
-      return { text: 'Stopped', tone: 'text-fg-3' };
-    case 'stalled':
-      return { text: 'Stalled', tone: 'font-medium text-amber-300' };
-    case 'waiting':
-      return { text: 'Waiting', tone: 'font-medium text-fg-2', hint: job.stateReason ? `Waiting for ${job.stateReason}` : undefined };
-    case 'completed':
-      return { text: '', tone: '' };
+function rowStatus(job: JobRecord, now: number): RowFact {
+  if (job.pullRequest && isActiveJobState(job.state)) {
+    const fact = checksStatus(job, now);
+    if (fact) return fact;
   }
-  const active = progressKind(job) === 'stages' ? job.stages?.find((s) => s.status === 'active') : undefined;
-  return active ? { text: active.name, tone: 'font-medium text-sky-300/90' } : { text: '', tone: '' };
+  const note = recordNote(job);
+  if (!note) return { text: '', tone: '' };
+  const tone = note.tone === 'failed' ? 'text-[var(--job-failed)]' : note.tone === 'caution' ? 'text-[var(--job-caution)]' : progressKind(job) === 'stages' && job.state === 'working' ? 'text-sky-300/90' : 'text-fg-2';
+  return { text: note.text, tone, wrap: true };
+}
+
+/**
+ * A waiting job's row, from the checks it waits on: a failed check by name
+ * as soon as it fails; else the check holding the wait up, with its time
+ * left where its recent runs give one, or how long it has run.
+ */
+function checksStatus(job: JobRecord, now: number): RowFact | null {
+  const pull = job.pullRequest!;
+  const summary = ciWaitSummary(pull, now);
+  if (pull.unread) return { text: 'Checks could not be read', tone: 'font-medium text-amber-300', hint: pull.readError ?? undefined };
+  if (summary.stale) return { text: `Checks not read since ${shortClock(pull.readAt, now)}`, tone: 'font-medium text-amber-300', hint: pull.readError ?? undefined };
+  const check = summary.holdup;
+  if (!check) return null;
+  if (summary.failed.length > 0) {
+    const more = summary.failed.length - 1;
+    return { text: `${check.name} failed${more ? `, ${more} more` : ''}`, tone: 'font-medium text-rose-300/90', wrap: true };
+  }
+  // Only part of the checks were read: say so rather than name one of them as the holdup.
+  if (summary.incomplete) return { text: `Only ${pull.checks.length} checks read`, tone: 'font-medium text-amber-300', hint: 'GitHub sent only the first page of checks; the rest are unknown' };
+  if (check.outcome === 'queued') return { text: `${check.name} queued`, tone: 'text-fg-3', wrap: true };
+  // The end time on the right is the one coloured mark; without one, how long the check has run.
+  if (summary.endsAt || !check.startedAt) return { text: check.name, tone: 'text-fg-3', hint: estimateBasis(pull), wrap: true };
+  return { text: `${check.name}, ${formatDuration(now - check.startedAt)} so far`, tone: 'text-fg-3', hint: estimateBasis(pull), wrap: true };
 }
 
 function Fact({ fact, testId }: { fact: RowFact; testId: string }): JSX.Element | null {
   if (!fact.text) return null;
   return (
-    <span className={`inline-flex shrink-0 items-center whitespace-nowrap tabular-nums ${fact.tone}`} title={fact.hint} data-testid={testId}>
+    <span className={`${fact.wrap ? 'min-w-0 [overflow-wrap:anywhere]' : 'inline-flex shrink-0 items-center whitespace-nowrap'} tabular-nums ${fact.tone}`} title={fact.hint} data-testid={testId}>
       {fact.text}
     </span>
   );
 }
 
-/** A 3px bar under a running row with honest progress, a count beside it when counted; stage names stay in the detail. */
+/** A 3px bar under a running row for stages or CI checks; a counted job's sheets and count already say how far it is. Stage names stay in the detail. */
 function rowBar(job: JobRecord): JSX.Element | null {
   if (!isActiveJobState(job.state)) return null;
   const kind = progressKind(job);
-  if (kind === 'stages' && job.stages) return <StageBar stages={job.stages} barOnly />;
-  if (kind === 'items' && job.total) {
-    return (
-      <span className="flex items-center gap-2.5">
-        <span className="min-w-0 flex-1"><CountBar done={job.done} of={job.total} tone={countTone(job.state)} barOnly /></span>
-        <span className="shrink-0 text-[11.5px] leading-4 tabular-nums text-fg-3" data-testid="job-row-count">{countText(job.done, job.total)}</span>
-      </span>
-    );
+  if (job.pullRequest && kind === 'uncounted') {
+    // A partial read would draw a bar for only the checks read, so it draws none.
+    const pull = job.pullRequest;
+    return pull.checks.length > 0 && !pull.incomplete && !pull.unread ? <PullCheckBar checks={pull.checks} /> : null;
   }
+  if (kind === 'stages' && job.stages) return <StageBar stages={job.stages} barOnly />;
   return null;
 }
 
 /**
  * What the row's second line names. `none` inside a project's own section,
- * whose header names it, so the row says what the run is doing (a dataset and
- * a scan of one model share a title); `session` under Sessions, where each
+ * whose header names it; `session` under Sessions, where each
  * session's name tells them apart; `activity` under a provider's own section
- * (a run no session started), whose header names the provider, so the row
- * also says what the run is doing; `project` where rows from many projects
+ * (a run no session started), whose header names the provider; `project` where rows from many projects
  * mix (Recently finished, the Finished tab), with the project's small mark
  * beside its name.
  */
@@ -138,21 +161,10 @@ function OwnerLine({ job }: { job: JobRecord }): JSX.Element {
 }
 
 /**
- * The second line under Sessions: the session's name, which tells sessions
- * apart. A session nothing has named yet says what the job is doing instead,
- * so the row carries something a reader can go by.
- */
-function SessionLine({ job }: { job: JobRecord }): JSX.Element {
-  const activity = job.project?.untitled ? jobActivity(job) ?? job.stateReason?.trim() : null;
-  if (activity) return <span className="min-w-0 break-words text-fg-3" data-testid="job-row-activity">{activity}</span>;
-  return <span className="min-w-0 break-words text-fg-3">{job.project?.name ?? job.providerLabel}</span>;
-}
-
-/**
- * One row: the job's state as a cube, the title with when on the right, then
- * (when there is one) the owner on the left and what the cube cannot say on
- * the right, then a hairline bar only while it runs with real progress. A
- * row with nothing for its second line is one line, centred on its cube.
+ * One row: the job as sheets (`JobSheets.tsx`), the title with when on the
+ * right, then the owner, then how far it is and how it is getting on, then a
+ * hairline bar only for stages or CI checks. A row
+ * with nothing for its second line is one line, centred on its sheets.
  */
 function JobRow({ job, now, selected, owner, onSelect }: {
   job: JobRecord;
@@ -164,16 +176,22 @@ function JobRow({ job, now, selected, owner, onSelect }: {
   const quiet = !isActiveJobState(job.state);
   const title = jobTitle(job);
   const bar = rowBar(job);
-  const status = rowStatus(job);
+  const status = rowStatus(job, now);
+  const activity = quiet ? null : rowReason(jobActivity(job));
+  // A session nothing has named yet gives a reader nothing to go by.
   const ownerEl = owner === 'project'
     ? <OwnerLine job={job} />
-    : owner === 'session'
-      ? <SessionLine job={job} />
-      : (owner === 'activity' || owner === 'none') && jobActivity(job)
-        ? <span className="min-w-0 break-words text-fg-3" data-testid="job-row-activity">{jobActivity(job)}</span>
-        : null;
-  const second = ownerEl || status.text;
-  const single = !second && !bar;
+    : owner === 'session' && !job.project?.untitled
+      ? <span className="min-w-0 break-words text-fg-3">{job.project?.name ?? job.providerLabel}</span>
+      : null;
+  const facts = [
+    // A counted job says how far it is in numbers beside its sheets, while it runs.
+    !quiet && progressKind(job) === 'items' && job.total
+      && <span key="count" className="shrink-0 whitespace-nowrap tabular-nums text-fg" data-testid="job-row-count">{countText(job.done, job.total)}</span>,
+    status.text && status.text !== activity && <Fact key="status" fact={status} testId="job-row-status" />,
+    activity && <span key="activity" className="min-w-0 break-words text-fg-2" data-testid="job-row-activity">{activity}</span>,
+  ].filter(Boolean);
+  const single = !ownerEl && facts.length === 0 && !bar;
   return (
     <button
       type="button"
@@ -184,16 +202,18 @@ function JobRow({ job, now, selected, owner, onSelect }: {
         selected ? '' : 'hover:bg-white/[0.035]'
       }`}
     >
-      <span className="shrink-0"><JobCubeMark state={job.state} size={34} /></span>
+      {job.service
+        ? <span className="flex h-[34px] w-[34px] shrink-0 items-center justify-center"><Server size={17} strokeWidth={1.8} className="text-fg-3" aria-hidden="true" /></span>
+        : <span className="flex h-[34px] w-[34px] shrink-0 items-center justify-center"><JobSheets done={job.done} total={job.total} state={job.state} width={35} /></span>}
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="flex min-w-0 items-baseline justify-between gap-3">
           <span className={`min-w-0 break-words text-[13.5px] font-medium leading-[19px] ${quiet ? 'text-fg-2' : 'text-fg'}`}>{title}</span>
           <span className="text-[12px] leading-[19px]"><Fact fact={rowWhen(job, now)} testId="job-row-when" /></span>
         </span>
-        {second && (
-          <span className="mt-[2px] flex min-w-0 items-baseline justify-between gap-3 text-[12px] leading-[16px]">
-            {ownerEl ?? <Fact fact={status} testId="job-row-status" />}
-            {ownerEl && <Fact fact={status} testId="job-row-status" />}
+        {(ownerEl || facts.length > 0) && (
+          <span className={`mt-[3px] flex min-w-0 text-[12.5px] leading-[17px] ${quiet ? 'items-baseline justify-between gap-3' : 'flex-col gap-[3px]'}`}>
+            {ownerEl}
+            {facts.length > 0 && <span className="flex min-w-0 flex-wrap items-baseline gap-x-2.5">{facts}</span>}
           </span>
         )}
         {bar && <span className="mt-2 block w-full">{bar}</span>}
@@ -236,6 +256,38 @@ function WatcherRow({ watcher, now, selected, onSelect }: {
   );
 }
 
+function ServiceRow({ job, now, selected, onSelect, onStop }: {
+  job: JobRecord;
+  now: number;
+  selected: boolean;
+  onSelect: () => void;
+  onStop?: (id: string) => Promise<void>;
+}): JSX.Element {
+  return (
+    <div className={`flex flex-wrap items-center gap-x-3 px-3.5 ${selected ? 'bg-white/[0.055]' : 'hover:bg-white/[0.035]'}`}>
+      <button
+        type="button"
+        data-job-row={job.id}
+        data-service-row
+        aria-current={selected ? 'true' : undefined}
+        onClick={onSelect}
+        className="flex min-w-0 flex-[1_1_200px] flex-col gap-1 py-3 text-left cursor-pointer"
+      >
+        <span className="w-full break-words text-[13.5px] font-medium leading-[19px] text-fg">{jobTitle(job)}</span>
+        <span className="flex w-full flex-wrap items-baseline justify-between gap-x-2 text-[12px] leading-[16px] text-fg-3">
+          <OwnerLine job={job} />
+          <span className="max-w-full break-words">{job.message || rowWhen(job, now).text}</span>
+        </span>
+      </button>
+      {job.canStop && onStop && (
+        <div className="ml-auto py-2">
+          <InlineConfirm verb="Stop" question="Stop this service?" onConfirm={() => onStop(job.id)} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** A group's heading: louder than its rows, its project's mark leading when it has one, a hairline to the edge. */
 function GroupHeading({ heading, project, sectionKey }: { heading: string; project?: { id: string; kind?: 'project' | 'session' }; sectionKey?: string }): JSX.Element {
   return (
@@ -258,6 +310,7 @@ interface JobGroupSection {
   more?: boolean;
   /** Scripts watching several jobs, listed apart from the work and not counted. */
   watchers?: boolean;
+  services?: boolean;
 }
 
 /** Now is about what runs: the last few endings under it, the rest one tap away on Finished. */
@@ -266,13 +319,17 @@ const RECENT_ON_NOW = 3;
 /** Whether a tab lists the job: Now lists what runs and the last few endings, Finished every ending. */
 export function tabLists(jobs: readonly JobRecord[], job: JobRecord, tab: JobsTab): boolean {
   if (tab === 'finished') return !isActiveJobState(job.state);
+  if (tab === 'services') return isService(job) && isActiveJobState(job.state);
+  if (isService(job)) return false;
   if (isActiveJobState(job.state)) return true;
   return jobs
-    .filter((other) => !isActiveJobState(other.state))
+    .filter((other) => !isService(other) && !isActiveJobState(other.state))
     .sort((x, y) => (y.endedAt ?? y.updatedAt) - (x.endedAt ?? x.updatedAt))
     .slice(0, RECENT_ON_NOW)
     .some((other) => other.id === job.id);
 }
+
+const stalledFirst = (jobs: readonly JobRecord[]): JobRecord[] => troubleFirst(jobs, (job) => job.state === 'stalled');
 
 const ownProject = (job: JobRecord) => (job.project && job.project.kind !== 'session' ? job.project : null);
 
@@ -316,10 +373,10 @@ export function RunningHeader({
       {!sidebarOpen && (
         <>
           <button type="button" onClick={onToggleSidebar} aria-label="Open sessions sidebar" className="flex h-10 w-10 items-center justify-center ui-icon-btn touch-manipulation sm:hidden">
-            <PanelLeft size={20} />
+            <OpenerIcon><PanelLeft size={20} /></OpenerIcon>
           </button>
           <button type="button" onClick={onToggleSidebar} aria-label="Open sessions sidebar" className="hidden p-1.5 ui-icon-btn sm:block">
-            <PanelLeft size={18} />
+            <OpenerIcon><PanelLeft size={18} /></OpenerIcon>
           </button>
           <span className="hidden items-center gap-2 @min-[1040px]/header:flex" aria-label="Lattice">
             <LatticeLogo size={24} interactive={true} colorScheme="gradient" />
@@ -410,12 +467,17 @@ export function RunningShell({
       .filter((job) => isActiveJobState(job.state))
       .sort((a, b) => b.startedAt - a.startedAt);
     const running = live.filter(isWork);
-    const watching = live.filter((job) => !isWork(job));
+    const watching = live.filter((job) => !isWork(job) && !isService(job));
+    const services = live.filter(isService);
     const finished = filtered
       .filter((job) => !isActiveJobState(job.state))
       .sort((a, b) => (b.endedAt ?? b.updatedAt) - (a.endedAt ?? a.updatedAt));
 
     const out: JobGroupSection[] = [];
+    if (tab === 'services') {
+      if (services.length > 0) out.push({ key: 'services', heading: 'Services', owner: 'project', items: services, services: true });
+      return out;
+    }
     if (tab === 'now') {
       // Projects with work running, the most recently started first; their sections hold running work only.
       const byProject = new Map<string, JobRecord[]>();
@@ -425,10 +487,10 @@ export function RunningShell({
       }
       for (const [id, active] of byProject) {
         const p = ownProject(active[0])!;
-        out.push({ key: `project:${id}`, heading: p.name, project: { id, kind: p.kind }, owner: 'none', items: active });
+        out.push({ key: `project:${id}`, heading: p.name, project: { id, kind: p.kind }, owner: 'none', items: stalledFirst(active) });
       }
       const sessions = running.filter((job) => !ownProject(job) && !unlinkedRemote(job));
-      if (sessions.length > 0) out.push({ key: 'sessions', heading: 'Sessions', owner: 'session', items: sessions });
+      if (sessions.length > 0) out.push({ key: 'sessions', heading: 'Sessions', owner: 'session', items: stalledFirst(sessions) });
       // Runs no session started (a scan begun in Runbox itself) sit under their provider, not Sessions.
       const byProvider = new Map<string, JobRecord[]>();
       for (const job of running) {
@@ -440,8 +502,9 @@ export function RunningShell({
       // Scripts watching several runs: findable, but apart from the work they watch.
       if (watching.length > 0) out.push({ key: 'watching', heading: 'Watching', owner: 'activity', items: watching, watchers: true });
       // Every ending sits together at the bottom, each row naming its project, so no header above reads as part-finished.
-      const recent = finished.slice(0, RECENT_ON_NOW);
-      if (recent.length > 0) out.push({ key: 'recent', heading: 'Recently finished', owner: 'project', items: recent, more: finished.length > recent.length });
+      const recentWork = finished.filter((job) => !isService(job));
+      const recent = recentWork.slice(0, RECENT_ON_NOW);
+      if (recent.length > 0) out.push({ key: 'recent', heading: 'Recently finished', owner: 'project', items: recent, more: recentWork.length > recent.length });
       return out;
     }
     const today = new Date(now).toDateString();
@@ -575,14 +638,27 @@ export function RunningShell({
             ))}
             {feed && sections.length === 0 && (
               <div className="px-3 py-4 text-[13.5px] text-fg-3">
-                {tab === 'now' ? 'Nothing running or finished in the last 24 hours' : 'No finished jobs in the last 24 hours'}
+                {tab === 'services' ? 'No services running' : tab === 'now' ? 'Nothing running or finished in the last 24 hours' : 'No finished jobs in the last 24 hours'}
               </div>
             )}
             {sections.map((section) => (
               <section key={section.key} className="pt-5">
-                <GroupHeading heading={section.heading} project={section.project} sectionKey={section.key} />
+                {!section.services && <GroupHeading heading={section.heading} project={section.project} sectionKey={section.key} />}
                 <div className="stepped-panel divide-y divide-line/60 overflow-hidden rounded-[12px] border border-line bg-surface/50">
-                  {section.items.map((job) => section.watchers ? (
+                  {section.items.map((job) => section.services ? (
+                    <ServiceRow
+                      onStop={onStop}
+                      key={job.id}
+                      job={job}
+                      now={now}
+                      selected={job.id === current?.id}
+                      onSelect={() => {
+                        if (!isDesktop() && onOpenJob) return onOpenJob(job.id);
+                        if (!isDesktop()) setOwnOpenId(job.id);
+                        setSelectedId(job.id);
+                      }}
+                    />
+                  ) : section.watchers ? (
                     <WatcherRow
                       key={job.id}
                       watcher={job}
@@ -671,7 +747,8 @@ export function RunningPage({
   // Jobs keeps its place in the address, replaced as it changes (as Inbox does): the job, the tab
   // when it is Finished, and the source when it is not All.
   const jobParam = searchParams.get(JOB_PARAM);
-  const tab: JobsTab = searchParams.get(TAB_PARAM) === 'finished' ? 'finished' : 'now';
+  const requestedTab = searchParams.get(TAB_PARAM);
+  const tab: JobsTab = requestedTab === 'finished' || requestedTab === 'services' ? requestedTab : 'now';
   const providerFilter = searchParams.get(SOURCE_PARAM) ?? 'all';
   // A job a link asked for stays listed after the feed's day while Jobs is open.
   const [keepId, setKeepId] = useState<string | null>(jobParam);
@@ -684,7 +761,7 @@ export function RunningPage({
     const params = new URLSearchParams(location.search);
     const set = (key: string, value: string | null) => (value ? params.set(key, value) : params.delete(key));
     if (next.job !== undefined) set(JOB_PARAM, next.job);
-    if (next.tab !== undefined) set(TAB_PARAM, next.tab === 'finished' ? 'finished' : null);
+    if (next.tab !== undefined) set(TAB_PARAM, next.tab === 'now' ? null : next.tab);
     if (next.source !== undefined) set(SOURCE_PARAM, next.source === 'all' ? null : next.source);
     const search = params.toString();
     void navigate({ pathname: location.pathname, search: search ? `?${search}` : '' }, { replace: !opts.push, state: opts.state });
@@ -719,7 +796,8 @@ export function RunningPage({
     }
     setMissing(false);
     setKeepId(jobParam);
-    const nextTab = tabLists(data.jobs, job, tab) ? tab : tab === 'now' ? 'finished' : 'now';
+    const nextTab = tabLists(data.jobs, job, tab) ? tab
+      : !isActiveJobState(job.state) ? 'finished' : isService(job) ? 'services' : 'now';
     const nextSource = providerFilter === 'all' || providerFilter === job.provider ? providerFilter : 'all';
     if (job.id !== jobParam || nextTab !== tab || nextSource !== providerFilter) {
       setChecked(job.id);

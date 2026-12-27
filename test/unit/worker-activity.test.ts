@@ -25,6 +25,10 @@ vi.mock('../../src/harness/event-message-reader.js', async (importOriginal) => (
   ...(await importOriginal<typeof import('../../src/harness/event-message-reader.js')>()),
   getEventStorage: () => ({ readTail: () => log.events }),
 }));
+vi.mock('../../src/session-history/repository.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/session-history/repository.js')>()),
+  getEvents: (_id: string, { fromSeq = 0, types }: { fromSeq?: number; types?: string[] }) => log.events.filter(({ seq: at, type }) => at >= fromSeq && (!types || types.includes(type))),
+}));
 vi.mock('../../src/services/sessions/conversation-service.js', () => ({
   ConversationService: {
     getInstance: () => ({
@@ -64,6 +68,8 @@ const said = (text: string, messageId: string) => event('content', { blocks: [{ 
 const thought = (thinking: string, messageId: string) => event('content', { blocks: [{ type: 'thinking', thinking }], messageId });
 const tool = (name: string, toolInput: Record<string, unknown>, messageId: string) =>
   event('content', { blocks: [{ type: 'tool_use', id: `t${seq}`, name, input: toolInput }], messageId });
+/** The step a worker's phrase waits for. */
+const opened = () => tool('Read', { file_path: '/a.css' }, 'm1');
 const toolResult = (output: string) => event('result', { blocks: [{ type: 'tool_result', tool_use_id: 't1', content: output }] });
 const command = () => event('input:sent', { text: '/compact', source: 'command' });
 const compactBoundary = (trigger: 'auto' | 'manual') => event('turn:end', { compact: true, trigger });
@@ -359,13 +365,38 @@ describe('assessing a worker', () => {
 
   it('does not pay for a phrase once the panel has closed', async () => {
     getWorkerActivityService().reset();
-    log.events = [input('Fix the composer sweep.'), said('Starting on the composer.', 'm1')];
+    log.events = [input('Fix the composer sweep.'), said('Starting on the composer.', 'm1'), opened()];
     await assess();
     expect(messagesCreate).not.toHaveBeenCalled();
   });
 
+  it('asks for no phrase until the worker has taken a step, and then soon', async () => {
+    vi.useFakeTimers();
+    try {
+      const service = getWorkerActivityService(), later = async (event: SessionEvent, ms: number): Promise<void> => {
+        log.events.push(event);
+        service.note('conv-w');
+        await vi.advanceTimersByTimeAsync(ms);
+      };
+      log.events = [];
+      await later(input('Fix the composer sweep.'), 0);
+      // As Codex logs what it says first.
+      for (const letter of 'I’ll') await later(said(letter, 'm1'), 500);
+      expect(messagesCreate).not.toHaveBeenCalled();
+      await later(opened(), 2000);
+      expect(messagesCreate).toHaveBeenCalledTimes(1);
+      // The whole gap holds from the first phrase on.
+      await later(said('The sweep runs twice.', 'm2'), MIN_GAP_MS - 5000);
+      expect(messagesCreate).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(messagesCreate).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('writes a phrase the card can show', async () => {
-    log.events = [input('Fix the composer sweep.'), said('Starting on the composer.', 'm1')];
+    log.events = [input('Fix the composer sweep.'), said('Starting on the composer.', 'm1'), opened()];
     await assess();
     expect(messagesCreate).toHaveBeenCalledTimes(1);
     // A small output budget must go to the visible label, not adaptive thinking.
@@ -374,7 +405,7 @@ describe('assessing a worker', () => {
   });
 
   it('does not pay for a second phrase when only thinking or log records arrived', async () => {
-    log.events = [input('Fix the composer sweep.'), said('Starting on the composer.', 'm1')];
+    log.events = [input('Fix the composer sweep.'), said('Starting on the composer.', 'm1'), opened()];
     await assess();
     log.events = [...log.events, thought('Or I could delete it.', 'm2'), toolResult('ok'), event('run:start')];
     await assess();
@@ -387,13 +418,13 @@ describe('assessing a worker', () => {
 
   it('leaves the lifecycle line alone when no key is configured', async () => {
     client.value = null;
-    log.events = [input('Fix the composer.'), said('Starting.', 'm1')];
+    log.events = [input('Fix the composer.'), said('Starting.', 'm1'), opened()];
     await expect(assess()).resolves.toBeUndefined();
     expect(readWorkerActivity('conv-w', 'working')).toBeNull();
   });
 
   it('drops a phrase that arrives after the turn it describes ended', async () => {
-    log.events = [input('Fix the composer.'), said('Starting.', 'm1')];
+    log.events = [input('Fix the composer.'), said('Starting.', 'm1'), opened()];
     messagesCreate.mockImplementation(async () => {
       log.events = [...log.events, event('turn:end')];
       return reply('Testing the composer');
@@ -404,14 +435,14 @@ describe('assessing a worker', () => {
 
   it('says nothing about a worker that has asked rather than is doing', async () => {
     card.phase = 'asked';
-    log.events = [input('Fix the composer.'), said('One question first.', 'm1')];
+    log.events = [input('Fix the composer.'), said('One question first.', 'm1'), opened()];
     await assess();
     expect(messagesCreate).not.toHaveBeenCalled();
     expect(readWorkerActivity('conv-w', 'asked')).toBeNull();
   });
 
   it('keeps a stored phrase when the provider compacts inside the turn', async () => {
-    log.events = [input('Fix the composer.'), said('Starting.', 'm1')];
+    log.events = [input('Fix the composer.'), said('Starting.', 'm1'), opened()];
     await assess();
     expect(readWorkerActivity('conv-w', 'working')).toBe('Testing the composer');
 
@@ -426,7 +457,7 @@ describe('assessing a worker', () => {
   it('stores a phrase whose model call spanned a compaction inside the turn', async () => {
     // The late-result guard reads the log after the call returns; a boundary
     // written while the call was in flight must not throw the phrase away.
-    log.events = [input('Fix the composer.'), said('Starting.', 'm1')];
+    log.events = [input('Fix the composer.'), said('Starting.', 'm1'), opened()];
     messagesCreate.mockImplementation(async () => {
       log.events = [...log.events, compactBoundary('auto')];
       return reply('Testing the composer');
@@ -436,7 +467,7 @@ describe('assessing a worker', () => {
   });
 
   it('retires a stored phrase when the server compacts the worker', async () => {
-    log.events = [input('Fix the composer.'), said('Starting.', 'm1')];
+    log.events = [input('Fix the composer.'), said('Starting.', 'm1'), opened()];
     await assess();
     expect(readWorkerActivity('conv-w', 'working')).toBe('Testing the composer');
 
@@ -445,7 +476,7 @@ describe('assessing a worker', () => {
   });
 
   it('retires a stored phrase once the worker was given something else', async () => {
-    log.events = [input('Fix the composer.'), said('Starting.', 'm1')];
+    log.events = [input('Fix the composer.'), said('Starting.', 'm1'), opened()];
     await assess();
     expect(readWorkerActivity('conv-w', 'working')).toBe('Testing the composer');
     log.events = [...log.events, event('turn:end'), input('Do the sidebar instead.')];

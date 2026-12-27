@@ -23,6 +23,9 @@ export type LLMOperationType =
   | 'WORKER_ACTIVITY'
   | 'WORKER_WAIT_PHRASE'
   | 'WORKER_REPORT_SUMMARY'
+  | 'NOTE_GIST'
+  | 'JOURNAL'
+  | 'JOURNAL_HABITS'
   | 'PROJECT_NAME'
   | 'CHATGPT_PLAN_SETUP'
   // Non-Anthropic spenders, added 2026-08-28. These billed real money for

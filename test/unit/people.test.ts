@@ -11,6 +11,7 @@ import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RawEvent } from '../../src/session-history/types.js';
 import type { Lesson } from '../../src/types/character.js';
+import { CAST, drawnAs } from '../../src/utils/cast.js';
 import { personIn } from '../../src/utils/project-places.js';
 
 const storedEvents = new Map<string, RawEvent[]>();
@@ -30,7 +31,7 @@ const { ConversationService } = await import('../../src/services/sessions/conver
 const { assignPerson, personOf, sittingsOf } = await import('../../src/services/sessions/people.js');
 const { candidates, correct, itemsFor, learn, material, recordUse, reinforce, retire, sweep, UNDO_MS } = await import('../../src/services/sessions/knowledge.js');
 const { PAGE } = await import('../../src/services/sessions/experience.js');
-const { noteWork, readNow } = await import('../../src/services/sessions/ways-of-working.js');
+const { noteWork, readNow, settle } = await import('../../src/services/sessions/ways-of-working.js');
 const { clearFoldCache } = await import('../../src/services/sessions/fold-cache.js');
 const { bookOf, forget, learnedBy, peopleHere, restore } = await import('../../src/services/sessions/character-book.js');
 const { placesOf } = await import('../../src/services/sessions/project-places.js');
@@ -129,6 +130,40 @@ describe('who somebody is', () => {
     assignPerson(own, characterId);
     expect(personIn(placesOf([own]).get(own)!, 0)).toBe(look);
     expect(peopleHere(own, [])[own]).toMatchObject({ look, returned: { sameSession: false, together: false } });
+  });
+
+  it('gives everybody new a face of their own, beside one an older version can draw, and leaves whoever had one', () => {
+    const project = conversation({ coordinator: true }), old = worker(project), first = Array.from({ length: 5 }, () => worker(project));
+    // Seen while there were only the thirteen.
+    db().prepare('UPDATE character_people SET look = 7 WHERE character_id = ?').run(personOf(old)!);
+    const before = peopleHere(project, [old, ...first]);
+    expect(before[old]).toMatchObject({ look: 7 });
+    expect(before[old].figure).toBeUndefined();
+    const later = conversation({ coordinator: true }), rest = Array.from({ length: CAST - 8 }, () => worker(later)), after = peopleHere(later, rest);
+    const everybody = [...Object.values(before), ...Object.values(after)];
+    expect(everybody).toHaveLength(CAST);
+    expect(new Set(everybody.map(drawnAs)).size).toBe(CAST);
+    for (const { look } of everybody) { expect(look).toBeGreaterThanOrEqual(0); expect(look).toBeLessThan(13); }
+    // Everybody has been given to somebody: the next has a face from outside their project.
+    const next = worker(project), given = peopleHere(project, [old, ...first, next]);
+    expect(Object.values(before).map(drawnAs)).not.toContain(drawnAs(given[next]));
+    expect(Object.fromEntries(Object.entries(given).filter(([id]) => id !== next))).toEqual(before);
+  });
+
+  it('has the same face through a promotion, away and back, and leading a project of their own', () => {
+    const solo = conversation(), who = personOf(solo)!, { figure } = peopleHere(solo, [])[solo];
+    expect(figure).toBeDefined();
+    promote(solo);
+    expect(peopleHere(solo, [worker(solo)])[solo].figure).toBe(figure);
+    putAway(solo);
+    const project = conversation({ coordinator: true }), again = worker(project);
+    assignPerson(again, who);
+    expect(peopleHere(project, [again])[again].figure).toBe(figure);
+    putAway(again);
+    const own = conversation({ coordinator: true });
+    assignPerson(own, who);
+    expect(peopleHere(own, [])[own].figure).toBe(figure);
+    expect(bookOf(who, own)!.figure).toBe(figure);
   });
 
   it('says when it is the same session picked up again', () => {
@@ -280,6 +315,14 @@ describe('who may be told', () => {
     expect(learned).toMatchObject({ status: 'learned', item: { scope: shared ? 'repo' : 'project', othersSee: shared ? 'said' : 'nothing', home: true, text: 'Trying the canary page on a phone' } });
     expect(texts(personOf(id)!, away)).toEqual(shared ? [said] : []);
     expect(JSON.stringify([bookOf(personOf(id)!, away), candidates(away, { about: 'canary page phone' })])).not.toContain('canary');
+  });
+
+  it('gives what a note comes to only where the note may be read', () => {
+    const id = conversation(), elsewhere = conversation({ workingDirectory: other }), who = personOf(id)!;
+    const file = kept(id, { kind: 'reference', scope: 'repo', text: 'How the boats ease in', reference: { path: join(main, 'motion.md') } });
+    db().prepare('UPDATE character_items SET gist = ?').run(JSON.stringify({ text: 'Boats ease in', limit: null }));
+    expect(itemsFor(who, id, { limit: 1 })[0].gist).toEqual({ text: 'Boats ease in', limit: null });
+    expect(itemsFor(who, elsewhere, { limit: 1 })[0]).toMatchObject({ id: file.id, othersSee: 'name', gist: null });
   });
 
   it('shares a file by its name, and what was written about it only once the user says so', () => {
@@ -583,6 +626,60 @@ describe('what they have worked on', () => {
     });
   });
 
+  it('opens each task, and what was learned from it, at a message the chat draws and not at the delivery it hides', () => {
+    const t = Date.now(), project = conversation({ coordinator: true }), id = worker(project), who = personOf(id)!;
+    let n = 0;
+    const queued = (when: number, text: string, more: object = { source: 'agent', sender: project }): { id: string; seq: number } => { const key = `q${n++}`; return { id: key, seq: at(id, when, 'input:queued', { id: key, text, ...more }) }; };
+    const read = (when: number, ...items: { id: string }[]): number => { const sent = at(id, when, 'input:sent', { text: 'A batch' }); at(id, when, 'input:read', { ids: items.map((item) => item.id) }); return sent; };
+    const task = (when: number, name: string) => at(project, when, 'worker:reassigned', { worker: id, task: name });
+    const note = (seq: number, text: string) => learn(id, { kind: 'finding', text, source: { seq, byUser: false } });
+    at(project, t, 'worker:started', { worker: id, task: 'First' });
+    at(id, t + 1, 'input:sent', { text: 'Your brief' });
+    // On its own, as nearly all are.
+    const alone = queued(t + 10, 'Alone'); task(t + 11, 'Alone'); note(read(t + 12, alone), 'Learned alone');
+    // Among others in one delivery, which was held up behind another.
+    const early = queued(t + 15, 'An aside'), batched = queued(t + 20, 'Batched'); task(t + 21, 'Batched');
+    const user = queued(t + 25, 'From the user', { source: 'user' });
+    read(t + 22, user); note(read(t + 30, early, batched), 'Learned from several');
+    // Into a running turn, which says it was read only later.
+    const during = queued(t + 40, 'During'); task(t + 41, 'During');
+    const sent = at(id, t + 42, 'input:sent', { text: 'A batch' });
+    at(id, t + 42, 'input:delivered', { ids: [during.id], status: 'accepted', sentSeq: sent });
+    at(id, t + 43, 'input:read', { ids: [during.id], sentSeq: sent });
+    // A report is drawn by its own event, and a check of the server's by nothing.
+    const reported = at(id, t + 50, 'worker:reported', { worker: 'w', text: 'Done' });
+    note(read(t + 51, queued(t + 50, 'Done', { source: 'worker-report', sourceSeq: reported })), 'Learned from a report');
+    const unseen = read(t + 61, queued(t + 60, 'Check', { source: 'coordination-check' }));
+    note(unseen, 'Learned from a check');
+    // Still waiting to be read.
+    const waiting = queued(t + 70, 'Waiting'); task(t + 71, 'Waiting');
+
+    const book = bookOf(who, project)!;
+    expect(Object.fromEntries(book.experience.entries.map(({ title, messageId }) => [title, messageId]))).toEqual({
+      First: null, Alone: `h-${alone.seq}`, Batched: `h-${batched.seq}`, During: `h-${during.seq}`, Waiting: `h-${waiting.seq}`,
+    });
+    expect(Object.fromEntries(book.learned.entries.map(({ text, sources }) => [text, sources.map(({ messageId }) => messageId)]))).toEqual({
+      'Learned alone': [`h-${alone.seq}`], 'Learned from several': [`h-${early.seq}`], 'Learned from a report': [`h-${reported}`], 'Learned from a check': [`h-${unseen}`],
+    });
+  });
+
+  it('calls a session of their own what its header calls it', () => {
+    const id = conversation(), who = personOf(id)!, titled = () => { const { experience, learned } = bookOf(who, id)!; return [experience.entries[0].title, learned.entries[0].on!.title]; };
+    kept(id, { kind: 'finding', text: 'The gate sticks' });
+    expect(titled()).toEqual([null, null]);
+    const reads = (mission: string | null, purpose: string | null) => db().prepare(`INSERT OR REPLACE INTO session_insights (session_id, computed_at, context, purpose) VALUES (?, '', ?, ?)`).run(id, mission === null ? null : JSON.stringify({ mission }), purpose);
+    reads(null, ' ');
+    expect(titled()).toEqual([null, null]);
+    reads(null, 'Mending the gate');
+    expect(titled()).toEqual(['Mending the gate', 'Mending the gate']);
+    reads('Mend the harbour gate', 'Mending the gate');
+    expect(titled()).toEqual(['Mend the harbour gate', 'Mend the harbour gate']);
+    db().prepare('UPDATE sessions SET project_name = ? WHERE session_id = ?').run('The gate', id);
+    expect(titled()[0]).toBe('The gate');
+    db().prepare('UPDATE sessions SET custom_name = ? WHERE session_id = ?').run('My gate', id);
+    expect(titled()[0]).toBe('My gate');
+  });
+
   it('has a coordinator’s threads, and the same project from when it was a session of their own', () => {
     const id = conversation(), who = personOf(id)!, solo = bookOf(who, id)!.experience.entries;
     db().prepare('UPDATE sessions SET custom_name = ? WHERE session_id = ?').run('The harbour', id);
@@ -647,13 +744,13 @@ describe('what they are like', () => {
     turn(second, EDIT, CHECK);
     expect(traits(second)).toEqual(['meticulous']);
     // Only what was in this project can be opened from it.
-    expect(bookOf(who, second)!.traitDetails).toEqual([{ id: 't:meticulous', trait: 'meticulous', since: expect.any(Number), because: 'Checked the work again after the last change, 6 of the last 6 times they worked', sources: [{ conversationId: second, seq: 1, messageId: 'h-1', byUser: false }] }]);
+    expect(bookOf(who, second)!.traitDetails).toEqual([{ id: 't:meticulous', trait: 'meticulous', since: expect.any(Number), because: 'Checked the work again after the last change, 6 of the last 6 times they worked, across 2 assignments', sources: [{ conversationId: second, seq: 1, messageId: 'h-1', byUser: false }] }]);
     for (let i = 0; i < 19; i++) turn(second, CHECK, EDIT);
     expect(traits(second)).toEqual([]);
   });
 
   it.each([
-    ['worker', () => worker(conversation({ coordinator: true }))], ['coordinator', () => conversation({ coordinator: true })], ['solo', () => conversation()],
+    ['worker', () => worker(conversation({ coordinator: true }))], ['solo', () => conversation()],
   ])('is told the same way of a %s', (_, begin) => {
     vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
     const id = begin();
@@ -687,6 +784,21 @@ describe('what they are like', () => {
     expect(traits(id)).toEqual(['collaborative']);
   });
 
+  it('reads a check inside the shell Codex runs it in, and a question it logs in pieces', () => {
+    vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+    const project = conversation({ coordinator: true }), [id, other] = [worker(project), worker(project)];
+    const say = (to: string, messageId: string, ...pieces: string[]) => pieces.forEach((text) => log(to, 'content', { messageId, blocks: [{ type: 'text', text }] }));
+    for (const day of [0, 1, 2]) {
+      vi.setSystemTime(Date.now() + day * 86_400_000);
+      say(id, `m${day}`, 'Quest', 'ion for', ' front: which one?');
+      turn(id, EDIT, use('Bash', { command: `/bin/zsh -lc "pnpm test:unit \\"a b\\""` }));
+      say(other, `n${day}`, 'No quest', 'ion for', ' anybody.');
+      turn(other, EDIT, use('Bash', { command: `/bin/zsh -lc 'rg vitest src'` }));
+    }
+    expect(new Set(traits(id))).toEqual(new Set(['meticulous', 'inquisitive']));
+    expect(traits(other)).toEqual([]);
+  });
+
   it('is read once a turn has ended, and for whoever was here before turns were read, without holding anybody up', async () => {
     atOnce = false;
     try {
@@ -701,6 +813,176 @@ describe('what they are like', () => {
       noteWork(id);
       await vi.waitFor(() => expect(bookOf(who, id)!.traitDetails[0].because).toContain('6 of the last 6'));
     } finally { atOnce = true; }
+  });
+
+  const report = 'word '.repeat(90), shell = (command: string, result = '') => use('Bash', { command }, { content: result });
+  const tells = (id: string, text: string) => log(id, 'content', { blocks: [{ type: 'text', text }] });
+  /** Three days of the same, ending on a report. */
+  function days(id: string, steps: ReturnType<typeof use>[], { text = report, sent = 'Go on' } = {}): string[] {
+    vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+    for (let day = 0; day < 3; day++) {
+      vi.setSystemTime(Date.now() + 86_400_000);
+      says(id, sent);
+      for (const { name, input, result } of steps) {
+        const use_id = `d${tool++}`;
+        log(id, 'content', { blocks: [{ type: 'tool_use', id: use_id, name, input }] });
+        if (result) log(id, 'result', { blocks: [{ type: 'tool_result', tool_use_id: use_id, ...result }] });
+      }
+      tells(id, text); ends(id); readNow(id);
+    }
+    return db().prepare('SELECT ways FROM character_turns WHERE conversation_id = ? ORDER BY at DESC LIMIT 1').pluck().get(id)!.toString().split(' ').filter(Boolean);
+  }
+  const TESTED = shell('pnpm test:unit a', '3 passed'), BROKEN = shell('pnpm test:unit a', '1 failed'), DOC = use('Read', { file_path: 'docs/boats.md' });
+  it.each<[string, string[], ReturnType<typeof use>[], { text?: string }?]>([
+    ['three rounds that each pass', ['methodical', 'meticulous'], [LOOK, LOOK, EDIT, TESTED, EDIT, TESTED, EDIT, TESTED]],
+    ['two rounds, checked twice', ['meticulous'], [LOOK, LOOK, EDIT, TESTED, EDIT, TESTED, TESTED]],
+    ['three rounds that never pass', ['meticulous'], [LOOK, LOOK, EDIT, BROKEN, EDIT, BROKEN, EDIT, BROKEN]],
+    ['the running thing, after the change', ['practical'], [LOOK, LOOK, EDIT, shell('curl -s http://localhost:4000/boats')]],
+    ['the running thing, only before it', [], [LOOK, LOOK, shell('curl -s http://localhost:4000/boats'), EDIT]],
+    ['a script written and run', ['experimental'], [LOOK, shell('cat > /tmp/try.py'), shell('python3 /tmp/try.py')]],
+    ['a script only written', [], [LOOK, LOOK, shell('cat > /tmp/try.py')]],
+    ['a script written and thrown away', ['experimental', 'tidy'], [LOOK, shell('cat > /tmp/try.py'), shell('python3 /tmp/try.py'), shell('rm /tmp/try.py')]],
+    ['something else removed', [], [LOOK, LOOK, shell('rm -rf dist')]],
+    ['the project’s documents first', ['studious'], [DOC, LOOK, EDIT]],
+    ['the documents too late, or only what everybody is told', [], [use('Read', { file_path: 'CLAUDE.md' }), LOOK, EDIT, DOC]],
+    ['a test with the code', ['protective'], [LOOK, LOOK, EDIT, use('Edit', { file_path: 'test/a.test.ts' })]],
+    ['a test alone', [], [LOOK, LOOK, use('Edit', { file_path: 'test/a.test.ts' })]],
+    ['a rehearsal', ['cautious'], [LOOK, LOOK, shell('./move --dry-run')]],
+    ['a rehearsal only written about', [], [LOOK, LOOK, shell("cat > /tmp/note.md <<'EOF'\n./move --dry-run\nROLLBACK\nEOF"), shell('git log --grep "--dry-run"')]],
+    ['the running thing only written about', [], [LOOK, LOOK, EDIT, shell("cat >> notes.md <<'EOF'\ntry it in playwright, or curl http://localhost:4000\nEOF"), shell('rg "check:browser|playwright" src'), shell('git commit -m "check:browser passes"')]],
+    ['a browser put in, not used', [], [LOOK, LOOK, EDIT, shell('npx playwright install chromium')]],
+    ['a script that drives a browser', ['practical', 'experimental'], [LOOK, LOOK, EDIT, shell("cat > /tmp/try.mjs <<'EOF'\nimport { chromium } from 'playwright';\nEOF"), shell('node /tmp/try.mjs')]],
+    ['a plan rehearsed in a database', ['cautious'], [LOOK, LOOK, shell("sqlite3 boats.db <<'EOF'\nEXPLAIN SELECT 1;\nEOF")]],
+    ['a colleague, a question and a review only written about', [], [LOOK, LOOK, shell(`echo "lattice ask, lattice session send conv-other, codex review"`)]],
+    ['a note whose words read like a change, and then a check', [], [LOOK, shell("cat > /tmp/note.md<<'EOF'\nsed -i s/a/b/ src/a.ts\nEOF"), CHECK]],
+    ['a script removed that was only named', [], [LOOK, LOOK, shell('cat > /tmp/try.py'), shell('echo "rm /tmp/try.py, then python3 /tmp/try.py"')]],
+    ['a change made by a script, reported shortly', ['concise'], [LOOK, LOOK, shell("python3 - <<'EOF'\nopen('src/a.ts','w').write('x')\nEOF")], { text: 'The boats float.' }],
+    ['a folder made, and a short word', [], [LOOK, LOOK, shell('mkdir -p out')], { text: 'It is there.' }],
+    ['a short report of a change', ['concise'], [LOOK, LOOK, EDIT], { text: 'The boats float.' }],
+    ['a short answer with no change', [], [LOOK, LOOK, LOOK], { text: 'They float.' }],
+    ['a short question after a change', [], [LOOK, LOOK, EDIT], { text: 'Shall I paint the others?' }],
+    ['a short word that it is still waiting', [], [LOOK, LOOK, EDIT], { text: 'Waiting on: the paint to dry' }],
+    ['a short answer when only a scratch note was made', [], [LOOK, LOOK, use('Write', { file_path: '/tmp/note.md' })], { text: 'They float.' }],
+    ['what is only for whoever leads', [], [LOOK, LOOK, EDIT], { text: `${report} ![A boat](/tmp/boat.png)` }],
+  ])('sees %s', (_, expected, steps, options) => {
+    expect(new Set(days(worker(conversation({ coordinator: true })), steps, options))).toEqual(new Set(expected));
+  });
+
+  it('sees in whoever leads what a worker isn’t told by, and says over how many days', () => {
+    const id = conversation({ coordinator: true }), a = worker(id);
+    expect(new Set(days(id, [LOOK, SHOT, LOOK, EDIT], { text: `${report} ![A boat](/tmp/boat.png)`, sent: `[Report from worker ${a} · done]` }))).toEqual(new Set(['illustrative', 'hands-on']));
+    expect(bookOf(personOf(id)!, id)!.knownForDetails!.map(({ because }) => because)).toContain('Showed a picture in their reply, 3 of the last 3 times they worked, on 3 different days');
+    // A page from before there were these gets none it can't draw.
+    expect(peopleHere(id, [])[id]).toMatchObject({ traits: [], knownFor: expect.arrayContaining(['illustrative']) });
+    expect(bookOf(personOf(id)!, id)!.traitDetails).toEqual([]);
+  });
+
+  /** A turn of somebody who leads, in which each of these happened. */
+  function leads(id: string, ...happened: [string, unknown][]): void {
+    says(id, 'Go on');
+    for (const [type, data] of happened) log(id, type, data);
+    ends(id);
+    if (atOnce) readNow(id);
+  }
+  const hands = (who: string, thread: number, from?: string): [string, unknown] => [from ? 'worker:reassigned' : 'worker:started', { worker: who, task: `Task ${thread}`, previousTask: from, thread }];
+
+  it('tells whoever leads by the chances they had, over several pieces of work, and where each can be seen', () => {
+    const id = conversation({ coordinator: true }), who = personOf(id)!;
+    leads(id, hands('conv-a', 1), hands('conv-b', 2));
+    // However often, on one piece of work it is only that work.
+    for (let i = 0; i < 6; i++) leads(id, ['worker:answered', { worker: 'conv-a', text: 'Ask conv-b' }]);
+    expect(peopleHere(id, [])[id].knownFor).toEqual([]);
+    leads(id, ['worker:answered', { worker: 'conv-b', text: 'Ask conv-a' }]);
+    const at = db().prepare(`SELECT MAX(seq) FROM harness_events WHERE session_id = ? AND type = 'worker:answered'`).pluck().get(id) as number, book = bookOf(who, id)!;
+    expect(book.knownForDetails).toMatchObject([{ trait: 'connecting', because: 'Named another of the workers when writing to one, 7 of the last 7 messages to workers, across 2 pieces of work' }]);
+    expect(book.knownForDetails![0].sources[0]).toEqual({ conversationId: id, seq: at, messageId: `h-${at}`, byUser: false });
+    // An older page can't draw it.
+    expect([book.traits, book.traitDetails]).toEqual([[], []]);
+    expect(forget(who, 't:connecting', id)).toBe('forgotten');
+    leads(id, ['worker:answered', { worker: 'conv-b', text: 'Ask conv-a' }]);
+    expect(bookOf(who, id)!.knownForDetails).toEqual([]);
+    expect(restore(who, 't:connecting', id)).toBe(true);
+    // It goes as what they do changes.
+    for (let i = 0; i < 20; i++) leads(id, ['worker:answered', { worker: 'conv-a', text: 'Go on' }]);
+    expect(peopleHere(id, [])[id].knownFor).toEqual([]);
+  });
+
+  it('gives a worker none of what is only for whoever leads, and whoever leads none of the workers’', () => {
+    const project = conversation({ coordinator: true }), id = worker(project);
+    leads(id, hands('conv-a', 1), hands('conv-b', 2), hands('conv-a', 3, 'Task 1'), hands('conv-b', 4, 'Task 2'), hands('conv-a', 5, 'Task 3'));
+    expect(peopleHere(id, [])[id].knownFor).toEqual([]);
+    expect(days(project, [LOOK, EDIT, CHECK, use('Edit', { file_path: 'test/a.test.ts' }), CHECK])).toEqual(['hands-on']);
+  });
+
+  it('leaves somebody what they earned alone when that becomes a project, until their newer work shows no more of it', () => {
+    vi.useFakeTimers({ now: Date.now() - 40 * 86_400_000, toFake: ['Date'] });
+    const id = conversation(), known = () => peopleHere(id, [])[id].knownFor;
+    for (let day = 0; day < 4; day++) { vi.setSystemTime(Date.now() + 86_400_000); turn(id, LOOK, EDIT, CHECK); }
+    expect(known()).toEqual(['meticulous']);
+    vi.setSystemTime(Date.now() + 86_400_000); promote(id);
+    for (let i = 0; i < 17; i++) { vi.setSystemTime(Date.now() + 1000); turn(id, LOOK, LOOK, LOOK); }
+    // Three of those four are among the last twenty.
+    expect(known()).toEqual(['meticulous']);
+    for (let i = 0; i < 2; i++) { vi.setSystemTime(Date.now() + 1000); turn(id, LOOK, LOOK, LOOK); }
+    expect(known()).toEqual([]);
+    // And no more of it is earned for leading.
+    for (let day = 0; day < 4; day++) { vi.setSystemTime(Date.now() + 86_400_000); turn(id, LOOK, use('Read', { file_path: 'a.ts' }), CHECK); }
+    expect(known()).toEqual([]);
+  });
+
+  it('reads whoever leads again when there is more to find, and nobody else', () => {
+    const lead = conversation({ coordinator: true }), id = worker(lead);
+    leads(lead, hands(id, 1)); turn(id, LOOK, EDIT, CHECK);
+    db().prepare('UPDATE character_turns SET read_as = 1').run();
+    db().prepare('DELETE FROM character_chances').run();
+    db().prepare(`INSERT INTO character_turns (conversation_id, seq, role, ways, at, read_as) VALUES (?, 1, 'coordinator', 'discerning', 1, 1) ON CONFLICT DO UPDATE SET ways = 'discerning'`).run(lead);
+    leads(lead, hands('conv-b', 2));
+    expect(db().prepare('SELECT trait, did FROM character_chances ORDER BY seq, trait').all()).toEqual([{ trait: 'steady', did: 0 }]);
+    expect(db().prepare('SELECT role, read_as FROM character_turns WHERE conversation_id = ?').all(id)).toEqual([{ role: 'worker', read_as: 1 }]);
+  });
+
+  it('takes clearly more than others do on the same model, and goes by the role for a model with little work yet', () => {
+    const project = conversation({ coordinator: true }), rows = (id: string, model: string, ways: string[]) => ways.forEach((each, i) => db().prepare('INSERT INTO character_turns (conversation_id, seq, role, ways, at, model, read_as) VALUES (?, ?, ?, ?, ?, ?, 1)').run(id, i + 1, 'worker', each, Date.now() + i * 86_400_000, model));
+    const some = (n: number, of: number, way = 'tidy') => Array.from({ length: of }, (_, i) => (i < n ? way : ''));
+    const add = (model: string, ways: string[]): string => { const id = worker(project); personOf(id); rows(id, model, ways); return id; };
+    // On one model it is a fifth of the work, and on the other hardly any.
+    for (let i = 0; i < 20; i++) { add('often', some(4, 20)); add('seldom', some(0, 20)); }
+    const [often, seldom, newcomer, little] = [add('often', some(5, 20)), add('seldom', some(5, 20)), add('new', some(3, 20)), add('new', some(8, 20))];
+    readNow(project); readNow(often); for (const id of [seldom, newcomer, little]) readNow(id);
+    const known = (id: string) => peopleHere(id, [])[id].knownFor;
+    expect([known(often), known(seldom), known(newcomer), known(little)]).toEqual([[], ['tidy'], [], ['tidy']]);
+  });
+
+  it('gives nobody anything until enough of the past is read, meets nobody new for it, and goes on after a restart', async () => {
+    atOnce = false;
+    try {
+      vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+      const mine = conversation(), who = personOf(mine)!, strangers = Array.from({ length: 4 }, () => conversation()), hidden = conversation({ archived: true });
+      for (let day = 0; day < 3; day++) { vi.setSystemTime(Date.now() + 86_400_000); for (const id of [mine, hidden, ...strangers]) turn(id, LOOK, EDIT, CHECK); }
+      // As an older version left it: read, but for only seven.
+      db().prepare(`INSERT INTO character_turns (conversation_id, seq, role, ways, at) VALUES (?, 1, 'solo', '', 1)`).run(mine);
+      db().prepare('INSERT INTO character_turns_read (conversation_id, read_to) VALUES (?, 5)').run(mine);
+      const people = db().prepare('SELECT COUNT(*) FROM character_people').pluck();
+      expect(settle(who)).toBe(false);
+      expect(peopleHere(mine, [])[mine].knownFor).toEqual([]);
+      await vi.waitFor(() => expect(peopleHere(mine, [])[mine].knownFor).toEqual(expect.arrayContaining(['meticulous'])));
+      expect(people.get()).toBe(1);
+      const read = db().prepare('SELECT conversation_id, COUNT(*) AS n, MIN(read_as) AS read_as FROM character_turns GROUP BY 1 ORDER BY 1').all();
+      expect(read).toEqual([mine, ...strangers].sort().map((conversation_id) => ({ conversation_id, n: 3, read_as: 1 })));
+    } finally { atOnce = true; }
+  });
+
+  it('puts back one taken off by mistake even when it would no longer be earned anew', () => {
+    const first = conversation(), who = personOf(first)!;
+    turn(first, EDIT, CHECK); turn(first, EDIT, CHECK);
+    const id = another(who, first);
+    turn(id, EDIT, CHECK);
+    for (let i = 0; i < 18; i++) turn(id, CHECK, EDIT);
+    expect(traits(id)).toEqual(['meticulous']);
+    forget(who, 't:meticulous', id);
+    expect(traits(id)).toEqual([]);
+    restore(who, 't:meticulous', id);
+    expect(traits(id)).toEqual(['meticulous']);
   });
 
   it('can be taken off somebody for good, and put back', () => {
@@ -737,10 +1019,13 @@ describe('/api/characters', () => {
       expect((await call(personOf(away)!, away, 'PATCH', { name: 'pepper moon' }))[0]).toBe(409);
       expect([(await call(who, id, 'PATCH', { name: ' ' }))[0], (await call(who, away, 'PATCH', { name: 'Salt' }))[0]]).toEqual([400, 404]);
       expect(await call(`${who}/items/${item.id}/material`, id)).toMatchObject([200, { state: 'current', text: 'Ease out' }]);
-      for (const [path, method, body] of [[who], [`${who}/items/${item.id}/material`], [`${who}/items/${item.id}`, 'PATCH', { text: 'x' }], [`${who}/items/${item.id}`, 'DELETE']] as const) expect((await call(path, away, method, body))[0]).toBe(404);
+      for (const [path, method, body] of [[who], [`${who}/items/${item.id}/material`], [`${who}/items/${item.id}`, 'PATCH', { text: 'x' }], [`${who}/items/${item.id}/gist`, 'POST'], [`${who}/items/${item.id}`, 'DELETE']] as const) expect((await call(path, away, method, body))[0]).toBe(404);
       expect((await call(`${personOf(away)}/items/${item.id}`, id, 'DELETE'))[0]).toBe(404);
       expect((await call(`${who}/items/${item.id}`, id, 'PATCH', {}))[0]).toBe(400);
       expect(await call(`${who}/items/${item.id}`, id, 'PATCH', { text: 'How we ease' })).toMatchObject([200, { book: { learned: { entries: [{ text: 'How we ease', corrected: true }] } } }]);
+      db().prepare('UPDATE character_items SET gist = ? WHERE item_id = ?').run(JSON.stringify({ text: 'Easing', limit: null }), item.id);
+      // Nobody has turned summing up on here, so the one it has stays.
+      expect(await call(`${who}/items/${item.id}/gist`, id, 'POST')).toEqual([200, { written: false, gist: { text: 'Easing', limit: null } }]);
       const next = conversation({ workingDirectory: other }), named = kept(id, { kind: 'reference', text: 'For the secret canary page', scope: 'repo', reference: { path: '.' } });
       const [status, answer] = await call(`${who}/items/${named.id}`, next, 'DELETE');
       expect([status, answer]).toEqual([409, { error: 'This can only be forgotten in the project it is from.' }]);

@@ -14,26 +14,39 @@ import { keyOf, type Place } from '@/utils/project-places'
 import { foreground, ground, inFront, openWater } from './quay'
 import { lattice, surface, type Pen } from './surface'
 import { air } from '../Elsewhere/air'
+import { createLands, KEPT, landOf } from '../Elsewhere/kept-lands'
 
-interface Ground {
-  pixels:Uint32Array
-  /** The same with the open water cut out. */
-  solid?:Pen
-}
+interface Ground {pixels:Uint32Array}
 interface Kit {
   place?:Place
   /** Whoever lives at the back of it. */
   dweller?:Sitting
+  /** What the land looks like from there: every place in it has the same trees in front and the same light. */
+  land:string
   s:Studio
   grounds:Map<boolean,Ground>
-  front:Pen
+  front:OffscreenCanvas
   /** Where the open water is, and where no near tree hides it. Only a moving picture needs it. */
   water?:{all:Uint8Array;seen:Uint8Array}
   frame:ImageData
-  colour:ReturnType<typeof dusk>
 }
-/** The last few, for going to and fro between projects. Each is some megabytes. */
-const KEPT=4
+/** What a frame is put together on, whichever place it is of. */
+const benches=new Map<boolean,Pick<Kit,'s'|'frame'>>()
+function benchFor(phone:boolean):Pick<Kit,'s'|'frame'> {
+  let it=benches.get(phone)
+  if(!it){
+    const s=studio(phone)
+    benches.set(phone,it={s,frame:new ImageData(s.p.w,s.p.h)})
+  }
+  return it
+}
+/** Dusk remembers the picture it last coloured, so there is one for the land being shown. It takes a few milliseconds to make. */
+let light:{land:string;colour:ReturnType<typeof dusk>}|null=null
+function lightFor({land,s,place}:Kit):ReturnType<typeof dusk> {
+  if(light?.land!==land)light={land,colour:wear(dressOf(place),()=>dusk(s))}
+  return light.colour
+}
+const nearest=createLands('harbour front',(phone,_dry,place)=>wear(dressOf(place),()=>foreground(phone).p.canvas))
 const kits=new Map<string,Kit>()
 
 function kitFor(phone:boolean,place?:Place):Kit {
@@ -42,8 +55,7 @@ function kitFor(phone:boolean,place?:Place):Kit {
   if(kit)kits.delete(key)
   else{
     kit=wear(dressOf(place),()=>{
-      const s=studio(phone)
-      return {place,s,front:foreground(phone).p,grounds:new Map(),frame:new ImageData(s.p.w,s.p.h),colour:dusk(s),
+      return {place,land:landOf(phone,false,place),...benchFor(phone),front:nearest(phone,false,place),grounds:new Map(),
         dweller:place?sit(place,false,phone,inFront(phone,place)):undefined}
     })
     if(kits.size>=KEPT)kits.delete(kits.keys().next().value!)
@@ -62,19 +74,17 @@ function groundFor(kit:Kit,phone:boolean,milling:boolean):Ground {
 }
 function waterFor(kit:Kit,phone:boolean):NonNullable<Kit['water']> {
   if(!kit.water){
-    const all=wear(dressOf(kit.place),()=>openWater(phone,kit.place)),{g,w,h}=kit.front,near=g.getImageData(0,0,w,h).data
+    const all=wear(dressOf(kit.place),()=>openWater(phone,kit.place)),{width:w,height:h}=kit.front,near=kit.front.getContext('2d')!.getImageData(0,0,w,h).data
     kit.water={all,seen:all.map((wet,i)=>wet&&near[i*4+3]<200?1:0)}
   }
   return kit.water
 }
+/** The ground with the open water cut out. */
 function solidFor(kit:Kit,it:Ground,water:Uint8Array):Pen {
-  if(!it.solid){
-    const {w,h}=kit.s.p,image=new ImageData(w,h),pixels=new Uint32Array(image.data.buffer)
-    for(let i=0;i<pixels.length;i++)if(!water[i])pixels[i]=it.pixels[i]
-    it.solid=surface(w,h)
-    it.solid.g.putImageData(image,0,0)
-  }
-  return it.solid
+  const {w,h}=kit.s.p,image=new ImageData(w,h),pixels=new Uint32Array(image.data.buffer),solid=surface(w,h)
+  for(let i=0;i<pixels.length;i++)if(!water[i])pixels[i]=it.pixels[i]
+  solid.g.putImageData(image,0,0)
+  return solid
 }
 /** What a layout needs, in the order it is needed: the first picture takes one step, and moving takes two. */
 export const steps=(phone:boolean,milling:boolean,place?:Place):(()=>boolean|void)[]=>[
@@ -136,7 +146,7 @@ function glimmer({kit,ground}:Hung,wet:Uint32Array,p:Pen,sec:number):void {
 export const paintHarbour=(hung:Hung,target:OffscreenCanvasRenderingContext2D,sec:number|null,draw:(s:Studio)=>void):void=>
   wear(dressOf(hung.kit.place),()=>paint(hung,target,sec,draw))
 function paint(hung:Hung,target:OffscreenCanvasRenderingContext2D,sec:number|null,draw:(s:Studio)=>void):void {
-  const {milling,crop,kit,ground}=hung,moving=sec===null?null:movingFor(hung),{s,frame,front,colour}=kit,{p,padX,padY}=s,{g}=p
+  const {milling,crop,kit,ground}=hung,moving=sec===null?null:movingFor(hung),{s,frame,front}=kit,{p,padX,padY}=s,{g}=p
   const pixels=new Uint32Array(frame.data.buffer)
   pixels.set(ground.pixels)
   if(moving&&sec!==null)waver(hung,moving.wet,moving.water,pixels,sec)
@@ -149,8 +159,8 @@ function paint(hung:Hung,target:OffscreenCanvasRenderingContext2D,sec:number|nul
   kit.dweller?.draw(p,sec)
   stir(s,milling,sec,kit.place)
   draw(s)
-  p.add(front,-padX,-padY)
+  p.add({canvas:front},-padX,-padY)
   if(kit.place)air(kit.place.country,s,sec)
   stirAbove(s,sec)
-  target.putImageData(colour(g.getImageData(...crop),crop),0,0,...crop)
+  target.putImageData(lightFor(kit)(g.getImageData(...crop),crop),0,0,...crop)
 }

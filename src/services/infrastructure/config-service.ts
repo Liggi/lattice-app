@@ -529,7 +529,7 @@ export class ConfigService {
     if (server.defaultProvider !== undefined && !['claude', 'codex', 'antigravity', 'inkling', 'endpoint'].includes(server.defaultProvider)) {
       throw new Error('Invalid config: server.defaultProvider must be claude, codex, antigravity, inkling or endpoint');
     }
-    for (const field of ['defaultCodexModel', 'defaultAntigravityModel', 'defaultEndpointModel'] as const) {
+    for (const field of ['defaultClaudeEffort', 'defaultCodexModel', 'defaultCodexEffort', 'defaultAntigravityModel', 'defaultEndpointModel'] as const) {
       if (server[field] !== undefined && typeof server[field] !== 'string') {
         throw new Error(`Invalid config: server.${field} must be a string`);
       }

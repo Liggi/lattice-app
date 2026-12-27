@@ -1,3 +1,4 @@
+import type { Gesture } from '@/utils/work-gestures';
 import type { Deed } from './deeds';
 
 /** How long each thing takes, in seconds. The acting is drawn to these. */
@@ -9,8 +10,12 @@ export const LASTS: Record<Deed, number> = {
   oversee: 5.4, show: 5.4,
   ready: 1.1, direct: 5.2, await: 1.4, briefed: 5.2,
   place: 2.1, habit: 6,
+  web: 5.6, slack: 5.6, pr: 5.8, handoff: 5.6, reply: 8.2,
   finish: 1.8, hand: 4.8, expect: 1.2, receive: 4.8, leave: 1.8,
 };
+
+/** Where each of these is in a picture that doesn't move: at what tells it from the rest, and with nothing sent off yet. */
+export const POSED: Record<Gesture, number> = { web: 2.6, slack: 3.1, pr: 3.3, handoff: 2.3, reply: 3.9 };
 
 /** How far into pulling the lever it catches, and the machine starts. */
 export const CATCHES = 1.31;

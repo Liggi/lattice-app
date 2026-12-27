@@ -41,6 +41,7 @@ function resolveConfigDir(): string {
 }
 
 const CHECKPOINT_INTERVAL_MS = 30_000;
+const BUSY_TIMEOUT_MS = 10_000;
 
 /**
  * Query-planner statistics (PRAGMA optimize) tuning.
@@ -122,7 +123,7 @@ export class DatabaseProvider {
       this.db.pragma('temp_store = MEMORY');
     }
     // busy_timeout is a connection-only runtime setting, safe in readonly mode.
-    this.db.pragma('busy_timeout = 10000');
+    this.db.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
 
     if (!this.isReadonly) {
       // Connection-scoped: bounds every ANALYZE this connection runs.
@@ -198,14 +199,25 @@ export class DatabaseProvider {
    * The 30s PASSIVE timer copies pages on the main thread and skips anything
    * read-locked, so once the WAL balloons (335 MB observed 2026-08-07) the
    * debt compounds and each PASSIVE pass that does make progress is itself a
-   * freeze. Draining once at server startup — before the HTTP listener, where
-   * blocking is harmless — resets that debt. Concurrent readers can defeat
-   * TRUNCATE (busy=1, partial progress); the outcome is logged either way.
+   * freeze. Draining once at server startup, before the HTTP listener, does
+   * that copying while no request is waiting on the event loop.
+   *
+   * It copies what it can and never waits for a reader, since the server is
+   * down until it listens. SQLite would otherwise wait out the busy timeout
+   * (10.5 s on two restarts, 2026-12-24), and a reader that outlasts the wait
+   * holds back the same pages either way. What one holds back (busy=1) the
+   * timer copies once it is done. The wait cannot move to after listening:
+   * SQLite holds the write lock throughout, so every write here would stop.
+   *
+   * walFileBytes is the file before the drain, which is as large as the WAL
+   * has been since it was last truncated.
    */
   drainWal(): void {
     if (this.isReadonly || this.dbPath === ':memory:') return;
     const started = Date.now();
+    const walFileBytes = fs.statSync(`${this.dbPath}-wal`, { throwIfNoEntry: false })?.size ?? 0;
     try {
+      this.db.pragma('busy_timeout = 0');
       const result = this.db.pragma('wal_checkpoint(TRUNCATE)') as Array<{
         busy: number;
         log: number;
@@ -217,12 +229,15 @@ export class DatabaseProvider {
         busy: r?.busy,
         walPages: r?.log,
         checkpointed: r?.checkpointed,
+        walFileBytes,
       });
     } catch (err) {
       logger.warn('Startup WAL drain failed', {
         durationMs: Date.now() - started,
         error: err instanceof Error ? err.message : String(err),
       });
+    } finally {
+      this.db.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
     }
   }
 

@@ -70,7 +70,7 @@
   position: absolute;
   top: clamp(var(--home-lift) + 54px, var(--home-px) * (56 + var(--y)), var(--home-lift) + 100cqh - 46px);
   padding: 8px 13px;
-  transform: translate(-50%, -100%);
+  transform: translate(-50%, calc(-100% + var(--down, 0px)));
 }
 
 .home-label::after {
@@ -83,7 +83,7 @@
   transition: border-color 0.22s ease-out;
 }
 
-.home-label[data-below] { transform: translate(-50%, 0); }
+.home-label[data-below] { transform: translate(-50%, var(--down, 0px)); }
 .home-label[data-below]::after { top: auto; bottom: 100%; border-top-color: transparent; border-bottom-color: var(--chip); }
 
 /* A place out of view waits at the edge as its name and an arrow towards it. It

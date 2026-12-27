@@ -1,67 +1,19 @@
 /**
  * What the user and whoever the conversation is with have said to each other,
- * for a scene to show. Every line is one of the conversation's own events:
- * nothing here is made up for the picture.
+ * as a scene has them say it: what is open, what has just been sent and
+ * whether it was read. The lines themselves are `project/said.ts`.
  */
 import { useCallback, useMemo, useState } from 'react';
 import type { SessionEvent, TurnEndData } from '@liggi/agent-ui-harness/protocol';
 import { withoutQuietTurnMarker } from '@/constants/quiet-turn';
-import type { DecisionAskedData } from '@/types/decisions';
 import type { PendingInput, RenderItem } from '../../../hooks/useHarnessSession';
-import type { ChatMessage } from '../../../types';
 import { hasVisibleText } from '../../../utils/blank-text';
+import { linesOf, seqOf, textOf, type Line } from '../../../project/said';
+import type { SendQuickReply, SendTyped } from './QuickReplies';
 import type { LetterReply } from './Reply';
 
-export interface Line {
-  id: string;
-  by: 'you' | 'them';
-  message: ChatMessage;
-  /** The user's own that hasn't been read, and why if it couldn't be handed over. */
-  waits?: { why: string | null };
-  ask?: DecisionAskedData;
-}
 /** One this page has sent. `line` is its place in the conversation, once Lattice has it. `midLetter` is a reply sent with more of their words still below. */
 export interface Outgoing { key: number; text: string; after: number; accepted: boolean; line?: string; midLetter?: boolean }
-
-const spoken = new WeakMap<ChatMessage, ChatMessage | null>();
-/** Only the words of a message, without the steps it took between them. */
-function wordsOf(message: ChatMessage): ChatMessage | null {
-  let it = spoken.get(message);
-  if (it !== undefined) return it;
-  if (typeof message.content === 'string') it = hasVisibleText(message.content) ? message : null;
-  else {
-    const text = message.content.filter((block) => block.type === 'text' && 'text' in block && hasVisibleText(String(block.text)));
-    it = text.length === 0 ? null : text.length === message.content.length ? message : { ...message, content: text };
-  }
-  spoken.set(message, it);
-  return it;
-}
-
-export function linesOf(items: readonly RenderItem[], pending: readonly PendingInput[]): Line[] {
-  const lines = items.flatMap((item): Line[] => {
-    if (item.kind !== 'message' || item.message.parentToolUseId) return [];
-    const { message } = item, { type } = message, id = message.messageId || message.id;
-    if (message.systemSubtype === 'decision' && message.decision) return [{ id, by: 'them', message, ask: message.decision }];
-    if (type === 'user' && !message.attribution && !message.sideQuestion) return [{ id, by: 'you', message }];
-    const words = type === 'assistant' ? wordsOf(message) : null;
-    return words ? [{ id, by: 'them', message: words }] : [];
-  });
-  for (const { inputEvent, text, attachments, pastes, undeliverable, attribution } of pending) {
-    if (attribution) continue;
-    const id = `h-${inputEvent.seq}`, body = { type: 'text', text: text ?? '' } as const;
-    lines.push({ id, by: 'you', waits: { why: undeliverable }, message: { id, messageId: id, type: 'user', content: attachments?.length ? [...attachments, body] : body.text, timestamp: new Date(inputEvent.timestamp).toISOString(), pastes } });
-  }
-  // An answer is handed over in Lattice's words. For an instant that is here too, waiting or read, before the event that hides it.
-  const answers = lines.flatMap(({ message }) => (message.decisionAnswer ? [textOf(message)] : []));
-  if (answers.length === 0) return lines;
-  return lines.filter(({ by, message }) => {
-    const text = by === 'you' && !message.decisionAnswer ? textOf(message) : '';
-    return !(/ (answered your question|changed their answer to your question) "/.test(text) && answers.some((answer) => text.endsWith(`: ${answer}`)));
-  });
-}
-
-const seqOf = ({ id }: Line): number => Number(/^h-(\d+)/.exec(id)?.[1] ?? -1);
-export const textOf = ({ content }: ChatMessage): string => (typeof content === 'string' ? content : content.map((block) => (block.type === 'text' && 'text' in block ? String(block.text) : '')).join('\n').trim());
 
 /**
  * Whether they have read the user's last message and chosen to say nothing, by ending the turn on the marker Lattice
@@ -102,6 +54,9 @@ export function keptQuiet(events: readonly SessionEvent[], lines: readonly Line[
 export interface Exchange {
   /** Answers one sentence of theirs. Not there while a question waits. */
   reply?: LetterReply;
+  quickReply?: SendQuickReply;
+  /** Sends what was typed on the letter. */
+  say?: SendTyped;
   lines: Line[];
   /** They chose not to answer the user's last message. */
   quiet: boolean;
@@ -120,12 +75,12 @@ export interface Exchange {
 }
 
 /** `on` is whether the conversation is had in the picture. Without it there is no exchange, and the chat and everything round the reply box stay as they are. */
-export function useExchange({ on, newest, items, pending, events, error }: { on: boolean; newest: number; items: readonly RenderItem[]; pending: readonly PendingInput[]; events: readonly SessionEvent[]; error: string | null }): {
+export function useExchange({ on, opened = false, newest, items, pending, events, error }: { on: boolean; /** Arrives with what has been said open. */ opened?: boolean; newest: number; items: readonly RenderItem[]; pending: readonly PendingInput[]; events: readonly SessionEvent[]; error: string | null }): {
   exchange: Exchange | null;
   /** Follows a message from the moment it is sent. */
   follow: (text: string, sent: Promise<boolean>, midLetter?: boolean) => void;
 } {
-  const [open, setIsOpen] = useState(false);
+  const [open, setIsOpen] = useState(opened);
   const [at, setAt] = useState<'question' | null>(null);
   const setOpen = useCallback((next: boolean, to?: 'question') => { setIsOpen(next); setAt(to ?? null); }, []);
   const [met, setMet] = useState(false);

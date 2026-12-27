@@ -34,6 +34,8 @@ import type { PendingQuestionService } from '../services/pending-question-servic
 import { CodexRequestCoordinator } from '../services/process/codex-request-coordinator.js';
 import { recordCodexQuestion } from '../services/sessions/decisions.js';
 import { DECISION_ASKED_EVENT, type DecisionAskedData } from '../types/decisions.js';
+import { withoutHintWords } from '../types/study-hint.js';
+import { startupStep } from '../server/startup-timing.js';
 
 const logger = createLogger('HarnessSetup');
 
@@ -129,7 +131,7 @@ export function setupHarness(deps: HarnessSetupDeps): HarnessRuntime {
     }
   }, (sessionId) => (
     sessionId.startsWith('conv-') ? ConversationService.getInstance().getServiceTier(sessionId) : null
-  ), isCoordinator);
+  ), isCoordinator, (sessionId) => ConversationService.getInstance().getConversation(sessionId)?.workspace || undefined);
   const opencodeAdapter = new OpencodeProcessAdapter();
   let inklingBridge: ReturnType<typeof createInklingPermissionBridge> | undefined;
   const adapter = new MultiplexingProcessAdapter(
@@ -210,6 +212,13 @@ export function setupHarness(deps: HarnessSetupDeps): HarnessRuntime {
     maxLogSize: 2000,
     storage: eventStorage,
     onEvent: createEventSideEffectsCallback(registry),
+    recordAs: withoutHintWords,
+    refuseStart: (sessionId) => {
+      const folder = ConversationService.getInstance().otherDataFolder(sessionId);
+      return folder && `Not started: this is a copy of a conversation that belongs to the Lattice data folder ${folder}, `
+        + 'and copies are only for reading. To run something here, start a new conversation. '
+        + 'If that folder was moved here from another disk or machine, start this server once with --data-moved.';
+    },
     onFollowUpSpawn: ({ sessionId, runId, processId }) => {
       // send() spawned a fresh process for a follow-up turn. The registry's
       // byStreamingId index still points at the dead process — update it so
@@ -245,7 +254,9 @@ export function setupHarness(deps: HarnessSetupDeps): HarnessRuntime {
     },
   });
 
+  startupStep('prepareHarness');
   const adopted = adoptRunningProcesses(deps.adoptable ?? [], claudeAdapter, _sessionManager, registry, eventStorage);
+  startupStep('takeOverProcesses');
 
   // Close any sessions left in non-terminal status by the previous server
   // lifetime (mid-stream or mid-stop when the previous process went down).
@@ -258,6 +269,7 @@ export function setupHarness(deps: HarnessSetupDeps): HarnessRuntime {
     // Sweep failures must not block server startup — degrade gracefully.
     logger.error('Startup recovery sweep threw unexpectedly', err);
   }
+  startupStep('recoverSessions');
 
   const conversationService = ConversationService.getInstance();
 

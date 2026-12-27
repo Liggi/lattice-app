@@ -18,7 +18,7 @@ import { appendCustomHarnessEvent } from '../../harness/harness-custom-events.js
 import { getEvents } from '../../session-history/repository.js';
 import { DatabaseProvider } from '../infrastructure/database-provider.js';
 import { createLogger } from '../infrastructure/logger.js';
-import { DECISION_ANSWERED_EVENT, DECISION_ASKED_EVENT, DECISION_SETTLED_EVENT, isAwaitingDecision } from '../../types/decisions.js';
+import { DECISION_ANSWERED_EVENT, DECISION_ASKED_EVENT, DECISION_SETTLED_EVENT, whyClosed } from '../../types/decisions.js';
 import {
   REPLY_HELD_EVENT,
   REPLY_HOLD_MS,
@@ -31,7 +31,7 @@ import {
   type ReplyTarget,
 } from '../../types/held-replies.js';
 import { withoutThreadRefs } from '../../types/project-state.js';
-import { answerDecision, dismissDecision } from './decisions.js';
+import { answerDecision, dismissDecision, followMissedNotes, requestDecisionChanges } from './decisions.js';
 import { decisionsIn } from './open-decision.js';
 import { readProjectState } from './project-state.js';
 import { enqueueInboxItem } from './session-inbox.js';
@@ -70,10 +70,12 @@ function check(coordinator: string, target: ReplyTarget, text: string): number |
     return thread.seq;
   }
   if (target.kind === 'answer' && !text) throw new HeldReplyError('The answer is empty.', 400);
+  if (target.kind === 'changes' && !text) throw new HeldReplyError('Say what should change.', 400);
   const decision = decisionsIn(coordinator).get(target.decision);
   if (!decision) throw new HeldReplyError('That question is not in this thread.', 404);
   if (decision.held) throw new HeldReplyError('An answer to that question is already on its way.', 409);
-  if (!isAwaitingDecision(decision)) throw new HeldReplyError('That question is no longer waiting on an answer.', 409);
+  const why = whyClosed(decision);
+  if (why) throw new HeldReplyError(why, 409);
   return decision.asked.thread;
 }
 
@@ -90,14 +92,16 @@ export function holdReply(coordinator: string, target: ReplyTarget, rawText: str
 }
 
 /** Takes a reply back before it goes. */
-export function undoReply(coordinator: string, id: string): void {
+export async function undoReply(coordinator: string, id: string): Promise<void> {
   const reply = repliesIn(coordinator).get(id);
   if (!reply) throw new HeldReplyError('No such reply.', 404);
   if (reply.state !== 'held' || sending.has(id)) throw new HeldReplyError('It has already gone.', 409);
   clearTimeout(timers.get(id));
   timers.delete(id);
   append(coordinator, REPLY_UNDONE_EVENT, { id });
-  if (reply.target.kind !== 'thread') noteInboxChanged(coordinator);
+  if (reply.target.kind === 'thread') return;
+  noteInboxChanged(coordinator);
+  await followMissedNotes(coordinator, reply.target.decision);
 }
 
 function schedule(coordinator: string, id: string, until: number): void {
@@ -123,6 +127,11 @@ async function deliver(coordinator: string, reply: HeldReply): Promise<void> {
     await dismissDecision(coordinator, target.decision);
     return;
   }
+  if (target.kind === 'changes') {
+    if (decisionsIn(coordinator).get(target.decision)?.changes) return;
+    await requestDecisionChanges(coordinator, target.decision, reply.text);
+    return;
+  }
   const manager = getHarnessSessionManager();
   if (!manager) throw new Error('No harness session manager');
   const thread = readProjectState(coordinator).open.find((candidate) => candidate.seq === target.thread);
@@ -145,6 +154,7 @@ async function send(coordinator: string, id: string): Promise<void> {
     logger.warn('A held reply could not be sent', { coordinator, id, error });
     try {
       append(coordinator, REPLY_UNDONE_EVENT, { id, error });
+      if (reply.target.kind !== 'thread') await followMissedNotes(coordinator, reply.target.decision);
     } catch (writeErr) {
       logger.error('Recording a failed reply failed too', { coordinator, id, error: writeErr instanceof Error ? writeErr.message : String(writeErr) });
     }

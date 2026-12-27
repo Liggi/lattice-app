@@ -828,6 +828,8 @@ export class ClaudeHistoryReader {
       allowedCount: allowedSessionIds?.size
     });
 
+    const unreadable: string[] = [];
+    let lastError: unknown;
     try {
       const projects = await this.readDirectory(projectsPath);
       this.logger.debug('Found projects', { projectCount: projects.length });
@@ -853,9 +855,15 @@ export class ClaudeHistoryReader {
             const fileStats = await fs.stat(filePath);
             modTimes.set(filePath, fileStats.mtimeMs);
           } catch (error) {
-            this.logger.warn('Failed to stat file', { filePath, error });
+            unreadable.push(filePath);
+            lastError = error;
           }
         }
+      }
+      // One line for all of them: 635 links to an unmounted archive drive wrote
+      // 370,000 log lines in four days when each file had its own (21 Dec 2026).
+      if (unreadable.length > 0) {
+        this.logger.warn('Transcripts listed but not readable', { count: unreadable.length, example: unreadable[0], error: lastError });
       }
       
       this.logger.debug('File modification times collection complete', {

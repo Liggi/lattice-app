@@ -13,6 +13,8 @@ export type SendMessage = (
   attachments?: ContentBlockParam[],
   reasoningEffort?: string,
   pastes?: PastedSpan[],
+  /** The message a quick reply answers. The server refuses it once anything newer has been said. */
+  quickReplyTo?: string,
 ) => Promise<boolean>;
 
 /**
@@ -42,6 +44,7 @@ export function useConversationSendMessage({
     attachments?: ContentBlockParam[],
     reasoningEffort?: string,
     pastes?: PastedSpan[],
+    quickReplyTo?: string,
   ): Promise<boolean> => {
     // Composer attachments (already ContentBlockParam[] via LatticeComposer's
     // toContentBlockParam) ride both send paths. Omitted entirely when empty so
@@ -75,12 +78,13 @@ export function useConversationSendMessage({
         // the /send body and the server threads it to ProcessHandle.write().
         // A model in the bag triggers respawn-with-resume on the new model
         // when the session is idle (mid-session model switch).
-        const sendExtra = model || attachmentBlocks || pastedSpans || reasoningEffort
+        const sendExtra = model || attachmentBlocks || pastedSpans || reasoningEffort || quickReplyTo
           ? {
               ...(model ? { model } : {}),
               ...(attachmentBlocks ? { attachments: attachmentBlocks } : {}),
               ...(pastedSpans ? { pastes: pastedSpans } : {}),
               ...(reasoningEffort ? { reasoningEffort } : {}),
+              ...(quickReplyTo ? { quickReplyTo } : {}),
             }
           : undefined;
         await harnessSend(message, sendExtra);

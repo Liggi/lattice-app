@@ -13,7 +13,9 @@ const logger = createLogger('BackgroundTextClient');
 /** 'endpoint': a server the user saved; Lattice cannot price it, so its calls are logged at no cost. */
 export type BackgroundBillingKind = 'chatgpt-plan' | 'endpoint';
 export type BackgroundMessage = Anthropic.Message & { billingKind?: BackgroundBillingKind; provider?: 'openai' | 'anthropic' };
-export interface BackgroundTextClient { messages: { create(request: Anthropic.MessageCreateParamsNonStreaming): Promise<BackgroundMessage> } }
+/** `maxRetries` holds on the Anthropic API route, whose client otherwise sends a call that failed again by itself. */
+export interface BackgroundCallOptions { maxRetries?: number }
+export interface BackgroundTextClient { messages: { create(request: Anthropic.MessageCreateParamsNonStreaming, options?: BackgroundCallOptions): Promise<BackgroundMessage> } }
 
 export function backgroundProvenance(response: Anthropic.Message, requestedModel: string): { model: string; billingKind?: BackgroundBillingKind; provider?: 'openai' | 'anthropic' } {
   const message = response as BackgroundMessage;
@@ -109,12 +111,12 @@ async function viaOpenAICompatible(endpoint: ClaudeEndpoint, model: string, requ
     billingKind: 'endpoint', provider: 'openai' } as BackgroundMessage;
 }
 
-async function viaRoute(route: BackgroundRoute, request: Anthropic.MessageCreateParamsNonStreaming): Promise<BackgroundMessage> {
+async function viaRoute(route: BackgroundRoute, request: Anthropic.MessageCreateParamsNonStreaming, options?: BackgroundCallOptions): Promise<BackgroundMessage> {
   if (route.provider === 'chatgpt-plan') return viaPlan(request);
   if (route.provider === 'anthropic-api') {
     const client = anthropicClientFactory.getClient();
     if (!client) throw new Error('The selected Anthropic API route is not configured.');
-    return client.messages.create({ ...request, model: route.model || request.model });
+    return client.messages.create({ ...request, model: route.model || request.model }, ...(options ? [options] : []));
   }
   const endpoint = findEndpoint(route.endpointId);
   if (!endpoint) throw new Error('The endpoint this background job uses has been removed. Choose another in Settings.');
@@ -136,9 +138,9 @@ function routeReady(route: BackgroundRoute): boolean {
  * is paused goes to the stand-in the user chose for that case, if any; the
  * stand-in is recorded so Settings can say it is in use.
  */
-async function send(job: BackgroundJob | undefined, request: Anthropic.MessageCreateParamsNonStreaming): Promise<BackgroundMessage> {
+async function send(job: BackgroundJob | undefined, request: Anthropic.MessageCreateParamsNonStreaming, options?: BackgroundCallOptions): Promise<BackgroundMessage> {
   const route = backgroundRoute(job);
-  if (route.provider !== 'chatgpt-plan') return viaRoute(route, request);
+  if (route.provider !== 'chatgpt-plan') return viaRoute(route, request, options);
   try {
     const message = await viaRoute(route, request);
     if (planStandIn) logger.info('ChatGPT plan answering again; stand-in no longer used', { since: planStandIn.since });
@@ -158,7 +160,7 @@ export const backgroundTextClient = {
   /** A client for `job`'s route, or null when that route cannot be used. The route is read again on every call. */
   getClient(job?: BackgroundJob): BackgroundTextClient | null {
     if (!routeReady(backgroundRoute(job))) return null;
-    return { messages: { create: (request) => send(job, request) } };
+    return { messages: { create: (request, options) => send(job, request, options) } };
   },
   isConfigured(job?: BackgroundJob): boolean { return routeReady(backgroundRoute(job)); },
   /**

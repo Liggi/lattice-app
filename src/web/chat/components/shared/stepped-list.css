@@ -19,11 +19,11 @@
   .stepped-row { border-radius: 8px; }
   .stepped-pad { padding-inline: 10px; }
   .stepped-row[aria-current] {
-    background: linear-gradient(to bottom, rgb(255 255 255 / 0.085), rgb(255 255 255 / 0.055));
+    background: linear-gradient(to bottom, rgb(var(--edge-rgb) / 0.085), rgb(var(--edge-rgb) / 0.055));
     box-shadow:
-      inset 0 1px 0 rgb(255 255 255 / 0.1),
-      inset 0 0 0 1px rgb(255 255 255 / 0.045),
-      inset 0 -1px 0 rgb(0 0 0 / 0.28);
+      inset 0 1px 0 rgb(var(--edge-rgb) / 0.1),
+      inset 0 0 0 1px rgb(var(--edge-rgb) / 0.045),
+      inset 0 -1px 0 var(--tile-shade);
   }
   /* The tile needs no rule against it: its own divider (below it) and the one above it go. */
   .stepped-panel > :is(.stepped-row[aria-current], :has(.stepped-row[aria-current])),

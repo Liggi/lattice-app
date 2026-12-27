@@ -68,12 +68,15 @@ export default defineConfig({
     toolkitSourcePlugin(),
     react(),
     tailwindcss(),
-    visualizer({
+    // What is in each chunk, in bundle-analysis.html. Compressing them all for it
+    // took 22s of a 23s build (24 Dec 2026), so it is made only when asked for:
+    //   BUNDLE_REPORT=1 pnpm build:web
+    ...(process.env.BUNDLE_REPORT === '1' ? [visualizer({
       filename: 'bundle-analysis.html',
       open: false,
       gzipSize: true,
       brotliSize: true,
-    }),
+    })] : []),
   ],
   publicDir: '../../public',
   resolve: {

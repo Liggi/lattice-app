@@ -29,6 +29,12 @@ export const READ_FAILURES_SHOWN = 3;
 /** Why a job stopped when the process doing it ended before the count reached the total; the panel says "Stopped at N of M when its process ended." */
 export const PROCESS_ENDED_REASON = 'Its process ended before the count reached the total';
 
+/** Why a `lattice run` job stopped when its process went without an exit code reaching the server: it may or may not have worked. */
+export const EXIT_UNKNOWN_REASON = 'Its process ended without reporting an exit code';
+
+/** How a job record's reason starts when its count can't be read. The error itself follows. */
+export const READ_ERROR_LEAD = 'Cannot read count: ';
+
 export const MIN_STALL_MS = 10 * 60_000;
 /** How long a job may sit before its first item when its agent did not say how long one takes. */
 export const FIRST_ITEM_MS = 20 * 60_000;
@@ -36,7 +42,7 @@ export const FIRST_ITEM_MS = 20 * 60_000;
 const RATE_WINDOW_MS = 30 * 60_000;
 
 type StallFacts = Pick<JobProgress, 'done' | 'startDone' | 'startedAt' | 'movedAt' | 'samples' | 'each'>
-  & Partial<Pick<JobProgress, 'managed' | 'total' | 'source' | 'lastOutputAt' | 'waiting'>>;
+  & Partial<Pick<JobProgress, 'managed' | 'total' | 'source' | 'lastOutputAt' | 'waiting' | 'service'>>;
 
 /** A `lattice run` job started without `--total`: it has no item count, only its command's output. */
 export function isIndeterminateJob(job: Partial<Pick<JobProgress, 'managed' | 'total'>>): boolean {
@@ -88,9 +94,13 @@ export function stallAfterMs(job: StallFacts): number {
   return Math.max(MIN_STALL_MS, 2 * usualGap);
 }
 
-/** Whether a running job has stopped moving, never got to its first item, or (judged by output) went silent. Says nothing of an ended one, nor of one that says it is waiting. */
+/**
+ * Whether a running job has stopped moving, never got to its first item, or
+ * (judged by output) went silent. Says nothing of an ended one, nor of one
+ * that says it is waiting, nor of a service, which is quiet by nature.
+ */
 export function isStalled(job: StallFacts, now: number): boolean {
-  if (job.waiting) return false;
+  if (job.waiting || job.service) return false;
   return now - quietSince(job) > stallAfterMs(job);
 }
 

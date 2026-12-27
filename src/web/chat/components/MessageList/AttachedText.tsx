@@ -1,7 +1,7 @@
 import React, { type JSX, useState } from 'react';
-import { Clipboard, FileText } from 'lucide-react';
+import { Clipboard, FileText, Video } from 'lucide-react';
 import { CollapsibleToolCard, tk } from '@liggi/agent-ui-toolkit';
-import { parseSavedTextFile, parseUploadedTextFile } from '@/constants/attached-text-file';
+import { parseSavedRecording, parseSavedTextFile, parseUploadedTextFile, recordingLabel } from '@/constants/attached-text-file';
 
 function sizeLabel(content: string): string {
   const lines = content.replace(/\n$/, '').split('\n').length;
@@ -10,16 +10,28 @@ function sizeLabel(content: string): string {
   return bytes < 1024 ? `${bytes} bytes` : `${(bytes / 1024).toFixed(1)} KB`;
 }
 
+/** A path that breaks only after its slashes. */
+function SavedPath({ path }: { path: string }): JSX.Element {
+  return (
+    <p className={`m-0 font-mono ${tk.text.muted}`}>
+      {path.split('/').map((part, i) => (
+        <React.Fragment key={i}>{i > 0 && <>/<wbr /></>}{part}</React.Fragment>
+      ))}
+    </p>
+  );
+}
+
 /**
  * Text the user attached or pasted, closed to one row; opening it shows the
  * full text. A file is named by its file name, a paste as "Pasted text". A
  * file too large to send inline was saved on disk and the agent given its
  * path; opening its row shows the lines the agent was shown and where the
- * full file is.
+ * full file is. A recording's row shows its size, and opened, where it is.
  */
 export function AttachedText({ kind, label, content }: { kind: 'file' | 'paste'; label: string; content: string }): JSX.Element {
   const [isExpanded, setIsExpanded] = useState(false);
-  const Icon = kind === 'file' ? FileText : Clipboard;
+  const Icon = kind === 'paste' ? Clipboard : recordingLabel(label)?.endsWith('video') ? Video : FileText;
+  const recording = kind === 'file' ? parseSavedRecording(content) : null;
   const saved = kind === 'file' ? parseSavedTextFile(content) : null;
   // Sent but not yet saved by the server: only the upload id is known.
   const uploaded = kind === 'file' && !saved ? parseUploadedTextFile(content) : null;
@@ -36,6 +48,7 @@ export function AttachedText({ kind, label, content }: { kind: 'file' | 'paste';
           <span className={`text-xs ${tk.text.faint} flex-shrink-0 flex-1`}>
             {saved
               ? `${saved.lines.toLocaleString()} lines`
+              : recording ? recording.size
               : uploaded ? `${(uploaded.bytes / (1024 * 1024)).toFixed(1)} MB` : sizeLabel(content)}
           </span>
         </>
@@ -44,6 +57,11 @@ export function AttachedText({ kind, label, content }: { kind: 'file' | 'paste';
         <p data-testid="attached-text-content" className={`m-0 border-t ${tk.separator} px-3 py-2 text-xs ${tk.text.faint}`}>
           Saving the file for the agent…
         </p>
+      ) : recording ? (
+        <div data-testid="attached-text-content" className={`border-t ${tk.separator} px-3 py-2 text-xs leading-relaxed`}>
+          <p className={`m-0 ${tk.text.faint}`}>The agent was given the recording at</p>
+          <SavedPath path={recording.path} />
+        </div>
       ) : saved ? (
         <div data-testid="attached-text-content">
           {/* At most 20 lines, so no height cap: the whole preview shows. */}
@@ -55,11 +73,7 @@ export function AttachedText({ kind, label, content }: { kind: 'file' | 'paste';
                 : ''}
               The agent was given the full file ({saved.size}) at
             </p>
-            <p className={`m-0 font-mono ${tk.text.muted}`}>
-              {saved.path.split('/').map((part, i) => (
-                <React.Fragment key={i}>{i > 0 && <>/<wbr /></>}{part}</React.Fragment>
-              ))}
-            </p>
+            <SavedPath path={saved.path} />
           </div>
         </div>
       ) : (

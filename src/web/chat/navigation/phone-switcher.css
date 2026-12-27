@@ -10,6 +10,8 @@
   margin-bottom:max(0px, var(--switch-keyboard,0px) - var(--app-composer-dock-bottom-gap) - var(--app-safe-area-bottom));
 }
 .phone-switch, .phone-switch + .lattice-dock { grid-area:1/1; }
+/* The notch ends the space under the first line early, so centre the line above it. */
+.phone-switch + .lattice-dock { --composer-text-top:9px; }
 .phone-switch + .lattice-dock [data-testid="composer-status-bar"] {
   margin-left:var(--slot-x);
   padding-top:16px;

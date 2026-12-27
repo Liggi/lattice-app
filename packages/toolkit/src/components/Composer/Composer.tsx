@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useLayoutEffect, useCallback, forwardRef, useImperativeHandle } from 'react';
-import { Send, Loader2, Square, X, FileText, ChevronUp, ChevronDown, Paperclip, Image, Plus, Check } from 'lucide-react';
+import { Send, Loader2, Square, X, FileText, Video, ChevronUp, ChevronDown, Paperclip, Image, Plus, Check } from 'lucide-react';
 import {
   Dialog,
   DialogContent,
@@ -150,6 +150,7 @@ export const Composer = forwardRef<ComposerRef, ComposerProps>(function Composer
 
   const isSessionActive = props.runtimeConfig?.isSessionActive ?? false;
   const awaitingAnswer = isSessionActive && (props.runtimeConfig?.awaitingAnswer ?? false);
+  const isTurnWaiting = isSessionActive && (props.runtimeConfig?.isTurnWaiting ?? false);
   const isSessionConnected = props.runtimeConfig?.isSessionConnected ?? isSessionActive;
   const isStopRequested = props.runtimeConfig?.isStopRequested ?? false;
   const isInitializing = props.runtimeConfig?.isInitializing ?? false;
@@ -188,6 +189,8 @@ export const Composer = forwardRef<ComposerRef, ComposerProps>(function Composer
         ? 'Compacting context'
       : awaitingAnswer
         ? 'Waiting for your answer'
+      : isTurnWaiting
+        ? backgroundTaskLabel
       : isSessionActive
         ? 'Working'
         : hasBackgroundTasks && isSessionConnected
@@ -816,6 +819,8 @@ export const Composer = forwardRef<ComposerRef, ComposerProps>(function Composer
         ? 'Compacting context'
         : awaitingAnswer
           ? 'Waiting for your answer'
+        : isTurnWaiting
+          ? backgroundTaskLabel
         : isSessionActive
           ? 'Working'
           : hasBackgroundTasks && isSessionConnected
@@ -846,7 +851,7 @@ export const Composer = forwardRef<ComposerRef, ComposerProps>(function Composer
             ref={fileInputRef}
             type="file"
             multiple
-            accept={ACCEPTED_FILE_TYPES}
+            accept={[ACCEPTED_FILE_TYPES, ...(props.largeTextFiles?.recordings ?? []).flatMap(({ extension, mimeTypes }) => [`.${extension}`, ...mimeTypes])].join(',')}
             className="hidden"
             onChange={handleFileInputChange}
           />
@@ -860,6 +865,7 @@ export const Composer = forwardRef<ComposerRef, ComposerProps>(function Composer
             : isStopRequested ? 'stopping'
             : isCompacting ? 'compacting'
             : awaitingAnswer ? 'awaiting-answer'
+            : isTurnWaiting ? 'waiting'
             : isSessionActive ? 'active'
             : isSessionConnected ? 'ready'
             : 'off'
@@ -897,6 +903,8 @@ export const Composer = forwardRef<ComposerRef, ComposerProps>(function Composer
                   >
                     {att.type === 'image' ? (
                       <Image size={14} className="text-composer-text-secondary" />
+                    ) : att.recording?.mimeTypes[0]?.startsWith('video/') ? (
+                      <Video size={14} className="text-composer-text-secondary" />
                     ) : (
                       <FileText size={14} className="text-composer-text-secondary" />
                     )}
@@ -979,7 +987,7 @@ export const Composer = forwardRef<ComposerRef, ComposerProps>(function Composer
                     )}
                     {/* On the narrowest phones Stop already says it is working, and the model's name needs the room. */}
                     <span className={cn('text-xs text-composer-text-secondary whitespace-nowrap', statusLabel === 'Working' && 'max-[359px]:sr-only')}>{statusLabel}</span>
-                    {isSessionActive && !awaitingAnswer && hasSessionStartTime && (
+                    {isSessionActive && !awaitingAnswer && !isTurnWaiting && hasSessionStartTime && (
                       <span className="hidden sm:inline text-xs tabular-nums text-composer-text-faint">{elapsedTime}</span>
                     )}
                   </div>
@@ -1025,7 +1033,16 @@ export const Composer = forwardRef<ComposerRef, ComposerProps>(function Composer
                             data-effort={selectedEffort ?? undefined}
                           >
                             {effectiveModel?.label ?? (effectiveModelId ? formatModelName(effectiveModelId) : 'Model')}
-                            {badgeEffortLabel && <span className="ml-1.5 text-composer-text-faint">{badgeEffortLabel}</span>}
+                            {badgeEffortLabel && (
+                              <span className="ml-1.5 text-composer-text-faint">
+                                {selectedEffort === 'persistent' ? (
+                                  <>
+                                    <span className="max-[380px]:sr-only">{badgeEffortLabel}</span>
+                                    <span className="min-[380px]:hidden" aria-hidden>∞</span>
+                                  </>
+                                ) : badgeEffortLabel}
+                              </span>
+                            )}
                           </span>
                           {isModelMenuOpen
                             ? <ChevronUp size={12} className="shrink-0" />

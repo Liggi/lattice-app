@@ -1,10 +1,12 @@
 // Portraits of the crew. All directions are local to the
 // actor. The shadow side of a face takes its colour from the evening.
-import type { Pen } from '../Quayside/paint'
+import { surface, type Pen } from '../Quayside/paint'
+import { figureOf } from '@/utils/cast'
+import { behindFace, onFace, overFace } from './folk'
+import { CLOTH, HAIR, rim, silver, SKIN, type Ramp } from './palette'
+export { rim, silver }
 
 export type View = 'forward'|'near'|'side'|'away'
-type Ramp = readonly [shadow:string,body:string,sun:string,shine:string]
-export const rim='#15122c'
 const night='#23213e', frost='#eefffd', sun='#fff1a5', mint='#69ffe1'
 const hair:Ramp[]=[
   ['#19152b','#35243b','#653a46','#b36550'],
@@ -21,7 +23,6 @@ const skin:Ramp[]=[
   ['#531e3b','#783048','#bd5745','#fd925f'],
   ['#872840','#df6c53','#ffb984','#ffe49b'],
 ]
-export const silver:Ramp=['#384065','#7e90b7','#d7dce8','#fffce9']
 const rain:Ramp=['#8e261f','#d3451a','#ff8218','#ffcf54']
 const teal:Ramp=['#1c3557','#146e7f','#22bdad','#8ff8d0']
 const red:Ramp=['#681c40','#b42b47','#f65555','#ffb77e']
@@ -35,6 +36,12 @@ const swatches:readonly [hair:number,skin:number,fabric:Ramp,trim:string][]=[
   [5,3,rust,mint],[4,0,violet,mint],[5,2,teal,sun],[0,3,red,'#ffd875'],[3,1,sky,'#ff907a'],
 ]
 export function clothes(id:number):{h:Ramp;s:Ramp;c:Ramp;trim:string}{
+  const who=figureOf(id)
+  if(who){
+    const s=SKIN[who.skin]
+    // With no hair, what is behind the face is more of their head.
+    return {h:who.hair==='bald'||who.hair==='monk'?[s[1],s[1],s[2],s[3]]:HAIR[who.tint],s,c:CLOTH[who.cloth],trim:CLOTH[who.trim][2]}
+  }
   const [h,s,c,trim]=swatches[id]
   return {h:hair[h],s:skin[s],c,trim}
 }
@@ -350,6 +357,15 @@ function cheek(p:Pen,id:number,moon:boolean,look:Look):void{
 }
 
 export function portrait(p:Pen,id:number,moon:boolean,look:Look):void{
+  const who=figureOf(id)
+  if(who){
+    behindFace(p,who,look,moon)
+    if(look.view==='away'&&look.round)cheek(p,id,false,look)
+    visage(p,id,look,moon)
+    onFace(p,who,look,moon)
+    overFace(p,who,look,moon)
+    return
+  }
   locks(p,id,look)
   if(look.view==='away'&&look.round)cheek(p,id,moon,look)
   if(look.view!=='away'){
@@ -358,4 +374,20 @@ export function portrait(p:Pen,id:number,moon:boolean,look:Look):void{
   }
   if(moon)shell(p,id,look)
   else headwear(p,id,look)
+}
+
+const rooms=new Map<number,number>()
+/** How much higher than most heads the top of theirs is, for what is shown over it. The first thirteen are allowed for by hand. */
+export function headroom(id:number):number{
+  const who=figureOf(id)
+  if(!who)return 0
+  let room=rooms.get(id)
+  if(room===undefined){
+    const p=surface(48,30)
+    p.at(24,24,false,()=>portrait(p,id,false,{view:'forward',blink:false,gaze:0,loose:0,smile:false}))
+    const {data}=p.g.getImageData(0,0,48,30),top=Math.floor(data.findIndex((n,i)=>i%4===3&&n>0)/4/48)
+    // Twelve pixels from the middle of a face is a head of hair with nothing on it.
+    rooms.set(id,room=Math.max(0,12-top+(who.height??0)))
+  }
+  return room
 }

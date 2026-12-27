@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { fileURLToPath } from 'node:url';
+import { shutdownAllCodexAppServerClients } from './services/process/codex-app-server-client.js';
 import { LatticeServer } from './lattice-server.js';
 import { createLogger } from './services/infrastructure/logger.js';
 import type { Logger } from './services/infrastructure/logger.js';
@@ -8,11 +9,13 @@ import { rotateOversizedLogs } from './services/infrastructure/structured-log-fi
 import { getEventJournal } from './services/infrastructure/event-journal.js';
 import { getUpdateService } from './services/updates/update-service.js';
 import { sayWhy } from './utils/server-startup.js';
+import { startupStep } from './server/startup-timing.js';
 
 let globalServer: LatticeServer | null = null;
 let logger: Logger | null = null;
 
 export async function main(): Promise<void> {
+  startupStep('loadCode');
   rotateOversizedLogs();
   const serverLogger = createLogger('Server');
   logger = serverLogger;
@@ -31,6 +34,11 @@ export async function main(): Promise<void> {
     },
   });
   
+  // Retire Codex synchronously at process exit, after the last opportunity to
+  // record a child exit as a turn failure. Boot recovery resumes unfinished turns.
+  // execve replaces this process without running its exit listeners.
+  process.once('exit', shutdownAllCodexAppServerClients);
+
   // Handle graceful shutdown
   const shutdown = async (signal: string) => {
     serverLogger.info(`Received ${signal}, shutting down...`);
@@ -52,6 +60,7 @@ export async function main(): Promise<void> {
     updates.stop();
     if (globalServer) await globalServer.stop();
     try {
+      shutdownAllCodexAppServerClients();
       process.execve!(process.execPath, [process.execPath, ...process.execArgv, ...process.argv.slice(1)], process.env);
     } catch (error) {
       serverLogger.error('Could not restart into the updated Lattice; start it again by hand', error);

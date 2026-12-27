@@ -91,17 +91,16 @@ export function deriveCalls(input: {
   needsYou: readonly PlayItem[];
   /** The project's open threads: what a card about a thread that is not the user's names. */
   open?: readonly ProjectOpenThread[];
-  latestDecision: ShownDecision | null;
+  /** The coordinator's current question cards. One only for consideration is not a call. */
+  decisions: readonly ShownDecision[];
   heldReplies: ReadonlyMap<string, HeldReply>;
   repliedAt: ReadonlyMap<string, number>;
   now: number;
 }): Call[] {
-  const { needsYou, open = [], latestDecision, heldReplies, repliedAt, now } = input;
-  const card = latestDecision?.state ?? null;
-  const cardRow = card && (isOpenDecision(card) || card.held || card.answer !== null) ? card : null;
-  const cardThread = cardRow?.asked.thread !== undefined && needsYou.some((item) => item.thread.seq === cardRow.asked.thread)
-    ? cardRow.asked.thread
-    : null;
+  const { needsYou, open = [], decisions, heldReplies, repliedAt, now } = input;
+  const cards = decisions.filter(({ state }) => !state.asked.optional && (isOpenDecision(state) || state.held || state.answer !== null));
+  // A thread's row carries the newest card about it; any other has a row of its own.
+  const onRow = new Map(cards.flatMap((card) => (needsYou.some((item) => item.thread.seq === card.state.asked.thread) ? [[card.state.asked.thread!, card]] : [])));
 
   const heldFor = (match: (reply: HeldReply) => boolean): Call['held'] => {
     for (const reply of heldReplies.values()) if (reply.state === 'held' && match(reply)) return { id: reply.id, text: reply.target.kind === 'dismiss' ? null : reply.text };
@@ -125,12 +124,14 @@ export function deriveCalls(input: {
     if (stage) calls.push({ ...call, stage });
   };
 
-  const onCard = (reply: HeldReply) => Boolean(cardRow) && reply.target.kind !== 'thread' && reply.target.decision === cardRow!.asked.id;
-  const cardDecision = cardRow ? { id: cardRow.asked.id, options: cardRow.asked.options, messageId: latestDecision!.messageId } : null;
-  const cardHeld = cardRow?.held ? { id: cardRow.held.id, text: cardRow.held.answer } : null;
+  const onCard = (card: ShownDecision) => (reply: HeldReply) => reply.target.kind !== 'thread' && reply.target.decision === card.state.asked.id;
+  const decisionOf = ({ state, messageId }: ShownDecision) => ({ id: state.asked.id, options: state.asked.options, messageId });
+  const heldOf = ({ state: { held } }: ShownDecision) => held && { id: held.id, text: held.kind === 'changes' ? 'Changes requested' : held.answer };
 
-  if (cardRow && cardThread === null) {
-    const since = latestDecision!.askedAt ?? now;
+  for (const card of cards) {
+    const cardRow = card.state;
+    if (onRow.get(cardRow.asked.thread ?? NaN) === card) continue;
+    const since = card.askedAt ?? now;
     const replied = repliedAt.get(`d:${cardRow.asked.id}`);
     // A card about an open thread that is not the user's (the coordinator
     // owns it) is still known by the thread's name and briefing; its row
@@ -144,10 +145,10 @@ export function deriveCalls(input: {
         since,
         thread: null,
         workers: 0,
-        decision: cardDecision,
-        held: cardHeld,
+        decision: decisionOf(card),
+        held: heldOf(card),
         sent: cardRow.answer !== null && replied !== undefined ? { text: cardRow.answer, at: replied } : null,
-        error: errorFor(onCard, since),
+        error: errorFor(onCard(card), since),
         brief: (about && briefOf(about)) ?? (cardRow.asked.detail ? { summary: cardRow.asked.detail, next: null } : null),
         askText: null,
       }, false);
@@ -156,10 +157,11 @@ export function deriveCalls(input: {
 
   for (const item of needsYou) {
     const thread = item.thread;
-    const withCard = cardThread === thread.seq ? cardRow : null;
-    const since = Math.max(thread.waitingSince, withCard ? latestDecision!.askedAt ?? 0 : 0);
-    const onThread = (reply: HeldReply) => (reply.target.kind === 'thread' && reply.target.thread === thread.seq) || (withCard !== null && onCard(reply));
-    const replied = repliedAt.get(`t:${thread.seq}`);
+    const card = onRow.get(thread.seq) ?? null;
+    const withCard = card?.state ?? null;
+    const since = Math.max(thread.waitingSince, card?.askedAt ?? 0);
+    const onThread = (reply: HeldReply) => (reply.target.kind === 'thread' && reply.target.thread === thread.seq) || (card !== null && onCard(card)(reply));
+    const replied = repliedAt.get(`${withCard && isOpenDecision(withCard) ? 'm' : 't'}:${thread.seq}`);
     const answered = replied !== undefined && replied >= since;
     add({
       key: `t:${thread.seq}`,
@@ -168,8 +170,8 @@ export function deriveCalls(input: {
       since,
       thread,
       workers: item.workers.length,
-      decision: withCard ? cardDecision : null,
-      held: withCard ? cardHeld ?? heldFor(onThread) : heldFor(onThread),
+      decision: card && decisionOf(card),
+      held: (card && heldOf(card)) ?? heldFor(onThread),
       sent: answered ? { text: withCard?.answer ?? sentText(onThread), at: replied! } : null,
       error: errorFor(onThread, since),
       brief: briefOf(thread),

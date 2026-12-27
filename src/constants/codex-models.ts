@@ -26,7 +26,7 @@ export const CODEX_MODELS: CodexModelEntry[] = [
     label: 'Astra 6.3',
     description: 'Newest Astra for complex coding, design and research. Billed to your OpenAI API key if you have saved one',
     composerSelectable: true,
-    efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+    efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
     apiKeyBilled: true,
   },
   {
@@ -34,7 +34,7 @@ export const CODEX_MODELS: CodexModelEntry[] = [
     label: 'Astra 6.2',
     description: 'Previous Astra. Billed to your OpenAI API key if you have saved one',
     composerSelectable: true,
-    efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+    efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
     apiKeyBilled: true,
   },
   {
@@ -130,6 +130,11 @@ export const CODEX_EFFORTS: CodexEffortEntry[] = [
     label: 'Ultra',
     description: 'Maximum reasoning with automatic task delegation',
   },
+  {
+    id: 'persistent',
+    label: 'Persistent',
+    description: 'Keep working on long-running tasks',
+  },
 ];
 
 export const DEFAULT_CODEX_MODEL_ID = 'gpt-6-astra';
@@ -151,6 +156,24 @@ export function formatCodexModelLabel(id: string): string {
   return getCodexModel(id)?.label ?? id;
 }
 
-export function effortsForCodexModel(id: string): string[] {
-  return getCodexModel(id)?.efforts ?? getCodexModel(DEFAULT_CODEX_MODEL_ID)!.efforts;
+export function effortsForCodexModel(id: string, levels?: CodexLevels): string[] {
+  return levels?.[id] ?? getCodexModel(id)?.efforts ?? getCodexModel(DEFAULT_CODEX_MODEL_ID)!.efforts;
+}
+
+export type CodexLevels = Record<string, string[]>;
+
+export function codexEffortColumns(levels?: CodexLevels): CodexEffortEntry[] {
+  const supported = new Set(CODEX_MODELS.filter(m => m.composerSelectable).flatMap(m => effortsForCodexModel(m.id, levels)));
+  const columns = CODEX_EFFORTS.filter(e => supported.delete(e.id));
+  for (const id of supported) {
+    columns.push({ id, label: id[0].toUpperCase() + id.slice(1).replace(/[-_]/g, ' '), description: '' });
+  }
+  return columns;
+}
+
+// A capability added by Codex should never become the implicit default.
+export function codexDefaultEffortForModel(model: string, preferred: string, levels?: CodexLevels): string {
+  const efforts = effortsForCodexModel(model, levels);
+  if (efforts.includes(preferred)) return preferred;
+  return [...efforts].reverse().find(id => id !== 'persistent' && CODEX_EFFORTS.some(e => e.id === id)) ?? efforts[0];
 }

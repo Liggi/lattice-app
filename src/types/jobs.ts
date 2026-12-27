@@ -81,6 +81,55 @@ export interface JobEarlierAttempt {
   endedAt?: number | null;
 }
 
+/**
+ * One check on a pull request's head commit, bucketed as `gh pr checks`
+ * buckets it: a check run's conclusion, or a commit status's state.
+ */
+export type JobPullCheckOutcome = 'passed' | 'failed' | 'cancelled' | 'skipped' | 'running' | 'queued';
+
+export interface JobPullCheck {
+  name: string;
+  /** The Actions workflow it belongs to, when it is a check run from one. */
+  workflow?: string | null;
+  outcome: JobPullCheckOutcome;
+  /** The run's page on GitHub (an https github.com link or the status's own target). */
+  url?: string | null;
+  startedAt?: number | null;
+  completedAt?: number | null;
+  /** How long this check usually takes: the median of `typicalRuns` recent successful runs of it. */
+  typicalMs?: number | null;
+  typicalRuns?: number;
+}
+
+/** Whether the pull request's review lets it merge; kept apart from its checks. */
+export type JobPullReview = 'approved' | 'changes-requested' | 'review-required' | null;
+
+/** The pull request (or workflow run's commit) a job waits on, read from GitHub for its current head commit. */
+export interface JobPullRequest {
+  /** `owner/name`. */
+  repo: string;
+  /** Null when the job waits on a workflow run rather than a pull request. */
+  number: number | null;
+  url: string;
+  branch: string;
+  /** The head commit the checks belong to. */
+  headSha: string;
+  /** When Lattice first saw this head commit: the push, to within one read. */
+  headSeenAt: number;
+  draft: boolean;
+  review: JobPullReview;
+  /** The latest run of each check on the head commit. */
+  checks: JobPullCheck[];
+  /** When GitHub last answered for this pull request. */
+  readAt: number;
+  /** Why the latest read failed, when the checks shown are from an earlier one. */
+  readError?: string | null;
+  /** Only the first page of checks could be read; such a read is never a pass, and gives no end time. */
+  incomplete?: boolean;
+  /** GitHub has never answered for this wait: `readError` says why, and there are no checks, commit or branch yet. */
+  unread?: boolean;
+}
+
 export interface JobRecord {
   /** Globally unique job id across providers, e.g. `local:<session>:<label>` or `ci-runner:<id>`. */
   id: string;
@@ -166,8 +215,13 @@ export interface JobRecord {
    * listed apart from the work, and is not counted in `activeCount`.
    */
   watches?: string[];
+  service?: boolean;
   /** Failed runs this run took over; they are folded in here instead of listed as their own rows. */
   earlierAttempts?: JobEarlierAttempt[];
+  /** The CI checks a local job waits on, when its command names one pull request or workflow run (`ci-wait-checks.ts`). */
+  pullRequest?: JobPullRequest | null;
+  /** When those checks were frozen: the job ended, so later commits do not change what it waited on. */
+  pullRequestFrozen?: boolean;
   /** When the server last told the project's coordinator that this run stalled or failed; absent when it has not. */
   agentNotifiedAt?: number | null;
 }
@@ -180,7 +234,7 @@ export interface JobProviderWarning {
 
 export interface JobsFeedResponse {
   jobs: JobRecord[];
-  /** Running work: active jobs, not counting scripts that only watch other jobs (`watches`). */
+  /** Running work: active jobs, not counting scripts that only watch other jobs (`watches`) or services (`service`). */
   activeCount: number;
   stalledCount: number;
   failedCount: number;
@@ -188,9 +242,13 @@ export interface JobsFeedResponse {
   readAt: number;
 }
 
-/** Whether a job is work of its own rather than a script watching several other jobs. */
-export function isWork(job: Pick<JobRecord, 'watches'>): boolean {
-  return !job.watches || job.watches.length === 0;
+export function isService(job: Pick<JobRecord, 'service'>): boolean {
+  return job.service === true;
+}
+
+/** Whether a job is work of its own: not a script watching several other jobs, and not a service. */
+export function isWork(job: Pick<JobRecord, 'watches' | 'service'>): boolean {
+  return !isService(job) && (!job.watches || job.watches.length === 0);
 }
 
 export function isActiveJobState(state: JobLifecycleState): boolean {

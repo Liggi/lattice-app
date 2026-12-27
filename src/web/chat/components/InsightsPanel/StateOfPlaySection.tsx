@@ -26,7 +26,6 @@ import { NarrowPanel } from './NarrowPanel';
 import { TrackSection } from './PanelShapes';
 import { deriveTrack } from './project-track';
 import type { ProjectOutputs } from './project-outputs';
-import { ProfileSection } from './ProfileSection';
 import type { WaitTextContext } from './WaitText';
 import { BacklogGroup, CallRow, GoneRow, holdReply, threadAction, undoReply, type CallActions } from './YourCalls';
 import { withoutThreadRefs } from '@/types/project-state';
@@ -50,8 +49,8 @@ interface StateOfPlaySectionProps {
   onOpenJob?: (jobId: string) => void;
   waitContext?: WaitTextContext;
   pointedWorker?: string | null;
-  /** The coordinator's latest question card, once shown. */
-  latestDecision?: ShownDecision | null;
+  /** The coordinator's current question cards, once shown. */
+  decisions?: readonly ShownDecision[];
   /** Replies held in the panel before they go, from the coordinator's log. */
   heldReplies?: ReadonlyMap<string, HeldReply>;
   /** When the user last replied about each thread and card (`repliedAt`). */
@@ -63,6 +62,7 @@ interface StateOfPlaySectionProps {
 /** A row parked or dismissed here, saying so until its Undo lapses. */
 type Gone = { key: string; seq: number; name: string; word: 'parked' | 'dismissed'; index: number; error?: string };
 
+const NO_DECISIONS: readonly ShownDecision[] = [];
 const NO_REPLIES: ReadonlyMap<string, HeldReply> = new Map();
 const NO_TIMES: ReadonlyMap<string, number> = new Map();
 
@@ -78,7 +78,7 @@ function useNow(fast: boolean): number {
 }
 
 export function StateOfPlaySection({
-  project, workers, profile, coordinatorId, coordinatorRunning, onOpenWorker, onOpenJob, waitContext, pointedWorker, latestDecision = null, heldReplies = NO_REPLIES, repliedAt = NO_TIMES, outputs = null,
+  project, workers, profile, coordinatorId, coordinatorRunning, onOpenWorker, onOpenJob, waitContext, pointedWorker, decisions = NO_DECISIONS, heldReplies = NO_REPLIES, repliedAt = NO_TIMES, outputs = null,
 }: StateOfPlaySectionProps): JSX.Element | null {
   const [gone, setGone] = useState<Gone[]>([]);
   const [openKey, setOpenKey] = useState<string | null>(null);
@@ -88,7 +88,7 @@ export function StateOfPlaySection({
   const play = deriveStateOfPlay(project ?? EMPTY_PROJECT, workers);
   const busy = [...heldReplies.values()].some((reply) => reply.state === 'held' || (reply.at !== null && Date.now() - reply.at < 5_000));
   const now = useNow(busy);
-  const calls = deriveCalls({ needsYou: play.needsYou, open: project?.open, latestDecision, heldReplies, repliedAt, now });
+  const calls = deriveCalls({ needsYou: play.needsYou, open: project?.open, decisions, heldReplies, repliedAt, now });
 
   const forget = (key: string) => {
     clearTimeout(timers.current.get(key));
@@ -184,7 +184,6 @@ export function StateOfPlaySection({
       attention={rows}
       backlog={backlog.length > 0 ? <BacklogGroup items={backlog} onRestore={restoreParked} /> : null}
       workers={workersInOrder}
-      footer={profile ? <ProfileSection roster={profile} /> : null}
       track={<TrackSection steps={deriveTrack(project, workers, coordinatorRunning)} />}
       outputs={outputs}
       carrying={play.carrying}

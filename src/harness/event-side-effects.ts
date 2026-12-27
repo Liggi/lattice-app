@@ -11,9 +11,11 @@
  *   finishing, a scheduled-wakeup revival)
  * - turn:end → push session-idle to SSE listeners (session-started when a
  *   message held through a compaction begins its own turn there)
- * - turn:end → trigger insights recomputation
+ * - input:sent / content / turn:end → name the session, when one of them can tell what it is for
+ * - turn:end → put a hint written during the turn on the reply it ended on
  * - turn:end → deliver a worker's final message to the coordinator it was picked up from
  * - content / input:sent / turn:end / stop:requested → reassess what a worker is doing, for its card
+ * - content / result / input:sent → push a wait declared inside an open turn, and its end
  * - turn:end → compact the session if its context is over the threshold
  * - turn:end / run:end / run:error → drain the session's inbox into its next turn
  *   (after run:error, on a backoff, and not at all once its retry circuit is open)
@@ -33,21 +35,25 @@
  * side effects only forward event-driven pushes through its emitter.
  */
 
-import type { RunErrorData, SessionEvent, TurnEndData } from '@liggi/agent-ui-harness/protocol';
+import type { ContentData, RunErrorData, SessionEvent, TurnEndData } from '@liggi/agent-ui-harness/protocol';
 import { createLogger } from '../services/infrastructure/logger.js';
 import { InsightsEngine } from '../services/insights/insights-engine.js';
 import { ConversationService } from '../services/sessions/conversation-service.js';
+import { checkCoordinatorFollowThrough } from '../services/sessions/coordinator-follow-through.js';
 import { deliverWorkerReport } from '../services/sessions/worker-report-delivery.js';
 import { noteWorkerActivity, noteWorkerRuntimeChange } from '../services/sessions/worker-activity.js';
 import { noteWorkerStep } from '../services/sessions/worker-stations.js';
+import { placeHint } from '../services/sessions/study-hints.js';
 import { noteWork } from '../services/sessions/ways-of-working.js';
 import { noteOpened } from '../services/sessions/practice.js';
+import { noteTurnWait } from '../services/sessions/turn-wait.js';
 import { drainAfterRunFailure, drainInbox, resetRetryCircuit } from '../services/sessions/session-inbox.js';
 import { noteRunEnd } from '../services/sessions/restart-carry-on.js';
 import { settleHeldDeliveries } from '../services/sessions/held-delivery-settlement.js';
 import { maybeAutoCompact } from '../services/sessions/context-compaction.js';
 import { noteInboxChanged, noteStatusChanged } from '../services/sessions/session-status-changes.js';
-import { openDecision } from '../services/sessions/open-decision.js';
+import { decisionsIn, shownDecisions } from '../services/sessions/open-decision.js';
+import { isOpenDecision } from '../types/decisions.js';
 import { getHarnessSessionManager } from './setup.js';
 import { NotificationService } from '../services/notification-service.js';
 import { noteSearchableEvent } from '../services/search/search-index-service.js';
@@ -66,6 +72,7 @@ export function createEventSideEffectsCallback(
     noteSearchableEvent(event.type, event.sessionId);
     noteWorkerStep(event);
     noteOpened(event);
+    noteTurnWait(event);
     switch (event.type) {
       case 'run:ready':
         handleRunReady(event, registry);
@@ -82,12 +89,14 @@ export function createEventSideEffectsCallback(
         SessionInfoService.getInstance().wakeFromSleep(event.sessionId);
         registry.notifyActive(event.sessionId);
         noteWorkerActivity(event.sessionId);
+        if (event.type === 'input:sent') void InsightsEngine.getInstance().onInputSent(event.sessionId);
         break;
       }
       // What a worker is doing changes as it calls tools and writes; the
       // service coalesces these into at most one assessment per gap.
       case 'content': {
         noteWorkerActivity(event.sessionId);
+        if ((event.data as ContentData).blocks?.some((block) => block.type === 'text')) InsightsEngine.getInstance().onAgentWrote(event.sessionId);
         break;
       }
       case 'stop:requested': {
@@ -99,6 +108,12 @@ export function createEventSideEffectsCallback(
         break;
       }
       case 'turn:end': {
+        if (event.meta?.inferred && event.meta?.source === 'recovery') {
+          registry.notifyIdle(event.sessionId);
+          noteWorkerRuntimeChange(event.sessionId);
+          void drainInbox(event.sessionId);
+          break;
+        }
         // A message held through a compaction starts its own turn as the
         // compaction's turn ends (deriveStatus reads the incorporation), so
         // that turn:end is not the session going idle.
@@ -117,6 +132,10 @@ export function createEventSideEffectsCallback(
         noteWorkerActivity(event.sessionId);
         // The turn ended, so the worker is idle even if its process lives on.
         noteWorkerRuntimeChange(event.sessionId);
+        checkCoordinatorFollowThrough(event);
+        placeHint(event);
+        // A message Claude held through a server restart may have gone into this turn.
+        void settleHeldDeliveries(event.sessionId, { stillRunning: true });
         // A compaction started here ends in its own turn:end, and the inbox
         // drains from that one; sending now would only park the batch.
         void maybeAutoCompact(event.sessionId).then((compacting) => {
@@ -146,7 +165,7 @@ export function createEventSideEffectsCallback(
         // With the process gone, a message it had queued but not started is
         // settled from the transcript before the drain looks for work.
         // A run that failed is retried on a backoff, and not at all once it
-        // has failed three times in two minutes: each drain into a process
+        // has failed three times inside the retry window: each drain into a process
         // that cannot start ends in another run:error (85k of them in four
         // minutes on 2026-11-20).
         const failure = event.type === 'run:error' ? (event.data as RunErrorData | undefined)?.message ?? 'The session could not start' : null;
@@ -170,7 +189,8 @@ export function createEventSideEffectsCallback(
  */
 function noteCardShown(event: SessionEvent): void {
   try {
-    if (openDecision(event.sessionId)?.shownAt === event.timestamp) noteInboxChanged(event.sessionId);
+    const open = [...decisionsIn(event.sessionId).values()].filter(isOpenDecision);
+    if (shownDecisions(event.sessionId, open).some((card) => card.shownAt === event.timestamp)) noteInboxChanged(event.sessionId);
   } catch (err) {
     logger.warn('Could not check for a newly shown question', { sessionId: event.sessionId, error: err instanceof Error ? err.message : String(err) });
   }

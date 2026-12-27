@@ -28,6 +28,7 @@ import { allowGeneration } from '../infrastructure/generation-gates.js';
 import { anthropicService, namesTheUser, normalizeProjectName } from '../insights/anthropic-service.js';
 import { SessionInfoService } from './session-info-service.js';
 import { ConversationService } from './conversation-service.js';
+import { getSessionActivityWatcher } from './session-activity-watcher.js';
 
 const logger = createLogger('ProjectName');
 
@@ -64,6 +65,12 @@ const coordinatorNamings = new Map<string, number>();
 export async function readProjectName(coordinatorConversationId: string): Promise<string | null> {
   const info = await SessionInfoService.getInstance().getSessionInfo(coordinatorConversationId);
   return info.project_name?.trim() || null;
+}
+
+/** Stores the name and tells open sidebars, which would otherwise show it only when the turn ends. */
+async function storeProjectName(coordinatorConversationId: string, name: string): Promise<void> {
+  await SessionInfoService.getInstance().updateSessionInfo(coordinatorConversationId, { project_name: name });
+  await getSessionActivityWatcher().emitInsightsUpdate(coordinatorConversationId, 'patched');
 }
 
 /**
@@ -123,9 +130,7 @@ export async function generateProjectName(
         });
         return null;
       }
-      await SessionInfoService.getInstance().updateSessionInfo(coordinatorConversationId, {
-        project_name: name,
-      });
+      await storeProjectName(coordinatorConversationId, name);
       logger.info('Project named', { coordinator: coordinatorConversationId, name, outcome: current });
       return name;
     }
@@ -154,7 +159,7 @@ async function storeCoordinatorName(coordinatorConversationId: string, raw: stri
     return false;
   }
   coordinatorNamings.set(coordinatorConversationId, (coordinatorNamings.get(coordinatorConversationId) ?? 0) + 1);
-  await SessionInfoService.getInstance().updateSessionInfo(coordinatorConversationId, { project_name: name });
+  await storeProjectName(coordinatorConversationId, name);
   logger.info('Project named by its coordinator', { coordinator: coordinatorConversationId, name });
   return true;
 }

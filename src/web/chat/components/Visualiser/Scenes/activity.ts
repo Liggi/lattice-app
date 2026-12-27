@@ -6,6 +6,7 @@
 
 import type { SessionEvent } from '@liggi/agent-ui-harness/protocol';
 import { settle, stepActivity, toolKinds, type Activity } from '@/utils/work-activity';
+import { blocksOf, meantBy, type Gestured } from '@/utils/work-gestures';
 
 type Block = { type: string; id?: string; tool_use_id?: string; name?: string; input?: unknown };
 /** A long turn is read again with each new event, and working out a step is the slow part. */
@@ -32,6 +33,24 @@ export function turnActivity(events: readonly SessionEvent[]): Activity | undefi
     for (const block of [...(blocks ?? [])].reverse()) if (block.type === 'tool_use') steps.push(activityIn(block));
   }
   return settle(steps.reverse());
+}
+
+/** The painter lets one go that it can't begin on by then (`STALE` in company.ts), so there is no use in looking further back. */
+const LATE_MS = 15_000;
+const meant = new WeakMap<object, { as: ReturnType<typeof meantBy> }>();
+/** The last thing the conversation did that shows in its hands, since `since`. What its workers did comes from the server. */
+export function lastGesture(events: readonly SessionEvent[], since: number): Gestured | undefined {
+  const from = Math.max(since, (events.at(-1)?.timestamp ?? 0) - LATE_MS);
+  for (let i = events.length - 1; i >= 0 && events[i].timestamp >= from; i--) {
+    const { timestamp: at } = events[i];
+    for (const block of [...blocksOf(events[i])].reverse()) {
+      if (block.type !== 'tool_use') continue;
+      let means = meant.get(block);
+      if (!means) meant.set(block, means = { as: meantBy(block.name ?? '', block.input) });
+      if (means.as) return { kind: means.as, at };
+    }
+  }
+  return undefined;
 }
 
 /**

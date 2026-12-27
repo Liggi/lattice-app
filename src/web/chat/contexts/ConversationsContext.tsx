@@ -5,6 +5,7 @@ import { api } from '../services/api';
 import { useActivityStreamSubscription, useActivityStream } from './ActivityStreamContext';
 import type { UnifiedConversationSummary, MiniAction } from '../types';
 import { sessionStatusKeys, type SessionStatusInfo } from '../hooks/useSessionStatus';
+import { loadConversationDetails } from '../services/conversation-details';
 import type { Provider } from '@/types/unified-messages';
 import { linkLabel, requestTopic } from '@/types/session-title';
 
@@ -241,7 +242,8 @@ export function ConversationsProvider({ children }: { children: ReactNode }): JS
   // Single source of truth for session liveness in the frontend.
   const [sessionStatuses, setSessionStatuses] = useState<Record<string, SessionStatusInfo>>({});
   const statusFetchInFlightRef = useRef(false);
-  const statusRefetchRequestedRef = useRef(false);
+  /** What changed since the last status request started: every listed session, or the ones named. */
+  const statusWantedRef = useRef<{ all: boolean; ids: Set<string> }>({ all: false, ids: new Set() });
   const [pendingInsightsUpdates, setPendingInsightsUpdates] = useState<Set<string>>(new Set());
   // Optimistic sessions that appear instantly before API confirms
   const [optimisticSessions, setOptimisticSessions] = useState<Map<string, UnifiedConversationSummary>>(new Map());
@@ -351,7 +353,7 @@ export function ConversationsProvider({ children }: { children: ReactNode }): JS
 
   // Ref to decouple the activity message handler from fetchSessionStatuses declaration order.
   // The ref is assigned after fetchSessionStatuses is defined (below).
-  const triggerStatusRefetchRef = useRef<() => void>(() => {});
+  const triggerStatusRefetchRef = useRef<(sessionId?: string) => void>(() => {});
 
   // Handle activity stream messages via StreamProvider
   const handleActivityMessage = useCallback((data: unknown) => {
@@ -376,7 +378,7 @@ export function ConversationsProvider({ children }: { children: ReactNode }): JS
         if (!sessionId || !sessionId.startsWith('conv-')) break;
         // eslint-disable-next-line no-console
         console.debug(`[status:sse] session-started ${sessionId.slice(0, 12)} sid=${streamingId?.slice(0, 8) ?? '-'}`);
-        triggerStatusRefetchRef.current();
+        triggerStatusRefetchRef.current(sessionId);
         invalidateConversationLists();
         break;
       }
@@ -386,7 +388,7 @@ export function ConversationsProvider({ children }: { children: ReactNode }): JS
         if (!idleSessionId || !idleSessionId.startsWith('conv-')) break;
         // eslint-disable-next-line no-console
         console.debug(`[status:sse] session-idle ${idleSessionId.slice(0, 12)}`);
-        triggerStatusRefetchRef.current();
+        triggerStatusRefetchRef.current(idleSessionId);
         invalidateConversationLists();
         break;
       }
@@ -418,7 +420,7 @@ export function ConversationsProvider({ children }: { children: ReactNode }): JS
         // Compacting, armed work or a project's asks changed with no turn
         // starting or ending; the status endpoint has the new values.
         if (!message.sessionId?.startsWith('conv-')) break;
-        triggerStatusRefetchRef.current();
+        triggerStatusRefetchRef.current(message.sessionId);
         break;
       }
 
@@ -574,7 +576,7 @@ export function ConversationsProvider({ children }: { children: ReactNode }): JS
           return updated;
         });
 
-        triggerStatusRefetchRef.current();
+        triggerStatusRefetchRef.current(sessionId);
         invalidateConversationLists();
         break;
       }
@@ -680,34 +682,49 @@ export function ConversationsProvider({ children }: { children: ReactNode }): JS
   // `fresh` is for a pushed change: the answer must be fetched after it, not
   // served from the short cache or a request that started before it. A call
   // made while a fetch is in flight runs again, fresh, once that one lands.
-  const fetchSessionStatuses = useCallback(async (fresh = false) => {
-    if (statusFetchInFlightRef.current) {
-      statusRefetchRequestedRef.current = true;
-      return;
-    }
+  // `changed` names the one session a push was about: only it and the project
+  // it works for are read again. Reading the whole list on every push was most
+  // of the server's work with several pages open (27 Dec 2026).
+  const fetchSessionStatuses = useCallback(async (fresh = false, changed?: string) => {
+    const wanted = statusWantedRef.current;
+    if (changed) wanted.ids.add(changed);
+    else wanted.all = true;
+    if (statusFetchInFlightRef.current) return;
     statusFetchInFlightRef.current = true;
+    statusWantedRef.current = { all: false, ids: new Set() };
     try {
-      const response = await api.getSessionsStatus(
-        sessionStatusConversationIds.length > 0 ? sessionStatusConversationIds : undefined,
-        { fresh },
-      );
-      setSessionStatuses(response.sessions);
-      // Write through to React Query cache so per-session useSessionStatus hooks
-      // (used by ConversationView) see the same data without their own fetch.
-      for (const [id, status] of Object.entries(response.sessions)) {
-        queryClient.setQueryData<SessionStatusInfo>(sessionStatusKeys.one(id), status);
+      if (wanted.all) {
+        const response = await api.getSessionsStatus(
+          sessionStatusConversationIds.length > 0 ? sessionStatusConversationIds : undefined,
+          { fresh },
+        );
+        setSessionStatuses(response.sessions);
+        writeStatuses(response.sessions);
+      } else {
+        const response = await api.getSessionsStatus([...wanted.ids], { fresh: true, withProject: true });
+        const listed = new Set(sessionStatusConversationIds);
+        const changes = Object.entries(response.sessions).filter(([id]) => listed.has(id));
+        if (changes.length > 0) setSessionStatuses((previous) => ({ ...previous, ...Object.fromEntries(changes) }));
+        writeStatuses(response.sessions);
       }
     } catch { /* bulk poll is best-effort */ }
     statusFetchInFlightRef.current = false;
-    if (statusRefetchRequestedRef.current) {
-      statusRefetchRequestedRef.current = false;
-      void fetchSessionStatuses(true);
+    const next = statusWantedRef.current;
+    if (next.all) void fetchSessionStatuses(true);
+    else if (next.ids.size > 0) void fetchSessionStatuses(true, [...next.ids][0]);
+
+    function writeStatuses(sessions: Record<string, SessionStatusInfo>): void {
+      // Write through to React Query cache so per-session useSessionStatus hooks
+      // (used by ConversationView) see the same data without their own fetch.
+      for (const [id, status] of Object.entries(sessions)) {
+        queryClient.setQueryData<SessionStatusInfo>(sessionStatusKeys.one(id), status);
+      }
     }
   }, [sessionStatusConversationIds, queryClient]);
 
   // Trigger immediate re-fetch. Called by SSE event handlers via ref.
-  const triggerStatusRefetch = useCallback(() => {
-    void fetchSessionStatuses(true);
+  const triggerStatusRefetch = useCallback((sessionId?: string) => {
+    void fetchSessionStatuses(true, sessionId);
   }, [fetchSessionStatuses]);
   triggerStatusRefetchRef.current = triggerStatusRefetch;
 
@@ -878,6 +895,7 @@ export function ConversationsProvider({ children }: { children: ReactNode }): JS
         projectWorkerTasks: status.workerTasks ?? null,
         projectWorkerWaits: status.workerWaits ?? null,
         wakeAt: status.wakeAt ?? null,
+        turnWait: status.turnWait ?? null,
         contextTokens: status.contextTokens ?? null,
         contextLimitTokens: status.contextLimitTokens,
         model: status.model ?? null,
@@ -926,12 +944,6 @@ export function ConversationsProvider({ children }: { children: ReactNode }): JS
   // Prefetch conversation details for active sessions
   // This ensures clicking into an active session is instant
   useEffect(() => {
-    // Keep prefetch lightweight. The details endpoint defaults to returning the full
-    // transcript (including tool blocks) when no limit is provided. Same limit as
-    // ConversationView, which shares this cache entry and reads only metadata
-    // from it: at 50 a busy session's prefetch was 2.2MB, at 10 it is 0.6MB.
-    const PREFETCH_MESSAGE_LIMIT = 10;
-
     const sessionsToPrefetch = Array.from(activeSessionIds).filter(
       sessionId => !prefetchedSessionsRef.current.has(sessionId)
     );
@@ -944,7 +956,8 @@ export function ConversationsProvider({ children }: { children: ReactNode }): JS
 
       void queryClient.prefetchQuery({
         queryKey: conversationKeys.details(sessionId),
-        queryFn: () => api.getConversationDetails(sessionId, { limit: PREFETCH_MESSAGE_LIMIT, timeout: 10_000 }),
+        // ConversationView shares this cache entry and reads only metadata from it.
+        queryFn: () => loadConversationDetails(sessionId, { metadataOnly: true, timeout: 10_000 }),
         // Keep prefetched data fresh for 30 seconds
         staleTime: 30_000,
       });

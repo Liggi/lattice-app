@@ -6,6 +6,7 @@ import { spawn } from 'child_process';
 import { createLogger } from './infrastructure/logger.js';
 import { parseJson } from '../utils/json.js';
 import { shutdownAllCodexAppServerClients } from './process/codex-app-server-client.js';
+import { codexPlanUsage, type CodexPlanUsage, type CodexPlanUsageService } from './infrastructure/codex-plan-usage.js';
 import { findUserClaudeExecutable } from './process/claude-cli.js';
 import { agentEnv } from './infrastructure/agent-env.js';
 import { claudeSpawnEnv } from '../process-daemon/claude-spawn-auth.js';
@@ -114,6 +115,7 @@ export interface ProviderAuthServiceOptions {
   claudeCliResolver?: () => Promise<ClaudeCli>;
   codexLoginFactory?: () => CodexLoginHandle;
   claudeModelProbe?: (cli: ClaudeCli) => Promise<ClaudeCliModel[]>;
+  codexPlan?: Pick<CodexPlanUsageService, 'get' | 'invalidate'> | null;
 }
 
 /** Claude CLI chosen for auth work, named in errors so a bad one is obvious. */
@@ -239,12 +241,16 @@ export class ProviderAuthService {
   private resolvedClaudeCli: ClaudeCli | null = null;
   private claudeModelCatalog: { at: number; catalog: Promise<ClaudeModelCatalog> } | null = null;
   private readonly claudeModelProbe: (cli: ClaudeCli) => Promise<ClaudeCliModel[]>;
+  private readonly codexPlan: Pick<CodexPlanUsageService, 'get' | 'invalidate'> | null;
 
   constructor(options: ProviderAuthServiceOptions = {}) {
     this.commandRunner = options.commandRunner ?? runCommand;
     this.claudeCliResolver = options.claudeCliResolver ?? (() => this.selectClaudeCli());
     this.codexLoginFactory = options.codexLoginFactory ?? createCodexLoginHandle;
     this.claudeModelProbe = options.claudeModelProbe ?? probeClaudeCliModels;
+    this.codexPlan = options.codexPlan !== undefined
+      ? options.codexPlan
+      : (options.commandRunner ? null : codexPlanUsage);
   }
 
   /**
@@ -376,6 +382,7 @@ export class ProviderAuthService {
         // through it; ours went through the CLI, so retire the servers and let
         // the next thread spawn fresh ones that see the new credentials.
         shutdownAllCodexAppServerClients();
+        this.codexPlan?.invalidate();
       });
 
       setTimeout(() => {
@@ -413,12 +420,20 @@ export class ProviderAuthService {
     return true;
   }
 
-  async getCodexAuthStatus(): Promise<{ available: boolean; installed: boolean; loggedIn: boolean; detail: string }> {
+  async getCodexAuthStatus(): Promise<{
+    available: boolean;
+    installed: boolean;
+    loggedIn: boolean;
+    detail: string;
+    plan?: CodexPlanUsage | null;
+  }> {
     try {
       // Exit 0 = logged in; the human-readable line is on stderr either way.
       const result = await this.commandRunner('codex', ['login', 'status']);
       const detail = (result.stderr.trim() || result.stdout.trim()).split('\n').at(-1) ?? '';
-      return { available: true, installed: true, loggedIn: result.exitCode === 0, detail };
+      const loggedIn = result.exitCode === 0;
+      const plan = loggedIn && this.codexPlan ? await this.codexPlan.get() : null;
+      return { available: true, installed: true, loggedIn, detail, ...(plan ? { plan } : {}) };
     } catch (error) {
       return {
         available: false,
@@ -434,6 +449,7 @@ export class ProviderAuthService {
       const result = await this.commandRunner('codex', ['logout'], { timeoutMs: 10_000 });
       // Servers spawned under the old credentials keep them cached in memory.
       shutdownAllCodexAppServerClients();
+      this.codexPlan?.invalidate();
       return { success: true, exitCode: result.exitCode, stderr: result.stderr.trim() };
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) };

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { foldWorkerStates, workerRuntimeWord, workerWaitPhrase, workerWaitingOn, type WorkerCardState, type WorkerEventLike } from '../../src/types/worker-events';
+import { foldWorkerStates, openTurnWait, workerIsWorking, workerRuntimeWord, workerWaitPhrase, workerWaitingOn, type WorkerCardState, type WorkerEventLike } from '../../src/types/worker-events';
 import { workerStateLine } from '../../src/web/chat/components/InsightsPanel/WorkersSection';
 import Database from 'better-sqlite3';
 import { markWorkedSinceReport, workerOutputSince } from '../../src/services/sessions/worker-events';
@@ -104,6 +104,48 @@ describe('a worker waiting on something shows the wait', () => {
     const worker = card([report('Waiting on: the restart'), { type: 'worker:answered', timestamp: 3000, data: { worker: 'conv-w' } }]);
     expect(worker.waitingOn).toBeNull();
     expect(workerStateLine(worker, false).state).toBe('Stopped');
+  });
+});
+
+// 24 Dec 2026: Antigravity keeps one turn open while a background command runs,
+// so a worker 40 minutes into a benchmark showed as working and its wait as nothing.
+describe('a wait inside a turn that is still open', () => {
+  const say = (text: string) => ({ type: 'content', data: { blocks: [{ type: 'text', text }], parentToolUseId: null } });
+  const call = (id: string) => ({ type: 'content', data: { blocks: [{ type: 'tool_use', id }], parentToolUseId: null } });
+  const done = (id: string) => ({ type: 'result', data: { blocks: [{ type: 'tool_result', tool_use_id: id }], parentToolUseId: null } });
+  const input = { type: 'input:sent', data: { text: 'go' } };
+  const end = { type: 'turn:end', data: {} };
+  const wait = (...events: Array<{ type: string; data: unknown }>) => openTurnWait([...events].reverse());
+
+  it('is what the turn last said, while something it started is unfinished', () => {
+    expect(wait(input, call('bench'), say('Waiting on: the benchmark\n\nStarted it.'))).toBe('the benchmark');
+    // Other work, a message from someone and unrelated events in between do not hide the command.
+    expect(wait(input, call('bench'), call('read'), done('read'), input, say('Waiting on: the benchmark'), { type: 'task:updated', data: {} }))
+      .toBe('the benchmark');
+  });
+
+  it('ends with the next output, tool result, message or turn end', () => {
+    const waiting = [input, call('bench'), say('Waiting on: the benchmark')];
+    for (const next of [say('Halfway.'), call('check'), done('bench'), input, end, { type: 'run:end', data: {} }]) {
+      expect(wait(...waiting, next)).toBeNull();
+    }
+  });
+
+  it('is not claimed when nothing is running, or when the turn is only quiet', () => {
+    expect(wait(input, call('bench'), done('bench'), say('Waiting on: the benchmark'))).toBeNull();
+    expect(wait(input, call('bench'), end, input, say('Waiting on: the benchmark'))).toBeNull();
+    expect(wait(input, call('bench'))).toBeNull();
+    expect(wait(input, call('bench'), say('Started the benchmark.'))).toBeNull();
+  });
+
+  it('shows on the card and roster in place of Working, over an older report, but not over a question', () => {
+    const waiting = card([report('First part done.')], { runtime: 'working', turnWait: 'the benchmark' });
+    expect(workerStateLine(waiting, false)).toEqual({ state: 'Waiting on the benchmark', needsYou: false, waiting: true });
+    expect(workerIsWorking(waiting)).toBe(false);
+    expect(workerWaitingOn({ ...waiting, phase: 'asked' })).toBeNull();
+    const resumed = { ...waiting, turnWait: null };
+    expect(workerStateLine(resumed, false).state).toBe('Working');
+    expect(workerIsWorking(resumed)).toBe(true);
   });
 });
 

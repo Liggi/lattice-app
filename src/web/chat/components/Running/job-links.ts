@@ -13,7 +13,7 @@
  * - A job that is no longer listed selects nothing and says so; Jobs never
  *   opens a different job in its place.
  * - Jobs keeps its place in the address, replaced as it changes, as Inbox
- *   does: `?job=` the selected job, `&tab=finished` (Now is the default and
+ *   does: `?job=` the selected job, `&tab=services` or `&tab=finished` (Now is the default and
  *   omitted), `&source=<provider>` (All is omitted). On a phone a job in the
  *   address is open full width. A link without a tab opens whichever tab
  *   lists the job. List scroll is kept per history entry (sessionStorage
@@ -46,7 +46,7 @@ export function resolveLinkedJob(jobs: readonly JobRecord[], id: string): JobRec
 }
 
 export interface JobsPlace {
-  tab: 'now' | 'finished';
+  tab: 'now' | 'services' | 'finished';
   source: string;
   selectedId: string | null;
   /** On a phone, the selected job was open full width. */
@@ -62,7 +62,7 @@ export function readJobsPlace(): JobsPlace | null {
     if (!parsed || typeof parsed !== 'object') return null;
     const place = parsed as Partial<JobsPlace>;
     return {
-      tab: place.tab === 'finished' ? 'finished' : 'now',
+      tab: place.tab === 'finished' || place.tab === 'services' ? place.tab : 'now',
       source: typeof place.source === 'string' ? place.source : 'all',
       selectedId: typeof place.selectedId === 'string' ? place.selectedId : null,
       open: place.open === true,

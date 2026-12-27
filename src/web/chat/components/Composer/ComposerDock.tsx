@@ -6,6 +6,8 @@ import './composer-dock.css';
 export interface HeldQuestion {
   id: string;
   question: string;
+  /** How many more are open. */
+  others?: number;
   onJump: () => void;
   onDismiss: () => Promise<void>;
 }
@@ -19,8 +21,8 @@ export interface HeldQuestion {
  */
 export function ComposerDock({ held, children, columnRef }: { columnRef?: RefObject<HTMLDivElement | null>; held: HeldQuestion | null; children: ReactNode }): JSX.Element {
   // The question last held, kept so the folding tab still has something to show.
-  const [last, setLast] = useState<{ id: string; question: string } | null>(null);
-  if (held && (held.id !== last?.id || held.question !== last.question)) setLast({ id: held.id, question: held.question });
+  const [last, setLast] = useState<Pick<HeldQuestion, 'id' | 'question' | 'others'> | null>(null);
+  if (held && (held.id !== last?.id || held.question !== last.question || held.others !== last.others)) setLast({ id: held.id, question: held.question, others: held.others });
   const shown = held ?? last;
 
   // The outline needs the question's height as a length; the question wraps, so measure it.
@@ -62,6 +64,7 @@ export function ComposerDock({ held, children, columnRef }: { columnRef?: RefObj
               <OpenQuestionStrip
                 key={shown.id}
                 question={shown.question}
+                others={shown.others}
                 onJump={() => held?.onJump()}
                 onDismiss={() => held?.onDismiss() ?? Promise.resolve()}
               />

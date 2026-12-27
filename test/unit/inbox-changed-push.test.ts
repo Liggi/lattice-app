@@ -30,9 +30,10 @@ vi.mock('../../src/services/sessions/fold-cache.js', () => ({
 }));
 vi.mock('../../src/services/sessions/session-inbox.js', () => ({ enqueueInboxItem: () => 'inbox-1', withdrawInboxItem: () => false }));
 vi.mock('../../src/services/sessions/immediate-delivery.js', () => ({ handOverNow: async () => {} }));
+vi.mock('../../src/services/sessions/conversation-service.js', () => ({ ConversationService: { getInstance: () => ({ getConversation: () => null }) } }));
 vi.mock('../../src/services/sessions/project-needs-you.js', () => ({ noteUserSent: () => {} }));
 
-const { answerDecision, dismissDecision, settleOpenDecision } = await import('../../src/services/sessions/decisions.js');
+const { answerDecision, dismissDecision, noteUserMessage } = await import('../../src/services/sessions/decisions.js');
 
 const SESSION = 'conv-photos';
 const manager = {} as never;
@@ -52,13 +53,13 @@ describe('inbox-changed pushes from a question in chat', () => {
 
   it('pushes when a typed reply settles the open card', () => {
     askAndShow();
-    settleOpenDecision(manager, SESSION);
+    noteUserMessage(manager, SESSION);
     expect(log.at(-1)?.type).toBe('decision:settled');
     expect(pushes).toEqual([SESSION]);
   });
 
   it('pushes nothing for a typed message when no card is open', () => {
-    settleOpenDecision(manager, SESSION);
+    noteUserMessage(manager, SESSION);
     expect(pushes).toEqual([]);
   });
 

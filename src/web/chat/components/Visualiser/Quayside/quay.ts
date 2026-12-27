@@ -1,13 +1,14 @@
 // The harbour itself: everything that stands still.
-import { type Studio, studio, random, lattice, light, crate, barrel, lamp, rope, post } from './paint'
+import { type Studio, studio, random, lattice, light, crate, barrel, lamp, rope, post, clamp, ink, noise } from './paint'
 import { tree, pot, blooms, ivy, tuft } from './garden'
 import { house } from './houses'
-import { water, terraces, stairs, bridge, dock, reflection, wall, falls } from './harbour'
+import { paving, water, terraces, stairs, bridge, dock, reflection, wall, falls } from './harbour'
 import { furnish } from './residents'
 import { shade } from './dusk'
 import { afloat, behind, beside } from '../Elsewhere/backdrops'
 import { wearing } from '../Elsewhere/dress'
 import { nook } from '../Elsewhere/nook'
+import { createLands } from '../Elsewhere/kept-lands'
 import { tent } from '../Camp/tent'
 import { tentAt } from '../Camp/places'
 import type { Place } from '@/utils/project-places'
@@ -68,23 +69,23 @@ function wood(s:Studio):void {
   }
 }
 
+/** What is the same for every place in a land: all that lies behind whatever lives there. */
+function far(s:Studio,place?:Place):void {
+  if(!s.p.dry)water(s)
+  if(!place?.near)terraces(s)
+  if(place){behind(s,place.country,!place.near);afloat(s,place.country)}
+  else wood(s)
+}
+/** Everything behind whatever lives there, and without the water where `dry`. */
+export const farOff=createLands('harbour',(phone,dry,place)=>{const s=studio(phone,dry);far(s,place);return s.p.canvas})
+
 /** `front` draws only what comes after whatever lives at the back, to find out what hides it. */
 function build(s:Studio,printing:boolean,place?:Place,front=false):void {
   const {p,phone}=s
+  if(!front)p.g.drawImage(farOff(phone,p.dry,place),-s.padX,-s.padY)
   if(place?.near){
-    if(!front){
-      if(!p.dry)water(s)
-      behind(s,place.country,false)
-      afloat(s,place.country)
-    }
     nook(s,place.near,false,front)
     return
-  }
-  if(!front){
-    if(!p.dry)water(s)
-    terraces(s)
-    if(place){behind(s,place.country);afloat(s,place.country)}
-    else wood(s)
   }
   if(place)beside(s,place,printing)
   if(place?.camp)tent(p,...tentAt(false,phone),false)
@@ -169,6 +170,32 @@ function build(s:Studio,printing:boolean,place?:Place,front=false):void {
   }
 }
 
+/** The near shore, in each corner: what the closest trees stand on. */
+function shore(s:Studio):void {
+  const {p,phone,padX}=s,{g,w,h}=p,bottom=h-s.padY
+  // Each runs level as far as the last trunk on it, then down to the water by `to`.
+  const sides=phone?[[-padX,74,424,26],[166,w-padX,416,206]]:[[-padX,222,368,132],[424,w-padX,376,506]]
+  sides.forEach(([from,to,high,level],side)=>{
+    // It is highest at the edge of the picture and runs down into the water.
+    const top=(x:number):number=>{const u=clamp(side?(level-x)/(level-from):(x-level)/(to-level));return Math.round(high+(bottom-high)*u**1.7+noise(x/17,side+3)*7)}
+    const outline=(down:number):void=>{g.beginPath();for(let x=from;x<to;x++)g.rect(x,top(x)+down,1,Math.max(0,bottom-top(x)-down))}
+    for(let x=from;x<to;x++){
+      const y=top(x)
+      if(lattice(x>>2,9)>.35)p.r(x,y-2,1,1,(wearing()?.water?.stream[6]??'#8fd0c8')+'b0')
+      p.r(x,y-1,1,bottom-y+1,ink)
+    }
+    g.save();outline(0);g.clip()
+    paving(p,from,high,to-from,bottom-high,false)
+    g.restore()
+    for(let i=0;i*9<to-from;i++){
+      const x=from+i*9+lattice(i,side+5)*5,y=top(x)
+      if(y>bottom-6)continue
+      tuft(p,x,y+3,5+lattice(i,4)*4,lattice(i,6)>.75?2:0,-1)
+      if(i%4===1)blooms(p,x-4,y+9,11,i%8===1)
+    }
+  })
+}
+
 /** The nearest trees, and the dark at the edges. It goes over everything on the quay. */
 export function foreground(phone:boolean):Studio {
   const s=studio(phone),{p,padX,width,height}=s
@@ -178,6 +205,7 @@ export function foreground(phone:boolean):Studio {
   } else if(phone) {
     tree(p,-18,316,37,1)
     tree(p,242,315,28,0)
+    shore(s)
     tree(p,227,432,37,3,-1)
     tree(p,4,443,39,3,-1)
   } else {
@@ -191,6 +219,7 @@ export function foreground(phone:boolean):Studio {
     tuft(p,21,260,14,4)
     tuft(p,9,246,12,0)
     ivy(p,21,263,18,13)
+    shore(s)
     tuft(p,521,260,12,0)
     tuft(p,511,256,9,4)
     tree(p,61,376,48,3,-1)

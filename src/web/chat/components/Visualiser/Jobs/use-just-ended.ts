@@ -15,7 +15,7 @@ interface Observed { visit: string | null; since: number; all: JobProgress[]; wa
 export function useJustEnded(all: JobProgress[], visit: string | null, held: boolean): JobProgress[] {
   const [state, setState] = useState<Observed>({ visit: null, since: 0, all: [], watched: new Set(), ended: [] });
   if (state.visit !== visit || state.all !== all) {
-    const watched = new Set(all.filter(active).map(key));
+    const watched = new Set(all.filter((job) => !job.service && active(job)).map(key));
     const same = visit !== null && visit === state.visit, since = same ? state.since : Date.now();
     const ended = !same || watched.size ? [] : state.watched.size ? justEnded(state.watched, all, since) : state.ended;
     setState({ visit, since, all, watched, ended });

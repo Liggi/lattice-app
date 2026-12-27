@@ -7,12 +7,14 @@
  * is judged, so the last items it wrote are counted.
  */
 
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createLogger } from '../infrastructure/logger.js';
 import { CONFIG_DIR } from '../../utils/constants.js';
+import { parseJson } from '../../utils/json.js';
 import { COMMAND_EVERY_MS, CountError, JobCounter, countAllLines, describeSource, processAlive } from './job-count.js';
-import { JobProgressStore, ProgressError, endedAt, type JobProgress, type JobSource, type JobStart } from './job-progress.js';
+import { JobProgressStore, ProgressError, endedAt, readFinish, type JobProgress, type JobSource, type JobStart } from './job-progress.js';
 
 const logger = createLogger('JobWatch');
 
@@ -20,6 +22,8 @@ const logger = createLogger('JobWatch');
 export const JOB_READ_INTERVAL_MS = 30_000;
 /** Debounce for fs.watch live updates so rapid file writes coalesce to ~1s SSE ticks. */
 const LIVE_WATCH_DEBOUNCE_MS = 1_000;
+/** Far more than an exit record holds, which is one short sentence and six numbers. Anything larger is not one. */
+const MAX_EXIT_RECORD_BYTES = 4_096;
 
 /** What `lattice job start` / `lattice run` sends. Paths are absolute; the CLI resolves them from where it runs. */
 export interface JobStartRequest {
@@ -40,9 +44,12 @@ export interface JobStartRequest {
   pid?: number;
   pgid?: number;
   managed?: boolean;
+  wrapperPid?: number;
   runCommand?: string;
   each?: number;
   waiting?: string;
+  service?: boolean;
+  background?: string;
 }
 
 export interface JobWatchDeps {
@@ -73,8 +80,11 @@ export class JobWatch {
     this.liveWatchEnabled = deps.liveWatch ?? true;
   }
 
-  /** Start a job: work out its source and total, read the count once, and record it. Throws ProgressError with what to fix. */
-  async start(request: JobStartRequest, now = Date.now()): Promise<{ job: JobProgress; source: string }> {
+  /**
+   * Start a job: work out its source and total, read the count once, and record it. Throws ProgressError with what to fix.
+   * `exitFile` is where `lattice run` leaves the exit if it can't report it.
+   */
+  async start(request: JobStartRequest, now = Date.now()): Promise<{ job: JobProgress; source: string; exitFile?: string }> {
     const source = sourceOf(request);
     let total = request.total;
     let totalFrom: string | undefined;
@@ -122,14 +132,20 @@ export class JobWatch {
       ...(request.pid !== undefined ? { pid: request.pid } : {}),
       ...(request.pgid !== undefined ? { pgid: request.pgid } : {}),
       ...(request.managed ? { managed: true } : {}),
+      ...(request.wrapperPid !== undefined ? { wrapperPid: request.wrapperPid } : {}),
+      ...(request.managed ? { exitId: randomUUID() } : {}),
       ...(request.runCommand ? { command: request.runCommand } : {}),
       ...(request.each !== undefined ? { each: request.each } : {}),
       ...(request.waiting ? { waiting: request.waiting } : {}),
+      ...(request.service ? { service: true } : {}),
+      ...(request.background ? { background: request.background } : {}),
     };
+    const exitFile = start.exitId && this.store.exitFile(start.exitId);
     try {
+      if (exitFile) fs.mkdirSync(path.dirname(exitFile), { recursive: true, mode: 0o700 });
       const job = this.store.start(start, count, now);
       this.ensureWatcher(job);
-      return { job, source: describeSource(source) };
+      return { job, source: describeSource(source), ...(exitFile ? { exitFile } : {}) };
     } catch (error) {
       this.counter.forget(key);
       throw error;
@@ -179,18 +195,17 @@ export class JobWatch {
       this.unwatch(jobKey(session, label));
       return;
     }
+    const alive = this.running(job);
+    if (alive === false && this.takeLeftExit(job)) return;
     if (job.source.kind === 'events') return;
     const key = jobKey(job.session, job.label);
-    const alive = job.pid === undefined ? undefined : this.alive(job.pid);
     let read: { count: number } | { error: string };
     try {
       read = { count: await this.counter.count(key, job.source) };
     } catch (error) {
       read = { error: message(error) };
     }
-    // Managed jobs report exact exitCode via `finish()`; only mark stopped if the process vanished abruptly.
-    const aliveFlag = job.managed && alive === false ? false : alive;
-    const after = this.store.observe(job.session, job.label, read, aliveFlag, Date.now());
+    const after = this.store.observe(job.session, job.label, read, alive, Date.now());
     if (after?.finishedAt !== undefined || after?.stopped) {
       this.counter.forget(key);
       this.unwatch(key);
@@ -204,19 +219,20 @@ export class JobWatch {
     try {
       for (const job of this.store.running(now)) {
         const source = job.source!;
+        // Asked before the exit and the count are read, so a job that ends in between is judged by the next read, with everything it wrote.
+        const alive = this.running(job);
+        if (alive === false && this.takeLeftExit(job)) continue;
         this.ensureWatcher(job);
         const key = jobKey(job.session, job.label);
         if (source.kind === 'events') {
           // Events-driven jobs push counts directly; only check whether a managed process died without reporting finish.
-          if (job.pid !== undefined && !this.alive(job.pid)) {
+          if (alive === false) {
             this.store.observe(job.session, job.label, { count: job.done }, false, Date.now());
             this.unwatch(key);
           }
           continue;
         }
         if (source.kind === 'command' && now - job.reportedAt < source.every - 1_000) continue;
-        // Whether the process lives is asked before the read, so a read after it ended counts everything it wrote.
-        const alive = job.pid === undefined ? undefined : this.alive(job.pid);
         let read: { count: number } | { error: string };
         try {
           read = { count: await this.counter.count(key, source) };
@@ -234,6 +250,41 @@ export class JobWatch {
     } finally {
       this.reading = false;
     }
+  }
+
+  /**
+   * Whether the job's process is running, or `lattice run` is still there to
+   * report how it exited; undefined when the job named no process. The two go
+   * a moment apart, and a read in between once cost runs their exit code.
+   */
+  private running(job: JobProgress): boolean | undefined {
+    if (job.pid === undefined) return undefined;
+    return this.alive(job.pid) || (job.wrapperPid !== undefined && this.alive(job.wrapperPid));
+  }
+
+  /**
+   * End a job that has gone by the exit record `lattice run` left because no
+   * server answered it, as when a command exits during a restart. False when
+   * it left none. The command can write to its events file, so nothing there
+   * counts as an exit.
+   */
+  private takeLeftExit(job: JobProgress): boolean {
+    if (!job.exitId) return false;
+    const file = this.store.exitFile(job.exitId);
+    let left: Record<string, unknown> | null;
+    try {
+      if (fs.statSync(file).size > MAX_EXIT_RECORD_BYTES) return false;
+      left = parseJson(fs.readFileSync(file, 'utf-8')) as Record<string, unknown> | null;
+    } catch {
+      return false; // None left, or `lattice run` was killed while writing it.
+    }
+    if (typeof left?.exitCode !== 'number' || typeof left.endedAt !== 'number') return false;
+    this.store.finish(job.session, job.label, readFinish(left), left.endedAt);
+    fs.rmSync(file, { force: true });
+    const key = jobKey(job.session, job.label);
+    this.counter.forget(key);
+    this.unwatch(key);
+    return true;
   }
 
   private ensureWatcher(job: JobProgress): void {

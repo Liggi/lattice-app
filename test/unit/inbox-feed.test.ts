@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildInboxFeed, type InboxSources } from '../../src/services/sessions/inbox-feed';
 import { assistantTextFromEvent, summarizeAssistantTurn } from '../../src/services/sessions/inbox-feed-sources';
+import type { OpenDecision } from '../../src/services/sessions/open-decision';
 import { InboxDismissalStore } from '../../src/services/sessions/inbox-dismissals';
 import type { ProjectOpenThread, ProjectState } from '../../src/types/project-state';
 import type { WorkerState } from '../../src/types/worker-events';
@@ -23,7 +24,7 @@ function project(open: ProjectOpenThread[]): ProjectState {
   return { open, closed: [], decisions: [] } as unknown as ProjectState;
 }
 
-function sources(overrides: Partial<InboxSources> = {}): InboxSources {
+function sources({ openDecision = () => null, ...overrides }: Partial<InboxSources> & { openDecision?: (id: string) => OpenDecision | null } = {}): InboxSources {
   return {
     now: NOW,
     conversations: [
@@ -31,11 +32,9 @@ function sources(overrides: Partial<InboxSources> = {}): InboxSources {
       { conversationId: 'conv-w', title: 'Fix webhook', pickedUpFrom: 'conv-p', coordinator: false },
       { conversationId: 'conv-s', title: 'Loose session', pickedUpFrom: null, coordinator: false },
     ],
-    openDecision: () => null,
+    openDecisions: (id) => { const card = openDecision(id); return card ? [card] : []; },
     project: (id) => (id === 'conv-p' ? project([]) : null),
     workers: () => [],
-    failure: () => null,
-    shipping: () => null,
     ...overrides,
   };
 }
@@ -60,7 +59,7 @@ describe('buildInboxFeed', () => {
     });
   });
 
-  it('lists no plain-text thread ask, however it waits, while cards and failing pull requests stay', () => {
+  it('lists no plain-text thread ask, however it waits, while cards stay', () => {
     // 2026-11-28: a thread handed over with `session note --ask` showed as one button labelled "C", its mockups gone.
     const feed = buildInboxFeed(sources({
       project: (id) => (id === 'conv-p' ? project([
@@ -69,9 +68,6 @@ describe('buildInboxFeed', () => {
         thread(3, 'Try it on your phone'),
       ]) : null),
       workers: () => [{ worker: 'conv-w', thread: 2, phase: 'working' } as WorkerState],
-      shipping: (id) => (id === 'conv-p' ? { unread: [], items: [
-        { key: 'o/r#5', title: 'Retry webhooks', stage: 'checks-failing', stageLabel: 'Checks failing', at: NOW - HOUR, href: 'https://github.com/o/r/pull/5' },
-      ] } : null),
       openDecision: (id) => (id === 'conv-q' ? {
         asked: { id: 'd2', question: 'Which address should the email come from?', requestKind: 'info', context: ['Signup emails go out next week'], options: [] },
         seq: 3,
@@ -84,63 +80,10 @@ describe('buildInboxFeed', () => {
         { conversationId: 'conv-s', title: 'Loose session', pickedUpFrom: null, coordinator: false },
       ],
     }));
-    expect(feed.items.map((item) => item.kind).sort()).toEqual(['decision', 'failing-pr']);
+    expect(feed.items.map((item) => item.kind).sort()).toEqual(['decision']);
     expect(feed.items.find((item) => item.kind === 'decision')).toMatchObject({
       id: 'decision:conv-q:d2', requestKind: 'info', action: { kind: 'decision', decisionId: 'd2', options: [] },
     });
-  });
-
-  it('lists a session whose own run failed or stopped retrying, with a retry action, under its project', () => {
-    // No agent is awake to send a card about its own crashed turn, so the Inbox lists it.
-    const feed = buildInboxFeed(sources({
-      failure: (id) => (id === 'conv-w' ? { message: 'spawn ENOENT', at: NOW - 60_000, circuitBroken: true }
-        : id === 'conv-s' ? { message: 'Usage limit reached', at: NOW - 2 * 60_000 } : null),
-    }));
-    expect(feed.items.map((item) => [item.id, item.priority, item.project?.name, item.reason, item.action])).toEqual([
-      ['failed-run:conv-w', true, 'Payments', 'Stopped retrying after repeated failures', { kind: 'retry', errorMessage: 'spawn ENOENT', circuitBroken: true }],
-      ['failed-run:conv-s', true, 'Loose session', 'Its last run failed', { kind: 'retry', errorMessage: 'Usage limit reached' }],
-    ]);
-    // The link opens the session that failed; its project is named alongside.
-    expect(feed.items[0].href).toBe('/c/conv-w');
-  });
-
-  it('lists failing pull requests from the cached shipping read only', () => {
-    const feed = buildInboxFeed(sources({
-      shipping: (id) => (id === 'conv-p' ? { unread: [], items: [
-        { key: 'o/r#5', title: 'Retry webhooks', stage: 'checks-failing', stageLabel: 'Checks failing', at: NOW - HOUR, href: 'https://github.com/o/r/pull/5' },
-        { key: 'o/r#6', title: 'Copy', stage: 'checks-passed', stageLabel: 'Checks passed, not reviewed', at: NOW },
-      ] } : null),
-    }));
-    expect(feed.items).toEqual([expect.objectContaining({
-      id: 'failing-pr:conv-p:o/r#5', kind: 'failing-pr', glyph: 'failed', priority: true, href: 'https://github.com/o/r/pull/5', action: { kind: 'open', label: 'Open PR' },
-    })]);
-  });
-
-  it('carries a failing pull request\'s repo, number and failed checks, with none when the read had no names', () => {
-    const feed = buildInboxFeed(sources({
-      shipping: (id) => (id === 'conv-p' ? { unread: [], items: [
-        { key: 'o/r#5', title: 'Retry webhooks', stage: 'checks-failing', stageLabel: 'Checks failing', at: NOW - HOUR, href: 'https://github.com/o/r/pull/5', failedChecks: ['typecheck', 'e2e'] },
-        { key: 'o/r#9', title: 'Older read', stage: 'checks-failing', stageLabel: 'Checks failing', at: NOW - 2 * HOUR },
-      ] } : null),
-    }));
-    expect(feed.items.map((item) => item.pr)).toEqual([
-      { repo: 'r', number: 5, failedChecks: ['typecheck', 'e2e'] },
-      { repo: 'r', number: 9, failedChecks: [] },
-    ]);
-  });
-
-  it('lists a failing pull request two projects mention once', () => {
-    const failing = { key: 'o/r#5', title: 'Retry webhooks', stage: 'checks-failing' as const, stageLabel: 'Checks failing', at: NOW - HOUR, href: 'https://github.com/o/r/pull/5' };
-    const feed = buildInboxFeed(sources({
-      conversations: [
-        { conversationId: 'conv-p', title: 'Payments', pickedUpFrom: null, coordinator: true },
-        { conversationId: 'conv-q', title: 'Billing', pickedUpFrom: null, coordinator: true },
-      ],
-      project: () => project([]),
-      shipping: () => ({ unread: [], items: [failing] }),
-    }));
-    expect(feed.items.map((item) => item.id)).toEqual(['failing-pr:conv-p:o/r#5']);
-    expect(feed.totalCount).toBe(1);
   });
 
   it('puts priority items first, newest first, then the rest newest first, and counts both', () => {
@@ -235,9 +178,6 @@ describe('buildInboxFeed', () => {
         seq: 3,
         shownAt: NOW - 2 * 60_000,
       } : null),
-      shipping: (id) => (id === 'conv-p' ? { unread: [], items: [
-        { key: 'o/r#5', title: 'Retry webhooks', stage: 'checks-failing', stageLabel: 'Checks failing', at: NOW - HOUR },
-      ] } : null),
     }));
     const byId = new Map(feed.items.map((item) => [item.id, item]));
     expect(byId.get('decision:conv-p:d1')).toMatchObject({
@@ -250,8 +190,6 @@ describe('buildInboxFeed', () => {
     expect(byId.get('decision:conv-p:d1')?.projectContext?.track.map((step) => step.seq)).toEqual([9, 7]);
     // The thread's summary rides in the project context, not as the card's own detail.
     expect(byId.get('decision:conv-p:d1')?.detail).toBeNull();
-    // A failing pull request belongs to its project, with no thread named.
-    expect(byId.get('failing-pr:conv-p:o/r#5')).toMatchObject({ project: { id: 'conv-p', kind: 'project' }, projectContext: { id: 'conv-p', thread: null } });
     expect(byId.get('decision:conv-s:d2')).toMatchObject({ project: { id: 'conv-s', name: 'Loose session', kind: 'session' }, projectContext: null });
   });
 
@@ -266,56 +204,6 @@ describe('buildInboxFeed', () => {
       } : null),
     }));
     expect(feed.items[0]).toMatchObject({ priority: false, reason: 'Asks you to decide' });
-  });
-
-  it('demotes failing pull requests referenced only by parked or closed threads out of Priority', () => {
-    const feed = buildInboxFeed(sources({
-      project: () => ({
-        open: [
-          thread(1, 'Parked cleanup', { summary: 'Tracked in #5', parked: { at: NOW, reason: 'later', by: 'user' } }),
-          thread(2, 'Active fix', { summary: 'PR #6 fixes regression' }),
-        ],
-        closed: [],
-        decisions: [],
-      } as unknown as ProjectState),
-      shipping: (id) => (id === 'conv-p' ? {
-        unread: [],
-        items: [
-          { key: 'o/r#5', title: 'Old parked PR', stage: 'checks-failing', stageLabel: 'Checks failing', at: NOW - HOUR, failedChecks: ['test'] },
-          { key: 'o/r#6', title: 'Active PR', stage: 'checks-failing', stageLabel: 'Checks failing', at: NOW - 2 * HOUR, failedChecks: ['lint'] },
-        ],
-      } : null),
-    }));
-    const byId = Object.fromEntries(feed.items.map((item) => [item.id, item]));
-    expect(byId['failing-pr:conv-p:o/r#5'].priority).toBe(false);
-    expect(byId['failing-pr:conv-p:o/r#6'].priority).toBe(true);
-  });
-
-  it('hides dismissed alert items until their signature changes', () => {
-    const dismissed = new Map<string, string>([['failing-pr:conv-p:o/r#5', 'pr:lint,test']]);
-    const sameChecks = buildInboxFeed(sources({
-      shipping: (id) => (id === 'conv-p' ? {
-        unread: [],
-        items: [{ key: 'o/r#5', title: 'Retry', stage: 'checks-failing', stageLabel: 'Checks failing', at: NOW - HOUR, failedChecks: ['test', 'lint'] }],
-      } : null),
-      isDismissed: (id, sig) => dismissed.get(id) === sig,
-    }));
-    expect(sameChecks.items).toEqual([]);
-
-    const newCheck = buildInboxFeed(sources({
-      shipping: (id) => (id === 'conv-p' ? {
-        unread: [],
-        items: [{ key: 'o/r#5', title: 'Retry', stage: 'checks-failing', stageLabel: 'Checks failing', at: NOW - HOUR, failedChecks: ['test', 'lint', 'e2e'] }],
-      } : null),
-      isDismissed: (id, sig) => dismissed.get(id) === sig,
-    }));
-    expect(newCheck.items.map((item) => item.id)).toEqual(['failing-pr:conv-p:o/r#5']);
-
-    const quiet = new Map<string, string>([['failed-run:conv-s', `run:${NOW - HOUR}:boom`]]);
-    const sameFailure = buildInboxFeed(sources({ failure: (id) => (id === 'conv-s' ? { message: 'boom', at: NOW - HOUR } : null), isDismissed: (id, sig) => quiet.get(id) === sig }));
-    expect(sameFailure.items).toEqual([]);
-    const freshFailure = buildInboxFeed(sources({ failure: (id) => (id === 'conv-s' ? { message: 'boom', at: NOW } : null), isDismissed: (id, sig) => quiet.get(id) === sig }));
-    expect(freshFailure.items.map((item) => item.id)).toEqual(['failed-run:conv-s']);
   });
 
   it('demotes decision cards older than 24h out of Priority unless holding up an active worker', () => {

@@ -47,7 +47,7 @@ import { readProjectState } from './project-state.js';
 import { foldedWorkerStates, workerOutputSince } from './worker-events.js';
 import { userName } from '../user-profile.js';
 import { noteStatusChanged } from './session-status-changes.js';
-import { openDecision, type OpenDecision } from './open-decision.js';
+import { openDecisions, type OpenDecision } from './open-decision.js';
 import { repliesOf } from './held-replies.js';
 
 const logger = createLogger('ProjectNeedsYou');
@@ -219,8 +219,8 @@ interface ProjectSnapshot {
   reportedWaits: Array<{ worker: string; waitingOn: string; since: number }>;
   /** The user's message the coordinator has yet to end a turn on, epoch ms; null when none is. */
   answeredBefore: number | null;
-  /** The project's own question card, while it waits on the user. */
-  card: OpenDecision | null;
+  /** The project's own question cards that wait on the user. */
+  cards: OpenDecision[];
 }
 
 function snapshot(coordinatorId: string): ProjectSnapshot {
@@ -241,7 +241,7 @@ function snapshot(coordinatorId: string): ProjectSnapshot {
     reportedWaits: workers.flatMap(worker => worker.phase === 'reported' && worker.waitingOn
       ? [{ worker: worker.worker, waitingOn: worker.waitingOn, since: worker.since }] : []),
     answeredBefore: state.answeredBefore,
-    card: openDecision(coordinatorId),
+    cards: openDecisions(coordinatorId),
   };
   snapshots.set(coordinatorId, entry);
   return entry;
@@ -276,7 +276,7 @@ export function projectWorkerWaits(conversationId: string): Record<string, strin
 export function projectNeedsYou(conversationId: string): NeedsYouItem[] | null {
   if (!isCoordinator(conversationId)) return null;
   const items: NeedsYouItem[] = [];
-  const { threads, answeredBefore, card } = snapshot(conversationId);
+  const { threads, answeredBefore, cards } = snapshot(conversationId);
   for (const thread of threads) {
     const key = `${conversationId}:${thread.seq}`;
     const scored = scores.get(key);
@@ -295,7 +295,8 @@ export function projectNeedsYou(conversationId: string): NeedsYouItem[] | null {
       });
     }
   }
-  if (card && (answeredBefore === null || card.shownAt > answeredBefore)) {
+  for (const card of cards) {
+    if (answeredBefore !== null && card.shownAt <= answeredBefore) continue;
     const key = `${conversationId}:card:${card.asked.id}`;
     const scored = scores.get(key);
     if (!scored) {

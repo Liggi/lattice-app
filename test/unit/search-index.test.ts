@@ -10,7 +10,7 @@ import {
   indexConversationSlice,
   invisibleIndexedConversations,
   messagesBeforeNotes,
-  messagesBeforeNotesUnindexed,
+  messagesBeforeNotesInLog,
   purgeConversation,
   readSearchNote,
   searchIndex,
@@ -57,6 +57,20 @@ beforeEach(() => {
 });
 
 describe('search index', () => {
+  it('finds the message before each note in the log as it does in the index', () => {
+    conversation('c1');
+    const early = event('c1', 'project:noted', { kind: 'open', text: 'Before anything was said' });
+    const asked = event('c1', 'input:sent', { text: 'The ferry times look wrong' });
+    const first = event('c1', 'project:noted', { kind: 'open', text: 'Check the ferry times' });
+    reply('c1', 'said', [{ type: 'text', text: 'I will compare them' }]);
+    reply('c1', 'ran', [{ type: 'tool_use', name: 'Bash', input: {} }]);
+    const second = event('c1', 'project:noted', { kind: 'open', text: 'Compare the tables' });
+    indexAll('c1');
+    const found = messagesBeforeNotesInLog(db, 'c1', [second, early, first]);
+    expect(Object.fromEntries(found)).toEqual({ [first]: `h-${asked}`, [second]: 'h-said' });
+    expect(new Map([...found].sort())).toEqual(new Map([...messagesBeforeNotes(db, 'c1', [early, first, second])].sort()));
+  });
+
   it('finds a reply streamed one token per event, at its first event', () => {
     conversation('c1');
     const first = reply('c1', 'codex-1', [{ type: 'text', text: 'The ledger' }]);
@@ -64,20 +78,6 @@ describe('search index', () => {
     indexAll('c1');
     const [hit] = searchIndex(db, 'ledger rounds half-cent');
     expect(hit).toMatchObject({ conversationId: 'c1', messageId: 'h-codex-1', seq: first, kind: 'reply' });
-  });
-
-  it('finds the row a note was written after, with an index or without one', () => {
-    conversation('c1');
-    const early = event('c1', 'project:noted', { kind: 'open', text: 'Before anything was said' });
-    event('c1', 'input:sent', { text: 'The ferry times look wrong' });
-    reply('c1', 'm1', [{ type: 'text', text: 'I will compare the tables.' }]);
-    reply('c1', 'm2', [{ type: 'tool_use', id: 't1', name: 'Read', input: {} }]);
-    const note = event('c1', 'project:noted', { kind: 'open', text: 'Compare the tables' });
-    reply('c1', 'm3', [{ type: 'text', text: 'Done.' }]);
-    indexAll('c1');
-    const places = new Map([[note, 'h-m1']]);
-    expect(messagesBeforeNotes(db, 'c1', [early, note])).toEqual(places);
-    expect(messagesBeforeNotesUnindexed(db, 'c1', [early, note])).toEqual(places);
   });
 
   it('matches a screenshot caption and says which', () => {

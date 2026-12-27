@@ -191,6 +191,38 @@ for (const world of worlds) test.describe(world, () => {
     expect(await page.evaluate(() => (window as unknown as { seen: string[] }).seen)).toEqual([]);
   });
 
+  test('its card stays put while it is pointed at, with the picture panned', async ({ page, lattice }, info) => {
+    test.skip(page.viewportSize()!.width < 480, 'nothing to point with on a phone');
+    const { machine, card, rows, job, open } = await prepare(page, lattice, world, info.outputDir), names = job(1, 'Check place names');
+    await names.start(48);
+    await open();
+    await expect(page.locator('.scene-spot[data-walking]')).toHaveCount(0);
+    const view = page.locator('.scene-view');
+    await view.evaluate((it) => { it.scrollLeft = 120; });
+    await expect.poll(() => view.evaluate((it) => it.scrollLeft)).toBeGreaterThan(20);
+    await machine.hover();
+    await expect(card).toBeVisible();
+    // Where it is on every frame, by its left edge and the bottom one, over the machine: it grows upwards.
+    await page.evaluate(() => {
+      const seen = new Set<string>(), look = (): void => {
+        const at = document.querySelector('.scene-card')?.getBoundingClientRect();
+        seen.add(at ? `${Math.round(at.left)},${Math.round(at.bottom)}` : 'gone');
+        requestAnimationFrame(look);
+      };
+      Object.assign(window, { stood: seen });
+      look();
+    });
+    for (const done of [4, 9, 15]) {
+      await names.update({ done });
+      await expect(rows).toContainText(`${done} of 48`);
+    }
+    await page.screenshot({ path: info.outputPath('pointed-at.png') });
+    expect(await page.evaluate(() => [...(window as unknown as { stood: Set<string> }).stood])).toHaveLength(1);
+    await machine.click();
+    await rows.click();
+    await expect(page).toHaveURL((url) => url.pathname === '/running' && url.searchParams.get('job') === names.key);
+  });
+
   test('twenty jobs are counted, and found by whose they are', async ({ page, lattice }, info) => {
     test.setTimeout(60_000);
     const { id, machine, since, card, rows, owners, job, open } = await prepare(page, lattice, world, info.outputDir, 6);
@@ -224,6 +256,8 @@ for (const world of worlds) test.describe(world, () => {
     // The list of them all is where it was: with Since your message, or in the panel where there is room for one.
     if (page.viewportSize()!.width < 480) {
       await page.locator('.since-jobs').click();
+      // Folded to a line on a phone, so that what is new has the room.
+      await page.getByRole('button', { name: /^Working now/ }).click();
       await expect(page.getByTestId('since-job')).toHaveCount(20);
       await page.getByRole('button', { name: 'Back to the scene' }).click();
     } else await expect(page.getByTestId('panel-job').filter({ visible: true })).toHaveCount(20);

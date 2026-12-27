@@ -216,7 +216,7 @@ function NoteCard({ phase, targets, onSubmit, onRetry, onCancel, onModelMenu }: 
                 name="annotation-target"
                 checked={index === targetAt}
                 onChange={() => setTargetAt(index)}
-                className="mt-[3px] accent-[#22d3ee]"
+                className="mt-[3px] accent-[var(--color-accent)]"
               />
               <span className="flex min-w-0 flex-col">
                 <span className={index === targetAt ? 'text-fg' : 'text-fg-2'}>{targetTitle(option)}</span>
@@ -232,7 +232,7 @@ function NoteCard({ phase, targets, onSubmit, onRetry, onCancel, onModelMenu }: 
                   name="annotation-target"
                   checked={toSession}
                   onChange={() => setTargetAt(targets.length)}
-                  className="mt-[3px] accent-[#22d3ee]"
+                  className="mt-[3px] accent-[var(--color-accent)]"
                   data-testid="annotation-target-session"
                 />
                 <span className={toSession ? 'text-fg' : 'text-fg-2'}>A session already running</span>
@@ -334,11 +334,13 @@ function NoteSheet({ onCancel, children }: { onCancel: () => void; children: Rea
   );
 }
 
-export function AnnotateOverlay({ targets, capture, onSubmit, onClose }: {
+export function AnnotateOverlay({ targets, capture, onSubmit, onClose, onShowAll }: {
   targets: AnnotationTarget[];
   capture: (rect: AnnotationRect) => Promise<CaptureResult>;
   onSubmit: (input: AnnotateSubmit) => Promise<void>;
   onClose: () => void;
+  /** Opens the list of every annotation made. */
+  onShowAll: () => void;
 }): JSX.Element {
   const [phase, setPhase] = useState<Phase>({ kind: 'picking' });
   const [hover, setHover] = useState<{ rect: AnnotationRect; label: string } | null>(null);
@@ -435,6 +437,7 @@ export function AnnotateOverlay({ targets, capture, onSubmit, onClose }: {
         <div className="pointer-events-none fixed inset-x-0 top-[62px] flex justify-center px-3">
           <div className="pointer-events-auto flex items-center gap-3 rounded-full border border-line-2 bg-surface py-1.5 pl-4 pr-1.5 text-[13px] text-fg-2 shadow-[0_12px_30px_-14px_rgba(0,0,0,0.9)]" data-testid="annotate-bar">
             <span>{phone ? 'Tap an element or drag a region' : 'Click an element or drag a region'}</span>
+            <button type="button" onClick={onShowAll} data-testid="annotate-show-all" className="-mr-3 rounded-full px-3 py-1 text-fg-2 hover:bg-surface-2 hover:text-fg cursor-pointer">All annotations</button>
             <button type="button" onClick={onClose} className="flex items-center gap-2 rounded-full px-3 py-1 text-fg-2 hover:bg-surface-2 hover:text-fg cursor-pointer">
               <span className="hidden md:inline-flex"><Kbd>Esc</Kbd></span>
               Cancel

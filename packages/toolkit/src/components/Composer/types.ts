@@ -86,6 +86,12 @@ export interface ComposerRuntimeConfig {
    */
   awaitingAnswer?: boolean;
   /**
+   * The turn is running but has nothing to do until work the agent started
+   * finishes. The status reads as `backgroundTaskLabel` rather than Working;
+   * Stop stays, because the turn is still open.
+   */
+  isTurnWaiting?: boolean;
+  /**
    * What to call that work in the status bar. Hosts that can tell the kinds
    * apart pass their own wording ("Waiting for subagent"); the default suits a
    * host that only tracks bash tasks.
@@ -223,7 +229,18 @@ export interface ComposerProps {
   largeTextFiles?: LargeTextFileUpload;
 }
 
+/** A kind of audio or video file. The extension decides; the MIME types are for a name without a known one. */
+export interface RecordingFormat {
+  extension: string;
+  mimeTypes: string[];
+}
+
 export interface LargeTextFileUpload {
+  /**
+   * Recordings the host also takes. One is always passed to `upload`, whatever its
+   * size, and named with its extension; its AttachmentBlock is a text one.
+   */
+  recordings?: RecordingFormat[];
   overBytes: number;
   maxBytes: number;
   upload: (file: File) => Promise<string>;

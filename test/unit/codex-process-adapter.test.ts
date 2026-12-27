@@ -5,9 +5,10 @@ import {
   CodexProcessAdapter,
   type CodexAppServerLike,
 } from '../../src/harness/codex-process-adapter.js';
-import { ConfigService } from '../../src/services/infrastructure/config-service.js';
-import type { ProcessHandle, SteerStage } from '@liggi/agent-ui-harness/server';
+import { NOT_A_SKILL_PATH } from '../../src/harness/codex-quoted-skills.js';
+import { normalizeClaude, type ProcessHandle, type SteerStage } from '@liggi/agent-ui-harness/server';
 import { CodexRequestCoordinator } from '../../src/services/process/codex-request-coordinator.js';
+import { ConfigService } from '../../src/services/infrastructure/config-service.js';
 import type { PendingQuestionService } from '../../src/services/pending-question-service.js';
 import type {
   CodexServerNotification,
@@ -144,6 +145,52 @@ async function readJsonLine<T>(iterator: AsyncIterator<string>): Promise<T> {
 }
 
 describe('CodexProcessAdapter', () => {
+  // The updates a real app-server sent across a resume, an interrupted turn and a compaction, plus the
+  // repeat Codex sends at the start of some turns.
+  it("reports each turn's own usage: a repeated total is not a response, an equal-sized response is", async () => {
+    const client = new FakeCodexClient();
+    const usage = (inputTokens: number, cachedInputTokens: number, cacheWriteInputTokens: number, outputTokens: number, totalTokens = inputTokens + outputTokens) =>
+      ({ totalTokens, inputTokens, cachedInputTokens, cacheWriteInputTokens, outputTokens, reasoningOutputTokens: 0 });
+    const update = (turnId: string, threadTotal: number, last: ReturnType<typeof usage>) => client.emitNotification({
+      method: 'thread/tokenUsage/updated',
+      params: { threadId: 'thread-old', turnId, tokenUsage: { total: { totalTokens: threadTotal }, last } },
+    });
+    const before = usage(16_868, 15_465, 0, 5);
+    const resume = client.resumeThread.bind(client);
+    client.resumeThread = async (...args) => {
+      // Restated in the same read as the answer, before start() goes on.
+      queueMicrotask(() => update('turn-before', 32_346, before));
+      return resume(...args);
+    };
+    const adapter = new CodexProcessAdapter(() => {}, () => client);
+    const handle = await adapter.spawn({ prompt: 'one', cwd: '/tmp/codex-test', resume: 'thread-old', args: [], extra: { provider: 'codex', sessionId: 'conv-test' } });
+    const stdout = handle.stdout[Symbol.asyncIterator]();
+    await readJsonLine(stdout);
+    const finish = async (id: string) => {
+      client.emitNotification({ method: 'turn/completed', params: { threadId: 'thread-old', turn: { id, status: 'completed' } } });
+      return readJsonLine<{ usage: Record<string, number>; turn_usage: Record<string, number> }>(stdout);
+    };
+
+    const same = usage(16_886, 16_000, 800, 5);
+    update('turn-1', 32_346, before);
+    update('turn-1', 49_237, same);
+    update('turn-1', 49_237, same);
+    update('turn-1', 66_128, same);
+    const first = await finish('turn-1');
+    expect(first.turn_usage).toEqual({ input_tokens: 172, cache_read_input_tokens: 32_000, cache_creation_input_tokens: 1_600, output_tokens: 10 });
+    // Still the last response, whose three input counts are the context size.
+    expect(first.usage).toMatchObject({ input_tokens: 86, cache_read_input_tokens: 16_000, cache_creation_input_tokens: 800, output_tokens: 5 });
+
+    handle.write('two');
+    update('turn-2', 66_128, same);
+    expect((await finish('turn-2')).turn_usage).toEqual({ input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 });
+
+    handle.write('three');
+    update('turn-3', 66_128, usage(0, 0, 0, 0, 19_035)); // after a compaction: only the new context size
+    update('turn-3', 82_291, usage(16_158, 0, 0, 5));
+    expect((await finish('turn-3')).turn_usage).toMatchObject({ input_tokens: 16_158, output_tokens: 5 });
+  });
+
   it('starts a Codex thread, applies /goal state, emits Claude-normalizable stream-json, and interrupts active turns', async () => {
     const client = new FakeCodexClient();
     const lifecycleEvents: Array<{ type: string; data: unknown }> = [];
@@ -280,6 +327,58 @@ describe('CodexProcessAdapter', () => {
       }],
     })).toThrow('not PDF attachments');
     handle.signal('SIGTERM');
+  });
+
+  it('sends quoted commands as they are and opts their variables out of skill matching', async () => {
+    const client = new FakeCodexClient();
+    const adapter = new CodexProcessAdapter(() => {}, () => client);
+    const quoted = 'Allow this?\n```\nfor q in *; do cat "$q"; done\n```';
+    const handle = await adapter.spawn({ prompt: quoted, cwd: '/tmp/codex-test', extra: { provider: 'codex', sessionId: 'conv-test' } });
+
+    expect(client.startTurnCalls[0]?.input).toEqual([
+      { type: 'text', text: quoted, text_elements: [] },
+      { type: 'skill', name: 'q', path: NOT_A_SKILL_PATH },
+    ]);
+    handle.signal('SIGTERM');
+  });
+
+  it('opts out every name but those the server says were asked for, for that turn only', async () => {
+    const client = new FakeCodexClient();
+    const adapter = new CodexProcessAdapter(() => {}, () => client);
+    const text = '[Report]\nIt read `$q` and $r as names.\n\n[From the user]\nUse $r.';
+    const handle = await adapter.spawn({ prompt: text, cwd: '/tmp/codex-test', extra: { provider: 'codex', sessionId: 'conv-test', skillRequests: ['r'] } });
+    const nextTurn = async (extra?: Record<string, unknown>) => {
+      const turns = client.startTurnCalls.length;
+      client.emitNotification({ method: 'turn/completed', params: { threadId: 'thread-test-1', turn: { id: `turn-${turns}`, status: 'completed' } } });
+      handle.write(text, extra);
+      await vi.waitFor(() => expect(client.startTurnCalls).toHaveLength(turns + 1));
+      return client.startTurnCalls[turns].input.slice(1);
+    };
+    const optOut = (name: string) => ({ type: 'skill', name, path: NOT_A_SKILL_PATH });
+
+    expect(client.startTurnCalls[0]?.input).toEqual([{ type: 'text', text, text_elements: [] }, optOut('q')]);
+    expect(await nextTurn({ skillRequests: [] })).toEqual([optOut('q'), optOut('r')]);
+    expect(await nextTurn()).toEqual([]);
+    handle.signal('SIGTERM');
+  });
+
+  it('keeps the writer on the workspace app-server when a restart omits workspace', async () => {
+    const client = new FakeCodexClient();
+    const keys: string[] = [];
+    const adapter = new CodexProcessAdapter(
+      () => {},
+      (key) => { keys.push(key); return client; },
+      undefined, undefined, undefined, undefined,
+      (id) => id === 'conv-test' ? 'main' : undefined,
+    );
+    const base = { prompt: '', cwd: '/tmp/codex-test' };
+    const extra = { provider: 'codex', sessionId: 'conv-test' };
+    const first = await adapter.spawn({ ...base, extra: { ...extra, workspace: 'main' } });
+    first.signal('SIGTERM');
+    await first.exited;
+    const resumed = await adapter.spawn({ ...base, extra, resume: 'thread-test-1' });
+    resumed.signal('SIGTERM');
+    expect(keys).toEqual(['main', 'main']);
   });
 
   it('puts a coordinator on its own app-server and a worker on the shared one', async () => {
@@ -488,11 +587,12 @@ describe('CodexProcessAdapter', () => {
     } as CodexServerNotification);
     client.emitNotification({
       method: 'item/completed',
-      params: { threadId: 'thread-test-1', turnId: 'turn-1', completedAtMs: 2, item: { type: 'agentMessage', id: 'item-2', text: 'After.' } },
+      params: { threadId: 'thread-test-1', turnId: 'turn-1', completedAtMs: 2, item: { type: 'agentMessage', id: 'item-2', text: 'Which domain?',
+        delivery: 'async', questions: [{ title: 'Which domain?' }] } },
     } as CodexServerNotification);
 
     const next = await readJsonLine<{ message: { content: Array<{ text: string }> } }>(stdout);
-    expect(next.message.content[0].text).toBe('After.');
+    expect(next.message.content[0].text).toBe('Which domain?');
     expect(lifecycleEvents).toEqual([{
       type: 'decision:asked',
       data: {
@@ -539,6 +639,11 @@ describe('CodexProcessAdapter', () => {
         startedAtMs: 1_000,
       },
     });
+    // Codex gives the new context size here, with the usage itself all zero.
+    client.emitNotification({
+      method: 'thread/tokenUsage/updated',
+      params: { threadId: 'thread-test-1', turnId: 'turn-compact-1', tokenUsage: { total: { totalTokens: 49_237 }, last: { totalTokens: 19_035, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 } } },
+    });
     client.emitNotification({
       method: 'item/completed',
       params: {
@@ -556,7 +661,7 @@ describe('CodexProcessAdapter', () => {
     expect(await readJsonLine(stdout)).toMatchObject({
       type: 'system',
       subtype: 'compact_boundary',
-      compact_metadata: { trigger: 'manual', duration_ms: 275 },
+      compact_metadata: { trigger: 'manual', duration_ms: 275, post_tokens: 19_035 },
       provider: 'codex',
     });
 
@@ -658,11 +763,37 @@ describe('CodexProcessAdapter', () => {
       type: 'assistant',
       message: { content: [{ type: 'text', text: 'Codex app-server exited mid-turn (code=1, signal=null)' }] },
     });
-    expect(await readJsonLine(stdout)).toMatchObject({ type: 'result', is_error: true });
+    expect(await readJsonLine(stdout)).toMatchObject({ type: 'result', is_error: true, failure_kind: 'process_exited' });
     expect(handle.alive).toBe(false);
     await expect(handle.exited).resolves.toEqual({ code: 0, signal: undefined });
     expect(adapter.hasActiveThread('thread-test-1')).toBe(false);
     expect(client.listenerCount('exit')).toBe(0);
+  });
+
+  it.each([
+    ['usage_limit', 'usageLimitExceeded'],
+    ['rate_limit', 'rateLimitExceeded'],
+    ['sign_in', 'unauthorized'],
+    ['server_error', 'serverOverloaded'],
+    ['connection', { responseStreamDisconnected: { httpStatusCode: null } }],
+    ['server_error', { responseTooManyFailedAttempts: { httpStatusCode: 503 } }],
+    ['unknown', { responseTooManyFailedAttempts: { httpStatusCode: null } }],
+    ['unknown', 'other'],
+    ['unknown', { '/secret/path': 'constructor' }],
+    ['unknown', undefined],
+  ])('reads why a turn failed as %s from Codex saying %j', async (kind, codexErrorInfo) => {
+    const client = new FakeCodexClient();
+    const handle = await new CodexProcessAdapter(() => {}, () => client).spawn({
+      prompt: 'hello', cwd: '/tmp/codex-test', args: [], extra: { provider: 'codex', sessionId: 'conv-failed' },
+    });
+    const stdout = handle.stdout[Symbol.asyncIterator]();
+    await readJsonLine(stdout); // system init
+    client.emitNotification({
+      method: 'turn/completed',
+      params: { threadId: 'thread-test-1', turn: { id: 'turn-1', status: 'failed', error: { message: 'usage limit', codexErrorInfo } } },
+    });
+    expect(normalizeClaude(await readJsonLine(stdout))!.data).toMatchObject({ error: { message: 'usage limit', kind } });
+    handle.signal('SIGTERM');
   });
 
   it('reports a setting once the app-server has taken it, and not while an input is parked', async () => {
@@ -728,7 +859,21 @@ describe('CodexProcessAdapter steering', () => {
     return { client, handle };
   }
 
-  it('sends the running turn id and the delivery id, and reports incorporation mid-turn', async () => {
+  /** Codex putting a message into the turn, as it announces it. */
+  const taken = (client: FakeCodexClient, clientId: string | null) => client.emitNotification({
+    method: 'item/started',
+    params: { threadId: 'thread-test-1', turnId: 'turn-1', startedAtMs: 1, item: { type: 'userMessage', id: 'item-1', clientId, content: [] } },
+  });
+  const ended = (client: FakeCodexClient, id: string) => client.emitNotification({
+    method: 'turn/completed', params: { threadId: 'thread-test-1', turn: { id, status: 'interrupted' } },
+  });
+  const steer = async (handle: Awaited<ReturnType<typeof running>>['handle']) => {
+    const seen: SteerStage[] = [];
+    const outcome = await handle.steer!({ input: 'correction', deliveryId: 'delivery-1', onStage: (stage) => seen.push(stage) });
+    return { outcome, seen, kinds: () => seen.map((stage) => stage.kind) };
+  };
+
+  it('sends the running turn id and the delivery id, and reports only that Codex accepted it', async () => {
     const { client, handle } = await running();
     const seen: SteerStage[] = [];
 
@@ -749,8 +894,45 @@ describe('CodexProcessAdapter steering', () => {
     expect(seen).toEqual([
       { kind: 'handed-over' },
       { kind: 'accepted', late: false, detail: expect.objectContaining({ turnId: 'turn-1' }) },
-      { kind: 'incorporated', where: 'mid-turn', evidence: expect.stringContaining('turn-1') },
     ]);
+  });
+
+  it('reports it incorporated when Codex puts that message into the turn, and not for another', async () => {
+    const { client, handle } = await running();
+    const { seen, kinds } = await steer(handle);
+
+    taken(client, null);
+    taken(client, 'delivery-2');
+    expect(kinds()).toEqual(['handed-over', 'accepted']);
+
+    taken(client, 'delivery-1');
+    expect(seen.at(-1)).toEqual({ kind: 'incorporated', where: 'mid-turn', evidence: expect.stringContaining('turn-1') });
+    ended(client, 'turn-1');
+    expect(kinds()).toEqual(['handed-over', 'accepted', 'incorporated']);
+  });
+
+  it('gives it back when its turn ends without it, before the turn is reported over', async () => {
+    const { client, handle } = await running();
+    const order: string[] = [];
+    await handle.steer!({ input: 'correction', deliveryId: 'delivery-1', onStage: (stage) => order.push(stage.kind) });
+    void (async () => { for await (const line of handle.stdout) if (JSON.parse(line).type === 'result') order.push('turn over'); })();
+
+    ended(client, 'turn-1');
+    await vi.waitFor(() => expect(order).toContain('turn over'));
+    expect(order).toEqual(['handed-over', 'accepted', 'not-taken', 'turn over']);
+  });
+
+  it('settles a message Codex never acknowledged by what its turn then did', async () => {
+    for (const [what, kinds] of [['taken', ['handed-over', 'accepted', 'incorporated']], ['ended', ['handed-over', 'not-taken']]] as const) {
+      const { client, handle } = await running();
+      client.steerBehaviour = 'hang';
+      const delivery = await steer(handle);
+      expect(delivery.outcome.status).toBe('uncertain');
+
+      if (what === 'taken') taken(client, 'delivery-1'); else ended(client, 'turn-1');
+      expect(delivery.kinds()).toEqual(kinds);
+      if (what === 'taken') expect(delivery.seen[1]).toMatchObject({ kind: 'accepted', late: true });
+    }
   });
 
   it('rejects when the app-server refuses, so the caller keeps the input', async () => {

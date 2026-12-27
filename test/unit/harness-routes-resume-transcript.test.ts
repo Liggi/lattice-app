@@ -97,6 +97,17 @@ describe('harness routes — resume pre-flight', () => {
     expect(start).toHaveBeenCalled();
   });
 
+  it.each([
+    ['refused', new Error('no such folder'), 400],
+    ['left in doubt because the daemon never answered', Object.assign(new Error('timed out'), { code: 'DAEMON_REQUEST_TIMEOUT' }), 504],
+  ])('says whether a failed start was %s', async (_how, error, status) => {
+    const { app, start } = build({ transcript: 'present' });
+    start.mockRejectedValueOnce(error);
+    const res = await request(app).post('/api/harness/conv-abc/start').send({ prompt: 'carry on' });
+    expect(res.status).toBe(status);
+    expect(res.body.error).toBe(error.message);
+  });
+
   // Codex resumes by thread ID, not a Claude transcript, so the check must not apply.
   it('does not apply the transcript check to codex conversations', async () => {
     const { app, start, classifyResumeTranscript } = build({ transcript: 'missing', provider: 'codex' });

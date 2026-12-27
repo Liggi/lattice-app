@@ -7,7 +7,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __setGenerationOverridesForTests } from '@/services/infrastructure/generation-gates.js';
-import { capMessage, humanTextOfInput, isGenericFolder, pickupBriefOf, unsupportedDetails } from '../../src/services/insights/human-input.js';
+import { capMessage, humanTextOfInput, isGenericFolder, attachmentOnlyInput, pickupBriefOf, unsupportedDetails } from '../../src/services/insights/human-input.js';
 import { anthropicService, normalizeMissionText } from '../../src/services/insights/anthropic-service.js';
 import { InsightsEngine, type InsightsRecord } from '../../src/services/insights/insights-engine.js';
 
@@ -133,6 +133,15 @@ describe('unsupportedDetails', () => {
   });
 });
 
+describe('attachmentOnlyInput', () => {
+  it('stands for a message sent with a picture and no words', () => {
+    expect(attachmentOnlyInput('', 1)).toBe('[An attachment with no text]');
+    expect(attachmentOnlyInput('', 2)).toBe('[2 attachments with no text]');
+    expect(attachmentOnlyInput('', 0)).toBeNull();
+    expect(attachmentOnlyInput('[From worker conv-w · 13:59]\nHere is the shot', 1)).toBeNull();
+  });
+});
+
 describe('pickupBriefOf', () => {
   it("returns a worker's brief without the pickup preamble", () => {
     const input = 'Picked up from conv-front (front, claude) · you are conv-w\nOrient: ...\n---\nThread 20715: find out why the key costs $80/day';
@@ -150,8 +159,10 @@ function engineOver(events: Array<{ type: string; data: unknown }>, existing: In
   const stored: InsightsRecord[] = [];
   Object.assign(engine, {
     logger: { warn: () => {}, info: () => {}, debug: () => {}, error: () => {} },
-    lastComputedAt: new Map<string, number>(),
-    turnEndInFlight: new Set<string>(),
+    namingInFlight: new Set<string>(),
+    namingAgain: new Map<string, unknown>(),
+    openTopics: new Map<string, unknown>(), nextRead: new Map<string, unknown>(),
+    backfillCooldownUntil: new Map<string, number>(),
     failedUntil: new Map<string, number>(),
     db: {
       prepare: () => ({

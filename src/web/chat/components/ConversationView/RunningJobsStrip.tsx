@@ -1,6 +1,7 @@
 import React, { type JSX, useEffect, useMemo, useState } from 'react';
 import { useActivityStream, useActivityStreamSubscription } from '@/web/chat/contexts/ActivityStreamContext';
-import { JobSheetRow } from '@/web/chat/components/shared/JobSheets';
+import { isInTrouble, JobSheetRow } from '@/web/chat/components/shared/JobSheets';
+import { troubleFirst } from '@/web/chat/components/shared/job-summary';
 import type { JobProgress } from '@/services/sessions/job-progress';
 import { LeavingRow, useLeavingRows } from '@/web/chat/hooks/useLeavingRows';
 import { JobsPill } from './JobsPill';
@@ -39,8 +40,8 @@ interface StripProps {
 
 /** The strip for a conversation's jobs as the server lists them, ended ones included. */
 export function JobsStrip({ conversationId, jobs: all, hideOnDesktop = false, overScene = false, onOpenJob }: { conversationId: string; jobs: JobProgress[] } & StripProps): JSX.Element | null {
-  const running = useMemo(() => all.filter(isRunning), [all]);
   const now = useNow(30_000);
+  const running = useMemo(() => runningOf(all), [all]);
   const strip = useStripPhase(conversationId, running, all);
   // A shared line has no row to fold away: when all but one have ended, that one's name takes its place.
   const lines = useLeavingRows(null, running, jobKey, !overScene);
@@ -77,6 +78,12 @@ function jobKey(job: JobProgress): string {
 
 function isRunning(job: JobProgress): boolean {
   return !job.finishedAt && !job.stopped;
+}
+
+/** Those running, for every view of a conversation, any that have stopped getting anywhere first. */
+function runningOf(all: readonly JobProgress[]): JobProgress[] {
+  const now = Date.now();
+  return troubleFirst(all.filter(isRunning), (job) => isInTrouble(job, now));
 }
 
 /** How long a finished job's full sheets stay before the strip folds away. */
@@ -135,7 +142,7 @@ function useStripPhase(conversationId: string, running: JobProgress[], all: JobP
  */
 export function useLiveJobs(conversationId: string | undefined): JobProgress[] {
   const all = useConversationJobs(conversationId);
-  return useMemo(() => all.filter(isRunning), [all]);
+  return useMemo(() => runningOf(all), [all]);
 }
 
 /** Every job the server lists for this conversation, ended ones included. */

@@ -5,6 +5,7 @@ import { requireTrustedOrigin } from '@/middleware/trusted-origin.js';
 import { reapIdleSessions } from '@/services/sessions/idle-session-reaper.js';
 import { createLogger } from '@/services/infrastructure/logger.js';
 import type { ActiveConversationRegistry, ActiveConversation } from '@/services/process/active-conversation-registry.js';
+import { ConversationService } from '@/services/sessions/conversation-service.js';
 import type { SessionInfoService } from '@/services/sessions/session-info-service.js';
 import { getEventStorage } from '@/harness/event-message-reader.js';
 import type { SqliteEventStorageAdapter } from '@/harness/sqlite-event-storage.js';
@@ -13,7 +14,10 @@ import type { PendingWork } from '@/harness/derive-pending-work.js';
 import { deriveScheduledWakeup } from '@liggi/agent-ui-harness/protocol';
 import { foldDecisions, isOpenDecision } from '@/types/decisions.js';
 import { conversationContextUse } from '@/services/sessions/context-compaction.js';
+import { readTurnWait } from '@/services/sessions/turn-wait.js';
 import { projectNeedsYou, projectWorkerTasks, projectWorkerWaits, projectWorkingOn, type NeedsYouItem } from '@/services/sessions/project-needs-you.js';
+import { __resetReconcilerCachesForTests, readProjectProgress } from '@/services/sessions/project-reconciler.js';
+import type { ProjectProgressSignal } from '@/types/project-progress.js';
 
 interface SessionStatusRoutesDeps {
   activeConversationRegistry: ActiveConversationRegistry;
@@ -44,6 +48,8 @@ interface SessionStatusInfo {
   pendingWork: PendingWork | null;
   /** When pendingWork is a scheduled wake-up: when it fires, epoch ms. */
   wakeAt?: number | null;
+  /** What the running turn is waiting on, held open by a command or timer it started. Shown as waiting, not working. */
+  turnWait?: string | null;
   /**
    * A context compaction is in flight. Event-log derived; absent on
    * registry-only answers.
@@ -64,6 +70,8 @@ interface SessionStatusInfo {
   workerTasks?: Record<string, string> | null;
   /** On a coordinator: what each of its workers declared it is waiting on, while it still is. */
   workerWaits?: Record<string, string> | null;
+  /** On a coordinator: runtime-grounded at-a-glance progress signal (working / waiting / needs_you / stalled / paused / finished / idle). */
+  projectProgress?: ProjectProgressSignal | null;
   /** Context size now, from the event log; null when it is not known (as after a Codex compaction). */
   contextTokens?: number | null;
   /** The context size at which the session is compacted: what `contextTokens` fills towards. */
@@ -150,6 +158,7 @@ interface CachedEventStatus {
   lastActivityAt: string | null;
   pendingWork: PendingWork | null;
   wakeAt: number | null;
+  turnWait: string | null;
   compacting: boolean;
   failure: RunFailure | null;
   awaitingAnswer: boolean;
@@ -161,6 +170,7 @@ const eventStatusCache = new Map<string, CachedEventStatus>();
 /** Test seam: the cache is module-level and outlives individual routers. */
 export function __resetStatusCachesForTests(): void {
   eventStatusCache.clear();
+  __resetReconcilerCachesForTests();
 }
 
 /** The icon's context level is decoration: a session whose size cannot be read still gets its status. */
@@ -201,6 +211,7 @@ function deriveCached(
       : null,
     pendingWork: derived.pendingWork,
     wakeAt: derived.pendingWork === 'scheduled_wakeup' ? deriveScheduledWakeup(events)?.expectedAt ?? null : null,
+    turnWait: derived.status === 'ongoing' ? readTurnWait(conversationId, events) : null,
     compacting: derived.compacting,
     failure: derived.failure,
     awaitingAnswer: derived.status === 'ongoing'
@@ -243,6 +254,12 @@ export function createSessionStatusRoutes(deps: SessionStatusRoutesDeps): Router
     let ids: string[];
     if (requestedIds !== null) {
       ids = requestedIds;
+      // A worker's change can move its project's progress: a page that heard of
+      // one asks for both, without having to know whose worker it is.
+      if (String(req.query.withProject) === 'true') {
+        const projects = requestedIds.map((id) => ConversationService.getInstance().getConversation(id)?.pickedUpFrom);
+        ids = [...new Set([...requestedIds, ...projects.filter(isUnifiedConversationId)])];
+      }
     } else {
       const live = new Set<string>();
       for (const ac of activeConversationRegistry.getAll()) {
@@ -269,6 +286,7 @@ export function createSessionStatusRoutes(deps: SessionStatusRoutesDeps): Router
         lastActivityAt: derived?.lastActivityAt ?? registryEntry?.run?.startedAt ?? null,
         pendingWork: derived?.pendingWork ?? null,
         wakeAt: derived?.wakeAt ?? null,
+        turnWait: derived?.turnWait ?? null,
         compacting: derived?.compacting ?? false,
         failure: derived?.failure ?? null,
         awaitingAnswer: derived?.awaitingAnswer ?? false,
@@ -306,6 +324,7 @@ export function createSessionStatusRoutes(deps: SessionStatusRoutesDeps): Router
           responseSessions[conversationId].workingOn = projectWorkingOn(conversationId);
           responseSessions[conversationId].workerTasks = projectWorkerTasks(conversationId);
           responseSessions[conversationId].workerWaits = projectWorkerWaits(conversationId);
+          responseSessions[conversationId].projectProgress = readProjectProgress(conversationId);
         }
       } catch (err) {
         logger.warn('failed to read whether a project needs the user', {

@@ -20,23 +20,35 @@ export const TIGHT = 400;
 export const LOW = 285;
 /** A letter this tall has its buttons under it, beside whoever is speaking. */
 const SIDE_TOOLS = 260;
-/** The most of what the user sent that shows at once. */
+/** The most of what the user sent that shows at once: this, or half the picture where that is more. */
 const MOST_SENT = 180;
 /** From it to the reply box, and at least that to the top of the picture. */
-const MARGIN = 8;
+export const MARGIN = 8;
 const PAN_MS = 305;
+/** Left clear round a question and whoever asks it, where there is room for more of the letter. */
+const ROUND = 32;
+
+/** What opens over the field to reply in: three rows and what is round them (quick-replies.css). */
+const CHOICES = 143;
+
+/** How far the picture has been brought down from the top of the view, for a question that needs more room over whoever asks it than the picture has. */
+export const skyOf = (view: HTMLElement): number => parseFloat(view.style.getPropertyValue('--talk-sky')) || 0;
 
 /**
  * The most the words may take up, clear of the speaker from head to foot, the letter's point and buttons, and a short question under it.
  * `long` is a letter that takes what room there is, for a question or because the user made it taller. Only then does it go over a speaker who is too far up the picture to stand under it.
+ * `paper` is a question on the letter, which has the picture brought down for it rather than go over whoever asks.
  * `sent` is how tall what the user sent is, with what is being done about it. Over a phone's keyboard that comes before keeping clear of the speaker, or it would be cut.
  */
-export function roomFor(room: number, host: Spot, phase: Phase, { long, tall, aside, sent }: { long: boolean; tall: boolean; aside: boolean; sent: number }): number {
+export function roomFor(room: number, host: Spot, phase: Phase, { long, tall, paper, aside, sent, choosing }: { long: boolean; tall: boolean; paper: boolean; aside: boolean; sent: number; choosing?: boolean }): number {
   const voice = phase === 'voice', tools = room < LOW || (voice && long) ? 0 : TOOLS;
-  const clear = room - host.height - AIR - (voice ? tools + (long ? 30 : 47) + (aside ? 78 : 0) : 34);
+  const clear = room - host.height - AIR - (voice ? tools + (long ? 30 : 47) + (aside ? 78 : 0) + (paper && !tall && room >= TIGHT ? ROUND : 0) : 34);
+  // With a reply menu the space above the picture is available, as with a question.
+  if (choosing) return clamp(clear, 42, 464);
   // The picture has a top, and they can be no lower in the view than they are from it.
-  const sky = !tall ? host.top - host.height - AIR - tools - 21 : room;
-  if (!voice) return Math.max(42, Math.min(clear, MOST_SENT), Math.min(sent, room - 2 * MARGIN, MOST_SENT));
+  const sky = !tall && !paper ? host.top - host.height - AIR - tools - 21 : room;
+  const most = Math.max(MOST_SENT, room / 2);
+  if (!voice) return Math.floor(Math.max(42, Math.min(clear, most), Math.min(sent, room - 2 * MARGIN, most)));
   return Math.max(42, Math.min(clear, sky, long ? room : Math.min(464, room * 0.6)));
 }
 
@@ -45,7 +57,7 @@ export function roomFor(room: number, host: Spot, phase: Phase, { long, tall, as
  * moved to make room once, when there is something to read. After that the words keep still, and only their point
  * follows the speaker about. The user's own hand on the picture wins, and it goes back when the words are put away.
  */
-export function useAnchor({ host, frame, scroller, phase, box, still }: Room & { phase: Phase; box: RefObject<HTMLDivElement | null>; still: boolean }): () => void {
+export function useAnchor({ host, frame, scroller, phase, paper, box, still }: Room & { phase: Phase; paper: boolean; box: RefObject<HTMLDivElement | null>; still: boolean }): () => void {
   const held = useRef<{ top: number; left: number; width: number; byHand: boolean; /** Where the speaker's feet are in the view while there is something to read. */ feet?: number; pan?: { at: number; from: number } } | null>(null);
   const frameId = useRef(0), again = useRef<() => void>(() => {});
   useLayoutEffect(() => {
@@ -63,6 +75,8 @@ export function useAnchor({ host, frame, scroller, phase, box, still }: Room & {
       held.current = null;
       if (last && !last.byHand) view.scrollTo({ top: last.top, left: last.left, behavior: still ? 'auto' : 'smooth' });
       view.style.removeProperty('--talk-room');
+      view.style.removeProperty('--talk-sky');
+      view.removeAttribute('data-sky');
     };
   }, [scroller, still]);
 
@@ -73,17 +87,22 @@ export function useAnchor({ host, frame, scroller, phase, box, still }: Room & {
     if (camera.width !== view.clientWidth) Object.assign(camera, { top: view.scrollTop, left: view.scrollLeft, width: view.clientWidth, feet: undefined });
     const outbox = scene.querySelector<HTMLElement>('.talk-outbox');
     const room = scene.clientHeight - (outbox ? outbox.offsetHeight + 12 : 0), height = it.offsetHeight;
-    const voice = phase === 'voice', tall = it.hasAttribute('data-expanded');
+    const quick = it.hasAttribute('data-quick');
+    const voice = phase === 'voice', tall = it.hasAttribute('data-expanded') || (quick && room < TIGHT);
     const asked = scene.querySelector<HTMLElement>('.talk-asked')?.offsetHeight ?? 0;
-    const tools = room < LOW || tall ? 0 : TOOLS;
-    const highest = host.height + 6 + (voice ? height + AIR + tools + 6 : 0);
+    const tools = room < LOW || tall || it.hasAttribute('data-typing') ? 0 : TOOLS;
+    const replies = voice && room >= TIGHT && it.querySelector('.letter-reply') !== null;
+    // With room kept for the choices from the start, the field stays where it is when they open.
+    const highest = Math.ceil(host.height + 6 + (voice ? height + (replies && !quick ? CHOICES : 0) + AIR + tools + 6 : 0));
     const lowest = room - (voice ? asked + (tall ? 8 : 24) : height + AIR + 10);
     view.style.setProperty('--talk-room', `${height + host.height + 100}px`);
     if (!voice) { camera.feet = undefined; camera.pan = undefined; }
-    const feet = clamp(camera.feet ?? host.top - view.scrollTop, Math.min(highest, lowest), lowest);
+    const kept = paper && camera.feet !== undefined ? Math.min(camera.feet, Math.max(highest, host.top)) : camera.feet;
+    const feet = clamp(kept ?? host.top - view.scrollTop, Math.min(highest, lowest), lowest);
     if (!camera.byHand) {
-      const to = Math.max(0, host.top - feet);
-      if (!still && voice && camera.feet === undefined && Math.abs(to - view.scrollTop) > 8) camera.pan = { at: performance.now(), from: view.scrollTop };
+      // Under nothing is sky: what a question needs over the top of the picture.
+      const to = (paper || quick || replies) && voice ? host.top - feet : Math.max(0, host.top - feet), now = view.scrollTop - skyOf(view);
+      if (!still && voice && camera.feet === undefined && Math.abs(to - now) > 8) camera.pan = { at: performance.now(), from: now };
       let top = to;
       if (camera.pan) {
         const gone = (performance.now() - camera.pan.at) / PAN_MS;
@@ -94,24 +113,31 @@ export function useAnchor({ host, frame, scroller, phase, box, still }: Room & {
           frameId.current = requestAnimationFrame(() => again.current());
         }
       }
-      if (Math.abs(top - view.scrollTop) > 0.51) view.scrollTop = top;
+      const sky = Math.max(0, -top);
+      if (Math.abs(sky - skyOf(view)) > 0.51) {
+        view.style.setProperty('--talk-sky', `${sky}px`);
+        view.toggleAttribute('data-sky', sky > 0);
+      }
+      if (Math.abs(Math.max(0, top) - view.scrollTop) > 0.51) view.scrollTop = Math.max(0, top);
       const x = host.left - view.scrollLeft;
       if (x < 30 || x > view.clientWidth - 30) view.scrollLeft = host.left - view.clientWidth / 2;
       if (voice) camera.feet = Math.round(feet);
     }
-    const y = host.top - view.scrollTop, x = host.left - view.scrollLeft - it.offsetLeft, moving = camera.pan !== undefined && !camera.byHand;
+    // The picture scrolls by whole pixels and whoever is speaking sways by less, which would shake the words.
+    const at = host.top + skyOf(view) - view.scrollTop, y = !camera.byHand && camera.feet !== undefined && Math.abs(at - camera.feet) < 1 ? camera.feet : at;
+    const x = host.left - view.scrollLeft - it.offsetLeft, moving = camera.pan !== undefined && !camera.byHand;
     const over = voice ? y - host.height - AIR - height : y + AIR;
     // A taller letter comes to here exactly when they stand under it, and stays there when they are still on their way.
     const highestTop = tall ? 13 : tools + 6;
     const top = !voice ? room - height - MARGIN : moving ? over : clamp(over, highestTop, Math.max(highestTop, room - height - 9));
-    it.toggleAttribute('data-side-tools', voice && (tall || height >= SIDE_TOOLS));
+    it.toggleAttribute('data-side-tools', voice && (tall || (!quick && height >= SIDE_TOOLS)));
     // The buttons are on the other side from whoever is speaking, and don't change over for a step or two.
     it.toggleAttribute('data-tools-right', voice && x < (it.hasAttribute('data-tools-right') ? it.offsetWidth - 136 : 136));
     it.style.clipPath = moving ? `inset(${-top}px -8rem ${top + height - room}px)` : '';
     it.style.top = `${Math.round(top)}px`;
     it.style.setProperty('--tail', `${Math.round(clamp(x, 26, it.offsetWidth - 26))}px`);
     it.toggleAttribute('data-detached', Math.abs(top - over) > 16 || x < -2 || x > it.offsetWidth + 2);
-  }, [host, scroller, box, frame, phase, still]);
+  }, [host, scroller, box, frame, phase, paper, still]);
   useLayoutEffect(() => { again.current = place; }, [place]);
   return place;
 }
@@ -152,7 +178,7 @@ export function Post({ moon, host, frame, scroller }: Room & { moon: boolean }):
       g.clearRect(0, 0, scene.clientWidth, scene.clientHeight);
       if (!host || t > GONE) return;
       const scale = clamp(host.height / 32, 1.15, 2.15), sy = scene.clientHeight - 41;
-      const tx = host.left - view.scrollLeft + 11 * scale, ty = host.top - view.scrollTop - 15 * scale;
+      const tx = host.left - view.scrollLeft + 11 * scale, ty = host.top + skyOf(view) - view.scrollTop - 15 * scale;
       const along = (u: number): [number, number] => {
         const e = 1 - (1 - u) ** 1.3, arc = Math.sin(Math.PI * e);
         return [sx + (tx - sx) * e + arc * 40, sy + (ty - sy) * e - arc * 38];

@@ -19,7 +19,7 @@ import { stripContextRestore, stripPreamble } from '../../types/worker-events.js
  * A part of an input starts at one of these headers, at the start of a line after a
  * blank one. `Automatic quick answer` is kept for history written before 2026-09-26.
  */
-const ITEM_HEADER = /\n\n(?=\[(?:From |Report from worker |Question from worker |Automatic quick answer|Orientation review))/;
+export const ITEM_HEADER = /\n\n(?=\[(?:From |Report from worker |Question from worker |Automatic quick answer|Orientation review))/;
 
 /** The user's own words in one delivered input, or null when none of it is theirs. */
 export function humanTextOfInput(text: string, userName: string): string | null {
@@ -52,6 +52,15 @@ export function humanTextOfInput(text: string, userName: string): string | null 
     parts.push(part);
   }
   return parts.length > 0 ? parts.join('\n\n') : null;
+}
+
+/**
+ * What stands for a message the user sent with files or images and no words. Null
+ * when there were words: then it is `humanTextOfInput` that says whose they were.
+ */
+export function attachmentOnlyInput(text: string, attachments: number): string | null {
+  if (attachments === 0 || stripPreamble(stripContextRestore(text.trim()).trim()).trim()) return null;
+  return `[${attachments === 1 ? 'An attachment' : `${attachments} attachments`} with no text]`;
 }
 
 /**

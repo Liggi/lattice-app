@@ -7,16 +7,18 @@ import {
 import { supersededModelRefusal } from '../../src/constants/superseded-models.js';
 
 describe('claude-models registry', () => {
-  it('holds the twelve known model ids', () => {
+  it('holds the fourteen known model ids', () => {
     expect(CLAUDE_MODELS.map((m) => m.id)).toEqual([
       'claude-fable-5-2',
       'claude-fable-5-1',
       'claude-fable-5',
+      'claude-opus-5-6',
       'claude-opus-5-5',
       'claude-opus-5',
       'claude-opus-4-8',
       'claude-opus-4-7',
       'claude-opus-4-6',
+      'claude-sonnet-5-6',
       'claude-sonnet-5-5',
       'claude-sonnet-5',
       'claude-sonnet-4-5-20250929',
@@ -50,8 +52,13 @@ describe('claude-models registry', () => {
     }
   });
 
-  it('puts only Fable 5.1 and Sonnet 5 under Other in the built-in list', () => {
-    expect(CLAUDE_MODELS.filter((m) => m.other).map((m) => m.id)).toEqual(['claude-fable-5-1', 'claude-sonnet-5']);
+  it('puts the previous Fable, Opus and Sonnets under Other in the built-in list', () => {
+    expect(CLAUDE_MODELS.filter((m) => m.other).map((m) => m.id)).toEqual([
+      'claude-fable-5-1',
+      'claude-opus-5-5',
+      'claude-sonnet-5-5',
+      'claude-sonnet-5',
+    ]);
   });
 
   it('uses version-explicit labels for models with siblings', () => {

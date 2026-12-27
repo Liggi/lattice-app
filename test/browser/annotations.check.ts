@@ -2,7 +2,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Page } from '@playwright/test';
-import { test, expect, worlds, type Lattice } from './lattice';
+import { goToView, test, expect, worlds, type Lattice } from './lattice';
 
 const REPLY = 'On Sunday high water is at 13:20, so start by ten.\n\nThe stepping stones stay dry until noon.\n\nOn Monday high water is at 14:05, which leaves an hour more.';
 const QUOTE = 'high water is at';
@@ -43,10 +43,6 @@ async function open(lattice: Lattice, page: Page, world: string, folder: string,
   await expect(host).toHaveCount(1);
   /** Whether the words over the scene were open on going to Chat, and will be on coming back. */
   let leftOpen = false;
-  const look = async (name: string): Promise<void> => {
-    if (isMobile) await page.getByTestId('look-switch-phone').click();
-    else await page.getByTestId('look-switch').getByRole('button', { name }).click();
-  };
   /** The letter has unfolded, and the picture has made room for it. */
   const settled = async (): Promise<void> => {
     let last = '';
@@ -72,12 +68,12 @@ async function open(lattice: Lattice, page: Page, world: string, folder: string,
         await talk.getByRole('button', { name: where === 'chat' ? 'Open in Chat' : 'Put away' }).click();
       }
       if (where === 'chat') {
-        if (await host.count()) await look('Chat');
+        if (await host.count()) await goToView(page, 'Transcript');
         await expect(page.locator('[data-testid=scene]')).toHaveCount(0);
         return;
       }
       if (!await host.count()) {
-        await look(world === 'moon' ? 'Moon' : 'Harbour');
+        await goToView(page, world === 'moon' ? 'Moon' : 'Harbour');
         await expect(host).toHaveCount(1);
         if (leftOpen) {
           await expect(talk).toBeVisible();

@@ -6,7 +6,11 @@
    give keyboard focus and worker cards the area above the dock. */
 .scene-view { position: absolute; inset: 0 0 calc(-1 * var(--dock-height)) 0; scroll-padding-bottom: var(--dock-height); overflow: auto; overscroll-behavior: none; touch-action: manipulation; scrollbar-width: none; }
 .scene-view::-webkit-scrollbar { display: none; }
-.scene-ground { position: relative; overflow: hidden; box-sizing: content-box; background: #0d1229; }
+.scene-ground { position: relative; top: var(--talk-sky, 0px); overflow: hidden; box-sizing: content-box; background: #0d1229; }
+/* Brought down to make room for a question over whoever asks it, by Letter.tsx. It goes back up by itself. */
+.scene-view[data-sky] { background: var(--scene-sky, #10122b); }
+.scene-view[data-sky] .scene-ground { -webkit-mask-image: linear-gradient(transparent, #000 62px); mask-image: linear-gradient(transparent, #000 62px); }
+@media (prefers-reduced-motion: no-preference) { .scene:not(:has(.talk)) .scene-ground { transition: top .28s ease-out; } }
 .scene-picture::after { content: ''; position: absolute; inset: auto 0 0; height: 36px; background: linear-gradient(transparent, #0d1229); }
 .scene-picture { position: absolute; inset: 0; }
 /* The camp, for as long as it takes the project it has become to come up behind it. */
@@ -52,21 +56,6 @@
 .scene-jobs { display: grid; grid-auto-rows: max-content; gap: 3px; }
 .scene-doing { display: flex; gap: 6px; }
 .scene-doing canvas { flex: none; width: 15px; height: 15px; margin-top: 1px; image-rendering: pixelated; }
-.scene-doing b { font-weight: 550; }
-/* Low and wide, for a phone held sideways: the jobs and the chat go beside the words. */
-.scene-card[data-layout='low'] .scene-body:has(> .scene-who) { grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; align-content: safe center; }
-.scene-card[data-layout='low'] .scene-who ~ * { grid-column: 1; }
-.scene-card[data-layout='low'] .scene-body:not(:has(> .scene-jobs)) > .scene-who { grid-column: 1 / -1; }
-.scene-card[data-layout='low'] .scene-who ~ .scene-jobs { grid-column: 2; grid-row: 1 / span 4; align-self: center; width: 230px; }
-.scene-card[data-layout='low'] .scene-does { grid-column: 2; }
-.scene-card[data-layout='low'] .scene-jobs + .scene-does { grid-column: 1; }
-/* On the smallest phones, a card with a job has the chat beside what the worker is doing. */
-.scene-card[data-layout='tight'] .scene-body:has(> .scene-who ~ .scene-jobs) { grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; }
-.scene-card[data-layout='tight'] .scene-who:has(~ .scene-jobs) { grid-column: 1 / -1; }
-.scene-card[data-layout='tight'] .scene-who ~ .scene-jobs { grid-column: 1 / -1; order: 2; }
-.scene-card[data-layout='tight'] .scene-body:has(> .scene-jobs) > span { grid-column: 1; }
-.scene-card[data-layout='tight'] .scene-jobs + .scene-does { grid-column: 2; order: 1; }
-
 .scene-note { position: absolute; z-index: 14; padding: 6px 11px; border: 1px solid #fff2e02e; border-radius: 9px; background: #131424e8; color: #fbf7ef; font-size: 13px; line-height: 1.3; }
 .scene .scene-project { position: absolute; z-index: 14; left: 50%; bottom: 10px; transform: translateX(-50%); display: flex; align-items: center; gap: 9px; height: 44px; padding: 0 18px 0 15px; border-radius: 22px; box-shadow: inset 0 0 0 1px #ffffff36, 0 3px 12px #1010204f; background: #111321e0; color: #fffbf6; font-size: 14px; font-weight: 500; line-height: 1; white-space: nowrap; }
 .scene .scene-project:is(:hover, [data-state='open']) { background: #262842; }
@@ -143,8 +132,8 @@ button.scene-more:hover { background: #262842; }
 
 /* Hold the inset still as a long draft scrolls. Keep room above the
    controls on a phone, including when the keyboard shrinks the view. */
-.scene + .lattice-chat-footer .cm-editor { padding-top: 12px; }
-.scene + .lattice-chat-footer .cm-content { padding-top: 0; }
+.scene + .lattice-chat-footer .cm-editor { padding-block: var(--composer-text-top, 12px) calc(12px - var(--composer-text-top, 12px)); }
+.scene + .lattice-chat-footer .cm-content { padding-block: 0 4px; }
 .scene + .lattice-chat-footer .cm-scroller { max-height: clamp(50px, 50dvh - 133px, 186px); }
 
 /* One job needs only the width of its name and count, and a long name wraps.
@@ -195,7 +184,6 @@ button.scene-more:hover { background: #262842; }
   .scene + .lattice-chat-footer .motion-strip button:hover { background: #242740; }
 }
 .scene + .lattice-chat-footer .motion-strip .motion-row .job-sheets svg { width: 32px; height: 28px; }
-.scene + .lattice-chat-footer .motion-strip [data-testid='job-count'] { margin-left: 12px; }
 .jobs-pill { position: relative; height: 44px; margin-bottom: 8px; }
 .jobs-pill__glass { display: flex; flex-direction: column; }
 .scene + .lattice-chat-footer .motion-strip .jobs-pill__line {

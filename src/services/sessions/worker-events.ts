@@ -13,6 +13,7 @@ import { appendProjectNote, readProjectState } from './project-state.js';
 import { getEvent, seqsOfTypes } from '../../session-history/repository.js';
 import { DatabaseProvider } from '../infrastructure/database-provider.js';
 import { cachedFold } from './fold-cache.js';
+import { prepared } from '../../utils/prepared.js';
 import {
   WORKER_EVENT_TYPES,
   foldWorkerHistory,
@@ -88,6 +89,13 @@ export function foldedWorkerStates(coordinatorConversationId: string): WorkerSta
 }
 
 /**
+ * When each worker last wrote output, as of the newest event in its log: it is
+ * asked for every worker a project ever had each time a page reads statuses,
+ * and the finished ones no longer write.
+ */
+const latestOutput = new WeakMap<Database.Database, Map<string, { seq: number; at: number | null }>>();
+
+/**
  * Whether the worker has written any output of its own after `since`: a turn it
  * ran, whoever or whatever started it. A background subagent's output lands in
  * the same log with `parentToolUseId` set and does not count: it is the work a
@@ -95,11 +103,30 @@ export function foldedWorkerStates(coordinatorConversationId: string): WorkerSta
  * cleared that wait to Reported while the lookups ran (2026-09-29).
  */
 export function workerOutputSince(worker: string, since: number, db: Database.Database = DatabaseProvider.getInstance().getDb()): boolean {
-  const latest = db.prepare(
-    `SELECT timestamp FROM harness_events WHERE session_id = ? AND type = 'content'
-       AND json_extract(data, '$.parentToolUseId') IS NULL ORDER BY seq DESC LIMIT 1`,
-  ).get(worker) as { timestamp: number } | undefined;
-  return latest !== undefined && latest.timestamp > since;
+  let byWorker = latestOutput.get(db);
+  if (!byWorker) latestOutput.set(db, byWorker = new Map<string, { seq: number; at: number | null }>());
+  let latest = byWorker.get(worker);
+  // Written since already, and nothing newer can undo that.
+  if (latest?.at && latest.at > since) return true;
+  const newest = prepared(db, 'SELECT seq FROM harness_events WHERE session_id = ? ORDER BY seq DESC LIMIT 1')
+    .get(worker) as { seq: number } | undefined;
+  if (!newest) return false;
+  if (latest?.seq !== newest.seq) {
+    const row = prepared(db,
+      `SELECT timestamp FROM harness_events WHERE session_id = ? AND type = 'content'
+         AND seq > ? AND json_extract(data, '$.parentToolUseId') IS NULL ORDER BY seq DESC LIMIT 1`,
+    ).get(worker, latest?.seq ?? 0) as { timestamp: number } | undefined;
+    // Only what was added is looked through: a worker's background subagents can write for an hour with none of it its own.
+    byWorker.set(worker, latest = { seq: newest.seq, at: row?.timestamp ?? latest?.at ?? null });
+  }
+  return latest.at !== null && latest.at > since;
+}
+
+/** Seq of each worker's latest report or question in the coordinator's log. A worker that has written neither is absent. */
+export function latestWorkerEventSeqs(coordinator: string): Map<string, number> {
+  return cachedFold('latestWorkerEventSeqs', coordinator, WORKER_EVENT_TYPES, (events) => new Map(events
+    .filter((event) => event.type === 'worker:reported' || event.type === 'worker:asked')
+    .map((event) => [(event.data as WorkerReportedData).worker, event.seq])));
 }
 
 /** The text of the worker's latest `worker:reported` event in the coordinator's log, or null when it has none. */

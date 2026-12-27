@@ -21,6 +21,7 @@ import React, { type JSX, useRef, useState } from 'react';
 import { useSheet } from '@liggi/agent-ui-toolkit';
 import type { ProfileRoster, SessionReference, WorkerCardState } from '@/types/worker-events';
 import type { ProjectState } from '@/types/project-state';
+import { ProjectDecisions } from '../Decision/Collection/DecisionCollection';
 import { StateOfPlaySection } from './StateOfPlaySection';
 import type { ShownDecision } from '@/types/decisions';
 import type { HeldReply } from '@/types/held-replies';
@@ -43,7 +44,7 @@ interface CoordinatorPanelProps {
   /** Names for the other sessions the wait lines mention by id. */
   sessionReferences?: Record<string, SessionReference>;
   /** The coordinator's latest question card once shown: a Your calls row. */
-  latestDecision?: ShownDecision | null;
+  decisions?: readonly ShownDecision[];
   /** Replies held in the panel before they go. */
   heldReplies?: ReadonlyMap<string, HeldReply>;
   /** When the user last replied about each thread and card. */
@@ -101,7 +102,7 @@ function PhoneSheet({ title, onClose, children }: { title?: string | null; onClo
   );
 }
 
-export function CoordinatorPanel({ isOpen, onClose, workers, project, profile, coordinatorRunning, onOpenWorker, onOpenJob, coordinatorId, sessionReferences, latestDecision, heldReplies, repliedAt, outputs, title }: CoordinatorPanelProps): JSX.Element | null {
+export function CoordinatorPanel({ isOpen, onClose, workers, project, profile, coordinatorRunning, onOpenWorker, onOpenJob, coordinatorId, sessionReferences, decisions, heldReplies, repliedAt, outputs, title }: CoordinatorPanelProps): JSX.Element | null {
   // The worker whose name is under the pointer in a wait line, lit in the list.
   const [pointedWorker, setPointedWorker] = useState<string | null>(null);
   useWatchWorkers(coordinatorId ?? null, isOpen && workers.some((worker) => worker.phase === 'working'));
@@ -110,6 +111,7 @@ export function CoordinatorPanel({ isOpen, onClose, workers, project, profile, c
 
   const content = (
     <div className={`flex flex-col gap-7 px-3 py-5 ${pointedWorker ? 'ref-spotlight' : ''}`}>
+      {coordinatorId && <ProjectDecisions project={coordinatorId} />}
       <StateOfPlaySection
         project={project}
         profile={profile}
@@ -120,7 +122,7 @@ export function CoordinatorPanel({ isOpen, onClose, workers, project, profile, c
         onOpenJob={onOpenJob}
         waitContext={waitContext}
         pointedWorker={pointedWorker}
-        latestDecision={latestDecision}
+        decisions={decisions}
         heldReplies={heldReplies}
         repliedAt={repliedAt}
         outputs={outputs}

@@ -25,7 +25,9 @@
  * so the agent can find out why and restart it or mark it as failed. Jobs only shows how
  * work is going, so a failure nobody was told about sat there unread. A
  * failure its session already reran, within a minute of it ending, is left
- * alone: the worker has it in hand.
+ * alone: the worker has it in hand. One a worker left running in the
+ * background is the worker's own to hear of (`job-ended-notice.ts`), and gets
+ * the line only when the worker can't be woken to hear it.
  *
  * Left alone: finished and stopped jobs (they are not stuck, they ended), jobs
  * of a worker archived out of a live project (its coordinator is done with
@@ -42,15 +44,17 @@ import { endedAt, type JobProgress } from './job-progress.js';
 import { processAlive } from './job-count.js';
 import { jobWatch } from './job-watch.js';
 import { readProjectState } from './project-state.js';
-import { drainInbox, enqueueInboxItem, hasUnreadInboxItems } from './session-inbox.js';
+import { readSessionPauseState } from './auto-drain-guard.js';
+import { drainInbox, enqueueInboxItem, hasUnreadInboxItems, isRetryCircuitOpen, unreadInboxItems } from './session-inbox.js';
 import { ACTIVE_WINDOW_MS, activeCoordinators, alreadyQueued, isArchived, readLiveness } from './wait-watch.js';
 import { readWorkerStates } from './worker-events.js';
 import { readWorkerRuntime } from './worker-runtime.js';
 import type { WorkerState } from '../../types/worker-events.js';
+import { SERVER_SENDER } from '../../types/inbox.js';
 
 const logger = createLogger('JobStallWatch');
 
-const SENDER = 'the server';
+const SENDER = SERVER_SENDER;
 
 /** A job that last moved longer ago than this is not reported: its stall is old news. */
 const STALE_STALL_MS = 24 * 60 * 60_000;
@@ -75,10 +79,10 @@ export function jobStallLine(job: JobProgress, owner: JobOwner, now: number): st
 /** A failure retried within this long of ending was taken over by its session; the pass runs every minute. */
 const RETRY_LEAD_MS = 60_000;
 
-/** Failed under `lattice run`, not ended by the server or a Stop, and not already rerun by its session. Exported for tests. */
-export function unhandledFailures(jobs: JobProgress[], now: number): JobProgress[] {
+/** Failed under `lattice run`, not ended by the server or a Stop, not already rerun by its session, and not one its session is messaged about unless `withBackground`. Exported for tests. */
+export function unhandledFailures(jobs: JobProgress[], now: number, withBackground = false): JobProgress[] {
   return jobs.filter((job) => {
-    if (job.abandoned || job.exitCode === undefined || job.exitCode === 0 || job.stopped === undefined) return false;
+    if ((job.background !== undefined && !withBackground) || job.abandoned || job.exitCode === undefined || job.exitCode === 0 || job.stopped === undefined) return false;
     const ended = endedAt(job) ?? job.reportedAt;
     if (now - ended >= STALE_STALL_MS) return false;
     return !jobs.some((other) => other !== job && other.session === job.session
@@ -91,15 +95,24 @@ export function unhandledFailures(jobs: JobProgress[], now: number): JobProgress
  * When the server last told a coordinator that this run of a job stalled,
  * could not be read or failed: what Jobs shows as "Agent notified". Null
  * when it has not.
+ *
+ * Each prefix is a range of delivery ids (';' is the character after ':'), so
+ * the index answers it. As LIKE it read all 41,628 inbox rows, about 12ms for
+ * every failed or stalled job on every /api/jobs request: with two jobs
+ * reporting and pages open that froze a busy server for a third of the time.
  */
 export function jobNoticeAt(session: string, label: string, since: number): number | null {
-  const esc = (text: string) => text.replace(/[\\%_]/g, (c) => `\\${c}`);
-  const tail = `${esc(session)}:${esc(label)}:%`;
-  const row = DatabaseProvider.getInstance().getDb().prepare(
+  const lookup = DatabaseProvider.getInstance().getDb().prepare(
     `SELECT MAX(created_at) AS at FROM session_inbox
-      WHERE created_at >= ? AND (delivery_id LIKE ? ESCAPE '\\' OR delivery_id LIKE ? ESCAPE '\\' OR delivery_id LIKE ? ESCAPE '\\')`,
-  ).get(new Date(since).toISOString(), `job-stall:${tail}`, `job-unreadable:${tail}`, `job-failed:${tail}`) as { at: string | null } | undefined;
-  return row?.at ? Date.parse(row.at) : null;
+      WHERE delivery_id >= ? AND delivery_id < ? AND created_at >= ?`,
+  );
+  const from = new Date(since).toISOString();
+  const times = ['job-stall', 'job-unreadable', 'job-failed'].flatMap((kind) => {
+    const prefix = `${kind}:${session}:${label}`;
+    const { at } = lookup.get(`${prefix}:`, `${prefix};`, from) as { at: string | null };
+    return at ? [Date.parse(at)] : [];
+  });
+  return times.length > 0 ? Math.max(...times) : null;
 }
 
 /** " (it usually moves every 7 min)", from the measured moves. */
@@ -116,6 +129,19 @@ export function jobAbandonedLine(job: JobProgress, worker: string, task: string)
   return `"${job.label}" left Running at ${count(job.done)} of ${count(job.total)}: ${worker} (${task}) ended its turn ` +
     'without finishing it, with nothing running or armed, no wait declared and no process of the job\'s running, so the server marked it stopped. ' +
     'If the job should go on, send the worker something.';
+}
+
+/**
+ * Whether a worker's background job failed with nobody to hear of it: the
+ * message is unread, and the worker was stopped or paused, or keeps failing, so
+ * nothing will wake it. What went down with a worker that was stopped is no failure.
+ */
+function isUnheard(job: JobProgress): boolean {
+  if (job.stopped?.startsWith('Stopped by ')) return false;
+  const id = `job-ended:${job.session}:${job.label}:${job.startedAt}`;
+  if (!unreadInboxItems(job.session).some((row) => row.delivery_id === id)) return false;
+  const { manuallyStopped, userPaused } = readSessionPauseState(job.session);
+  return manuallyStopped || userPaused || isRetryCircuitOpen(job.session);
 }
 
 /** Injection seams for tests. */
@@ -189,7 +215,8 @@ export async function checkJobStalls(coordinator: string, now: number = Date.now
     }
 
     const live = running.filter((job) => !left.has(job) && needsLook(job, now) && now - quietSince(job) < STALE_STALL_MS);
-    const failed = unhandledFailures(all, now)
+    const failed = unhandledFailures(all, now, true)
+      .filter((job) => job.background === undefined || (job.session !== coordinator && isUnheard(job)))
       .filter((job) => !alreadyQueued(coordinator, `job-failed:${job.session}:${job.label}:${job.startedAt}`));
     if (live.length === 0 && failed.length === 0) {
       if (sent.length > 0) await drainInbox(coordinator);
@@ -217,7 +244,8 @@ export async function checkJobStalls(coordinator: string, now: number = Date.now
     for (const job of failed) {
       const owner = ownerOf(job);
       if (!owner) continue;
-      const text = jobFailedLine(job, owner);
+      // An unread message makes a worker look busy, but this one can't be woken to read it.
+      const text = jobFailedLine(job, owner.kind === 'worker' && job.background !== undefined ? { ...owner, stopped: true } : owner);
       enqueueInboxItem({ sessionId: coordinator, source: 'agent', sender: SENDER, text, deliveryId: `job-failed:${job.session}:${job.label}:${job.startedAt}` });
       logger.info('A job failed; told its coordinator', { coordinator, session: job.session, label: job.label, exitCode: job.exitCode });
       sent.push(text);

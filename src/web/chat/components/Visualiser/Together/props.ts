@@ -205,7 +205,8 @@ export function thing(p: Pen, kind: Thing, x: number, y: number, moon: boolean, 
   if (kind === 'packet') packet(p, x, y, moon);
   else if (kind === 'roll') roll(p, x, y, moon);
   else if (kind === 'sheet' || kind === 'blank') sheet(p, x, y, moon, kind === 'blank');
-  else if (kind === 'books') books(p, x, y, moon);
+  // Two of them stay under the chin. A third would be over the face.
+  else if (kind === 'books') books(p, x, y + 1, moon, 2);
   else if (kind === 'crate') box(p, x, y, moon);
   else if (kind === 'jar' || kind === 'filled') jar(p, x, y, moon, kind === 'filled' ? 1 : 0, kind === 'filled' ? 0.4 : 0);
   else if (kind === 'spyglass') spyglass(p, x, y, moon, false);

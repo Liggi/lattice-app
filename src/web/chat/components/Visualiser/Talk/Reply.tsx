@@ -1,16 +1,19 @@
 /**
- * Answering one sentence of theirs, from the letter it is in. The reply box is the one there always is: it takes the
+ * Answering from the letter: the field at its foot, and quoting one sentence of it. For a quote the reply box is the one there always is: it takes the
  * sentence as a quote and a draft of its own, and has whatever was being written before back when the reply is sent or left.
  */
 import { type JSX, type MouseEvent, type RefObject, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { Check, Pencil, Reply, X } from 'lucide-react';
+import { Pencil, Reply, X } from 'lucide-react';
 import { findQuoteRange, normalizeForMatch } from '../../../utils/annotation-range';
 import { storage } from '../../../utils/storage';
 import { hasDraft } from '../../../navigation/visits';
 import { spendTap } from '../../../navigation/PhoneSwitcher';
 import { spendEnter } from '../../../navigation/shortcuts';
+import type { StudyHint } from '@/types/study-hint';
 import type { ComposerRef } from '../../Composer';
+import { StudyLamp } from '../../StudyHint/StudyLamp';
+import { ReplyField, type Quick, type SendTyped } from './QuickReplies';
 import './reply.css';
 
 interface Passage {
@@ -31,6 +34,8 @@ interface Active extends Answer {
   list: HTMLElement;
   /** Where the letter was scrolled to. */
   from: number;
+  /** It was at its end, wherever that is by the time this is left. */
+  atEnd: boolean;
   /** Brings the quoted words back into sight after the letter is laid out. */
   align?: () => void;
 }
@@ -85,7 +90,7 @@ function sentenceIn(block: HTMLElement, event?: globalThis.MouseEvent): Passage 
 }
 
 /** Marks the quoted words and keeps them in sight, until the user moves the letter. Gives what ends that, which says where the letter was if they never did. */
-function keepInSight(active: Active, left: (list: HTMLElement, from: number) => void): () => void {
+function keepInSight(active: Active, left: () => void): () => void {
   const { list, from, id, quote, at } = active;
   const words = list.querySelector<HTMLElement>(`[data-line="${CSS.escape(id)}"] .prose`), range = words && findQuoteRange(words, quote, at);
   if (!range) return () => {};
@@ -107,7 +112,7 @@ function keepInSight(active: Active, left: (list: HTMLElement, from: number) => 
     list.removeEventListener('touchmove', move);
     list.removeEventListener('wheel', move);
     CSS.highlights?.delete('letter-reply');
-    if (!moved) left(list, from);
+    if (!moved) left();
   };
 }
 
@@ -137,19 +142,20 @@ export function useLetterReply(session: string | undefined, enabled: boolean, ed
       if (inFlight.current || active) return;
       const answer: Answer = { begun: Date.now(), ...to };
       // At once, while this is still the tap: a phone opens its keyboard only from one.
-      flushSync(() => setTarget({ ...answer, session, draft: draftOf(session, answer), interrupts: hasDraft(session), list, from: list.scrollTop }));
+      flushSync(() => setTarget({ ...answer, session, draft: draftOf(session, answer), interrupts: hasDraft(session), list, from: list.scrollTop, atEnd: list.scrollTop + list.clientHeight >= list.scrollHeight - 2 }));
       editor.current?.setSelectionRange(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
       editor.current?.focusInput();
     },
   } : undefined;
 
   /** Where to put the letter back to, once it is laid out again with its own row at the foot. */
-  const back = useRef<{ list: HTMLElement; from: number } | null>(null);
+  const back = useRef<Active | null>(null);
   useLayoutEffect(() => {
-    if (back.current?.list.isConnected) back.current.list.scrollTop = back.current.from;
+    const was = back.current;
+    if (was?.list.isConnected) was.list.scrollTop = was.atEnd ? was.list.scrollHeight : was.from;
     back.current = null;
     if (!active) return;
-    const release = keepInSight(active, (list, from) => { back.current = { list, from }; });
+    const release = keepInSight(active, () => { back.current = active; });
     const leave = (event: KeyboardEvent): void => {
       if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && !inFlight.current) setTarget(null);
     };
@@ -196,8 +202,8 @@ export function useLetterReply(session: string | undefined, enabled: boolean, ed
   return { actions, active, save, send, header, sending };
 }
 
-/** At the foot of the letter, wherever in it the reader is. `sent` is when a reply went that left them where they were. */
-export function ReplyBar({ reply, list, sent }: { reply: LetterReply; list: RefObject<HTMLDivElement | null>; sent?: number }): JSX.Element | null {
+/** At the foot of the letter, wherever in it the reader is. `sent` is when a reply went that left them where they were, and `hint` is the last reply's. `quick` is there while the last message is being read. */
+export function ReplyBar({ reply, name, onSend, list, quick, layout, sent, hint }: { reply: LetterReply; name: string; onSend: SendTyped; list: RefObject<HTMLDivElement | null>; quick?: Quick; layout: () => void; sent?: number; hint?: StudyHint }): JSX.Element | null {
   const [picking, setPicking] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   useLayoutEffect(() => {
@@ -207,6 +213,8 @@ export function ReplyBar({ reply, list, sent }: { reply: LetterReply; list: RefO
     const timer = setTimeout(() => setConfirmed(false), left);
     return () => clearTimeout(timer);
   }, [sent]);
+  // Picking a sentence takes the choices away, and the letter has to be put back before where it was scrolled to is noted.
+  useLayoutEffect(() => { layout(); }, [picking, layout]);
   const begin = (to: Passage | Answer): void => { setPicking(false); reply.begin(to, list.current!); };
 
   // After every render, for words that have come in since.
@@ -247,18 +255,23 @@ export function ReplyBar({ reply, list, sent }: { reply: LetterReply; list: RefO
     );
   }
   const paused = pausedIn(reply.session).at(-1);
-  const start = (event: MouseEvent): void => {
-    spendTap(event);
+  const quote = (): void => {
     const only = onlyChoice(list.current!);
     if (only) begin(only);
     else setPicking(true);
   };
   return (
-    <div className="reply-here">
-      {confirmed && !paused && <span role="status"><Check size={16} aria-hidden />Sent</span>}
-      {paused && <button type="button" className="reply-resume" onClick={(event) => { spendTap(event); begin(paused); }}><Pencil size={14} aria-hidden />Resume reply</button>}
-      <button type="button" onClick={start}><Reply size={16} aria-hidden />{paused ? 'New reply' : 'Reply'}</button>
-    </div>
+    <ReplyField
+      session={reply.session} name={name} quick={quick} layout={layout} onQuote={quote} sent={confirmed}
+      send={(text) => onSend(text, list.current!.hasAttribute('data-more'))}
+    >
+      {(hint || paused) && (
+        <div className="reply-over">
+          {hint && <StudyLamp hint={hint} small={paused !== undefined} />}
+          {paused && <button type="button" className="reply-resume" onClick={(event) => { spendTap(event); begin(paused); }}><Pencil size={14} aria-hidden />Resume reply</button>}
+        </div>
+      )}
+    </ReplyField>
   );
 }
 

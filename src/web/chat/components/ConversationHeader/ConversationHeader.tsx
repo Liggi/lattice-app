@@ -1,8 +1,9 @@
 /* oxlint-disable react-doctor/no-cascading-set-state, react-doctor/no-giant-component, react-doctor/prefer-useReducer, react-doctor/no-render-in-render, react-doctor/no-effect-event-handler */
+import { OpenerIcon } from '../Notifications/NotificationsProvider';
 import { captureNavigationOrigin } from '../../utils/navigation-origin';
 import { type JSX, useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Archive, Moon, ArrowLeft, ChevronRight, PanelRight, PanelLeft, Menu as MenuIcon, MoreHorizontal, Search, Settings, Import, MessageSquare, Crosshair, UsersRound } from 'lucide-react';
+import { Archive, Moon, ArrowLeft, ChevronRight, PanelRight, PanelLeft, Menu as MenuIcon, MoreHorizontal, Search, Import, MessageSquare, Crosshair, UsersRound } from 'lucide-react';
 import { useCommandPalette } from '../CommandPalette/CommandPalette';
 import type { JobProgress } from '@/services/sessions/job-progress';
 import { useNow } from '../ConversationView/RunningJobsStrip';
@@ -13,8 +14,9 @@ import { api } from '../../services/api';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/web/chat/components/ui/tooltip';
 import { Popover, PopoverContent, PopoverTrigger } from '@/web/chat/components/ui/popover';
 import { useConversations } from '../../contexts/ConversationsContext';
-import { PlanUsageControl, PlanUsageMenuRow, usePlanUsageAlert } from './PlanUsageControl';
-import { useOpenSettings, useResumePlanSignIn } from '../Settings/settings-route';
+import { CompactUsageControl, PlanUsageControl, usePlanUsageAlert } from './PlanUsageControl';
+import { useJournalUsage } from './JournalUsage';
+import { useResumePlanSignIn } from '../Settings/settings-route';
 import { archivedSidebarQueryKey } from '../../hooks/useArchivedSidebarSessions';
 import { removeConversationFromListCache, type ConversationListCacheData } from '../../utils/conversation-list-cache';
 import { useToast } from '../Toast/Toast';
@@ -31,7 +33,8 @@ import { SessionStateIcon } from '../shared/session-state-icon/SessionStateIcon'
 import { workerGlyph } from '../shared/session-state-icon/worker-glyph';
 import { useDepthNavigation } from '../../utils/depth-morph';
 import { MakeProjectPanel, type OnMakeProject } from '../Visualiser/Camp/MakeProject';
-import { hasChoices, LookSwitch, PictureRows, type LookControl } from './LookSwitch';
+import { TranscriptButton, ViewMenu } from '../../views/ViewControls';
+import type { ViewControl } from '../../views/use-view';
 
 interface ConversationHeaderProps {
   sessionId?: string;
@@ -59,8 +62,8 @@ interface ConversationHeaderProps {
   // Cross-session sidebar controls (for mobile)
   crossSessionSidebarOpen?: boolean;
   onToggleCrossSessionSidebar?: () => void;
-  /** Switches this conversation between the chat and the pictures of it. */
-  looks?: LookControl;
+  /** Which view this conversation is in, the others, and its transcript. */
+  views?: ViewControl;
   /** Makes a session a project, for one that can be. */
   project?: { name: string; onMake: OnMakeProject };
 }
@@ -76,7 +79,7 @@ export function ConversationHeader({
   onToggleInsightsPanel,
   crossSessionSidebarOpen,
   onToggleCrossSessionSidebar,
-  looks,
+  views,
   project,
 }: ConversationHeaderProps): JSX.Element {
   const navigate = useNavigate();
@@ -87,15 +90,17 @@ export function ConversationHeader({
   const palette = useCommandPalette();
   const annotate = useAnnotate();
   const [projectOpen, setProjectOpen] = useState(false);
-  const [usageOpen, setUsageOpen] = useState(false);
   const usageAlert = usePlanUsageAlert();
+  const spending = useJournalUsage().shown;
+  // In a narrow header the spending figure takes room from the title, so a long one goes to three smaller lines there, as every title does on the narrowest phone.
+  const tightTitle = spending && (title?.length ?? 0) > 32;
   const jobsNow = useNow(30_000);
   // Only jobs doing work now: one that waits or has stalled is not running, and its row says why.
   const movingJobs = liveJobs.filter((job) => isMoving(job, jobsNow)).length;
-  const openSettings = useOpenSettings();
   useResumePlanSignIn();
   // An agent's proposals appear as cards in the chat, not here.
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  // Search opens them.
   const { showToast } = useToast();
   const pendingUndo = usePendingUndo();
   useEffect(() => noteViewing(sessionId), [sessionId, pendingUndo]);
@@ -186,32 +191,21 @@ export function ConversationHeader({
     showToast({ title: action === 'archive' ? 'Could not undo archive' : 'Could not undo sleep', type: 'error' });
   });
   const iconBtn = 'p-1.5 ui-icon-btn disabled:opacity-40 disabled:cursor-not-allowed';
-  const menuItem = 'flex items-center gap-3 w-full px-3 py-2 rounded-sm text-sm text-fg-2 hover:text-fg hover:bg-surface-2 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed';
+  const menuItem = 'flex items-center gap-3 w-full min-h-11 sm:min-h-9 px-3 py-2 rounded-sm text-sm text-fg-2 hover:text-fg hover:bg-surface-2 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed';
 
   const menuRows = (
     <div className="flex flex-col gap-px">
-      {/* Phone: the usage rings live here, not in the header; tapping the row shows the same figures as the desktop popover. */}
-      <div className="sm:hidden">
-        <Contained name="PlanUsage"><PlanUsageMenuRow open={usageOpen} onToggle={() => setUsageOpen((v) => !v)} className={`${menuItem} py-0`} /></Contained>
-        <div className="border-t border-line my-1" />
-      </div>
-      {looks && (
-        <button type="button" onClick={() => { setMenuOpen(false); palette.open(); }} className={`${menuItem} min-[360px]:hidden`}>
-          <Search size={16} />
-          <span>Search</span>
-        </button>
-      )}
-      {looks && hasChoices(looks) && (
-        <div className="sm:hidden">
-          <PictureRows {...looks} onLook={(look) => { setMenuOpen(false); looks.onLook(look); }} classic={looks.classic && { on: looks.classic.on, onChange: (on) => { setMenuOpen(false); looks.classic?.onChange(on); } }} />
-          <div className="border-t border-line my-1" />
-        </div>
-      )}
       {isImported && (
         <div className="flex items-center gap-3 px-3 py-2 text-sm text-fg-2">
           <Import size={16} />
           <span>Imported, read-only</span>
         </div>
+      )}
+      {views && views.available.length > 1 && (
+        <>
+          <ViewMenu views={views} onDone={() => setMenuOpen(false)} />
+          <div className="border-t border-line my-1" />
+        </>
       )}
       {project && (
         <>
@@ -278,17 +272,6 @@ export function ConversationHeader({
         <MessageSquare size={16} />
         <span>Send feedback</span>
       </button>
-      <div className="border-t border-line my-1" />
-      <button
-        onClick={() => {
-          setMenuOpen(false);
-          openSettings();
-        }}
-        className={menuItem}
-      >
-        <Settings size={16} />
-        <span>Settings</span>
-      </button>
     </div>
   );
 
@@ -308,7 +291,8 @@ export function ConversationHeader({
               aria-pressed={Boolean(crossSessionSidebarOpen)}
               className="flex sm:hidden items-center justify-center w-10 h-10 ui-icon-btn touch-manipulation"
             >
-              <MenuIcon size={20} />
+              {/* A phone keeps the usage marks in the sidebar, so its button takes their tone when they need a look. */}
+              <OpenerIcon><MenuIcon size={20} data-usage-alert={usageAlert ?? undefined} className={usageAlert === 'rose' ? 'text-rose-300' : usageAlert === 'amber' ? 'text-amber-400' : ''} /></OpenerIcon>
             </button>
           )}
           {onToggleCrossSessionSidebar && !crossSessionSidebarOpen && (
@@ -318,7 +302,7 @@ export function ConversationHeader({
                 aria-label="Open sessions sidebar"
                 className={`hidden sm:block ${iconBtn}`}
               >
-                <PanelLeft size={18} />
+                <OpenerIcon><PanelLeft size={18} /></OpenerIcon>
               </button>
               <span className="hidden @min-[1040px]/header:flex items-center gap-2 mr-2" aria-label="Lattice">
                 <LatticeLogo size={24} interactive={true} colorScheme="gradient" />
@@ -341,10 +325,10 @@ export function ConversationHeader({
               className="flex items-center justify-center sm:justify-start gap-1.5 w-10 h-10 sm:w-auto sm:h-auto sm:-ml-1.5 sm:px-1.5 sm:py-1 rounded-md text-fg-2 hover:text-fg sm:hover:bg-surface-2 cursor-pointer touch-manipulation transition-colors"
             >
               <ArrowLeft className="size-[18px] sm:size-[15px] flex-shrink-0" />
-              <span data-morph-part="project" className={`hidden ${crossSessionSidebarOpen ? '@min-[640px]/header:inline-block' : '@min-[1040px]/header:inline-block'} whitespace-nowrap text-[15px] leading-[1.25]`}>{projectTitle ?? 'Project'}</span>
+              <span data-morph-part="project" className={`hidden ${crossSessionSidebarOpen ? '@min-[900px]/header:line-clamp-2' : '@min-[1040px]/header:line-clamp-2'} max-w-[30cqw] text-left text-[15px] leading-[1.25]`}>{projectTitle ?? 'Project'}</span>
             </button>
           )}
-          {projectId && <ChevronRight aria-hidden className={`hidden ${crossSessionSidebarOpen ? '@min-[640px]/header:block' : '@min-[1040px]/header:block'} size-[14px] text-fg-3 flex-shrink-0 -ml-1`} />}
+          {projectId && <ChevronRight aria-hidden className={`hidden ${crossSessionSidebarOpen ? '@min-[900px]/header:block' : '@min-[1040px]/header:block'} size-[14px] text-fg-3 flex-shrink-0 -ml-1`} />}
         </div>
 
         {/* What this session is about, wrapping to a second line rather than cut off. A session with no title yet shows the brand on a phone, where the sidebar carrying it is hidden. */}
@@ -359,7 +343,7 @@ export function ConversationHeader({
             data-testid="conversation-title"
             data-morph-part={projectId ? 'title' : 'project'}
             title={title ?? undefined}
-            className="w-fit max-w-full line-clamp-2 max-[359px]:line-clamp-3 max-[359px]:text-[12.5px] break-words text-[14.5px] sm:text-[15px] font-medium leading-[1.25] text-fg"
+            className={`w-fit max-w-full line-clamp-2 ${tightTitle ? 'text-[15px] @max-[640px]/header:line-clamp-3 @max-[640px]/header:text-[12.5px]' : 'text-[14.5px] sm:text-[15px] max-[359px]:line-clamp-3 max-[359px]:text-[12.5px]'} break-words font-medium leading-[1.25] text-fg`}
           >
             {title ?? (
               <span className="flex sm:hidden items-center gap-2" aria-label="Lattice">
@@ -371,17 +355,18 @@ export function ConversationHeader({
         </div>
 
         <div className="flex items-center gap-0.5 flex-shrink-0">
-          <span className="hidden sm:inline mr-1.5"><Contained name="PlanUsage"><PlanUsageControl /></Contained></span>
+          {/* A narrow header, a phone's or one beside an open sidebar, has room for the spending figure, which opens onto the rest. */}
+          <span className={`mr-1.5 hidden ${spending ? '@min-[640px]/header:inline' : 'sm:inline'}`}><Contained name="PlanUsage"><PlanUsageControl /></Contained></span>
+          <span className="sm:ml-1.5 @min-[640px]/header:hidden"><Contained name="CompactUsage"><CompactUsageControl tight={tightTitle} /></Contained></span>
           {isImported && (
             <span className="hidden sm:flex items-center gap-1.5 mr-2 text-xs text-fg-2"><Import size={13} />Read-only</span>
           )}
-          {looks && <LookSwitch {...looks} sharing={!crossSessionSidebarOpen} />}
+          {views && <TranscriptButton views={views} />}
           <button
             type="button"
             onClick={() => palette.open()}
             aria-label="Search"
-            // The narrowest phones give its room to the switch, and have it in the menu.
-            className={`flex sm:hidden ${looks ? 'max-[359px]:hidden' : ''} items-center justify-center w-10 h-10 ui-icon-btn touch-manipulation`}
+            className="max-[359px]:hidden flex sm:hidden items-center justify-center w-10 h-10 ui-icon-btn touch-manipulation"
           >
             <Search size={19} />
           </button>
@@ -428,16 +413,15 @@ export function ConversationHeader({
           <span className={undoHere ? 'hidden sm:inline-flex' : 'inline-flex'}>
             <Popover
               open={menuOpen}
-              onOpenChange={(next) => { setMenuOpen(next); if (!next) { setUsageOpen(false); setProjectOpen(false); } }}
+              onOpenChange={(next) => { setMenuOpen(next); if (!next) setProjectOpen(false); }}
             >
               <PopoverTrigger asChild>
                 <button
                   type="button"
                   className={`relative flex items-center justify-center w-10 h-10 sm:w-auto sm:h-auto ${iconBtn} touch-manipulation ${menuOpen ? 'text-fg bg-surface' : ''}`}
-                  aria-label={usageAlert ? `More, usage ${usageAlert === 'rose' ? 'used up or nearly' : 'runs out before the reset'}` : 'More'}
+                  aria-label="More"
                 >
-                  {/* Phone only: the usage marks live in this menu, so its icon takes their tone when they need a look. */}
-                  <MoreHorizontal data-usage-alert={usageAlert ?? undefined} className={`size-5 sm:size-4 ${usageAlert === 'rose' ? 'text-rose-300 sm:text-inherit' : usageAlert === 'amber' ? 'text-amber-400 sm:text-inherit' : ''}`} />
+                  <MoreHorizontal className="size-5 sm:size-4" />
                 </button>
               </PopoverTrigger>
               <PopoverContent
@@ -445,7 +429,9 @@ export function ConversationHeader({
                 sideOffset={8}
                 onOpenAutoFocus={(event) => event.preventDefault()}
                 onCloseAutoFocus={(event) => event.preventDefault()}
-                className="w-72 sm:w-64 max-w-[calc(100vw-24px)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-1.5 bg-surface border border-line rounded-lg shadow-none z-[100]"
+                // The reply box takes the caret once the page is ready, which isn't somebody leaving the menu.
+                onFocusOutside={(event) => event.preventDefault()}
+                className="w-56 max-w-[calc(100vw-24px)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-1.5 bg-surface border border-line rounded-lg shadow-none z-[100]"
               >
                 {menuRows}
               </PopoverContent>

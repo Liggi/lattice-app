@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { callStage, deriveCalls, CALL_LEAVE_MS } from '../../src/types/your-calls.js';
 import { askAnswers, parseAsk } from '../../src/types/ask-text.js';
-import { foldDecisions, isOpenDecision, shownLatestDecision } from '../../src/types/decisions.js';
+import { foldDecisions, isOpenDecision, shownCurrentDecisions } from '../../src/types/decisions.js';
 import { foldHeldReplies, repliedAt } from '../../src/types/held-replies.js';
 import type { PlayItem } from '../../src/types/state-of-play.js';
 import type { ProjectOpenThread } from '../../src/types/project-state.js';
@@ -34,7 +34,7 @@ function calls(needsYou: PlayItem[], events: Array<{ type: string; seq: number; 
   return deriveCalls({
     needsYou,
     open,
-    latestDecision: shownLatestDecision(events, byId),
+    decisions: shownCurrentDecisions(events, byId),
     heldReplies: foldHeldReplies(events),
     repliedAt: repliedAt(events),
     now: NOW,

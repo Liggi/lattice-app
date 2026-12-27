@@ -9,7 +9,9 @@ import { asyncHandler } from '@/middleware/error-handler.js';
 import { requireTrustedOrigin } from '@/middleware/trusted-origin.js';
 import { bookOf, forget, learnedBy, restore } from '@/services/sessions/character-book.js';
 import { experienceOf } from '@/services/sessions/experience.js';
+import { isJournalId } from '@/services/sessions/journal.js';
 import { correct, itemsFor, material, tell, viewerOf } from '@/services/sessions/knowledge.js';
+import { rewriteGist, writeGists } from '@/services/sessions/note-gists.js';
 import { rename } from '@/services/sessions/people.js';
 import { hasSecret } from '@/services/sessions/reference-files.js';
 import type { ItemScope } from '@/types/character.js';
@@ -78,14 +80,26 @@ export function createCharacterRoutes(): Router {
     }
     if (!theirs(req)) { gone(res); return; }
     const result = correct(req.params.itemId, from(req), { text, lasting, ...(scope !== undefined && { scope: scope as ItemScope }) });
-    if (result.ok) answer(req, res);
+    if (result.ok) {
+      void writeGists(req.params.itemId);
+      answer(req, res);
+    }
     else res.status(result.code === 'not-found' ? 404 : 400).json({ error: result.reason });
+  }));
+
+  /** Sums this one note up again. `written` is false when it couldn't be, and then `gist` is the one it had. */
+  router.post('/:characterId/items/:itemId/gist', requireTrustedOrigin, asyncHandler(async (req, res) => {
+    if (!theirs(req)) { gone(res); return; }
+    const written = await rewriteGist(req.params.itemId);
+    const [item] = itemsFor(req.params.characterId, from(req), { limit: 1, ids: [req.params.itemId] });
+    if (item) res.json({ written, gist: item.gist });
+    else gone(res);
   }));
 
   router.delete('/:characterId/items/:itemId', requireTrustedOrigin, asyncHandler(async (req, res) => {
     const { characterId, itemId } = req.params;
     const book = bookOf(characterId, from(req));
-    const result = itemId.startsWith('t:') || theirs(req) ? forget(characterId, itemId, from(req)) : 'not-found';
+    const result = itemId.startsWith('t:') || isJournalId(itemId) || theirs(req) ? forget(characterId, itemId, from(req)) : 'not-found';
     if (result === 'forgotten') res.json({ book: bookOf(characterId, from(req)) ?? { ...book!, learned: { total: 0, entries: [] }, belongings: [], used: null } });
     else if (result === 'elsewhere') res.status(409).json({ error: 'This can only be forgotten in the project it is from.' });
     else gone(res);

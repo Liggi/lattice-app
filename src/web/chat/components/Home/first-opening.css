@@ -1,0 +1,10 @@
+.first-opening { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden; background: #14213c; }
+/* There is nothing to put away, look up or open yet: only the question, and the box to answer it in. */
+.first-opening :is(.talk-tools, .talk-more) { display: none; }
+.first-opening .scene-spot { visibility: hidden; }
+.first-opening .talk .talk-line[data-by='them'] .prose p:first-child { font-size: 21px; font-weight: 620; line-height: 1.3; letter-spacing: -.015em; text-wrap: balance; }
+/* Over the keyboard of a small phone there is room for the question alone. */
+.first-opening .talk[data-low] .talk-line[data-by='them'] .prose p:first-child { font-size: 18px; margin-bottom: 0; }
+.first-opening .talk[data-low] .talk-line[data-by='them'] .prose p + p { display: none; }
+/* The way to the sidebar would be over the question there, or out of sight. */
+.first-opening[data-keyboard] ~ .home-corner { display: none; }

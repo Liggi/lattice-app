@@ -16,6 +16,7 @@ import { getEventStorage } from '@/harness/event-message-reader.js';
 import { readSeedActivityMessages } from '@/services/sessions/recent-activity-messages.js';
 import { getWorkerActivityService } from '@/services/sessions/worker-activity.js';
 import { jobWatch } from '@/services/sessions/job-watch.js';
+import { ciWaitChecks } from '@/services/sessions/ci-wait-watch.js';
 import { onInboxChanged, onStatusChanged } from '@/services/sessions/session-status-changes.js';
 
 const logger = createLogger('UnifiedConversationTransportRoutes');
@@ -169,6 +170,7 @@ export function registerUnifiedConversationTransportRoutes(
       pendingQuestionService.off('changed', onPendingQuestionsChanged);
       getWorkerActivityService().off('changed', onWorkerActivity);
       jobWatch().store.changes.off('changed', onJobChanged);
+      ciWaitChecks().changes.off('changed', onChecksChanged);
       offStatusChanged();
       offInboxChanged();
     };
@@ -241,6 +243,11 @@ export function registerUnifiedConversationTransportRoutes(
       res.write(`data: ${JSON.stringify({ type: 'jobs-changed', sessionId: data.session, label: data.label, timestamp: Date.now() })}\n\n`);
     };
     jobChanges.on('changed', onJobChanged);
+    // A waiting job's CI checks are read from GitHub once a minute; a read that changed them refetches its row.
+    const onChecksChanged = (session: string | null): void => {
+      res.write(`data: ${JSON.stringify({ type: 'jobs-changed', sessionId: session, label: null, timestamp: Date.now() })}\n\n`);
+    };
+    ciWaitChecks().changes.on('changed', onChecksChanged);
 
     const onPendingQuestionsChanged = (data: { sessionId: string | null }): void => {
       res.write(`data: ${JSON.stringify({

@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { cn } from '../../utils/cn.js';
+import { ink } from '../../utils/ink.js';
 
 export interface MatrixModelItem {
   id: string;
@@ -59,6 +60,11 @@ const EFFORT_PALETTES: Record<string, EffortPalette> = {
     core: [248, 114, 42],
     highlight: [255, 218, 184],
     deep: [184, 58, 14],
+  },
+  persistent: {
+    core: [186, 148, 255],
+    highlight: [244, 233, 255],
+    deep: [115, 69, 201],
   },
   ultra: {
     core: [248, 106, 134],
@@ -122,6 +128,7 @@ const MOBILE_EFFORT_LABELS: Record<string, string> = {
   xhigh: 'X-high',
   max: 'Max',
   ultra: 'Ultra',
+  persistent: '∞',
 };
 
 export const MATRIX_ROW_HEIGHT = 37;
@@ -184,6 +191,8 @@ export function ModelEffortPad({
     [efforts],
   );
 
+  const dense = efforts.length >= 7;
+  const axisWidth = dense ? 'w-[94px] max-[380px]:w-[74px] sm:w-[130px]' : 'w-[94px] sm:w-[130px]';
   const hasLeadingDefaultCol = efforts.length > 1 && efforts[0]?.id === 'default';
 
   // Per-row supported column indices.
@@ -658,7 +667,7 @@ export function ModelEffortPad({
             style={
               isRestingInactiveTab
                 ? undefined
-                : { color: `rgb(${rgbStr(headerPalette.core)})` }
+                : { color: ink(`rgb(${rgbStr(headerPalette.core)})`) }
             }
             data-testid="matrix-active-effort"
           >
@@ -668,11 +677,11 @@ export function ModelEffortPad({
       </div>
 
       {/* Body: overflow-hidden clips ambient glow cleanly to the matrix region (never bleeds over header hairline) */}
-      <div className="relative flex flex-1 flex-col justify-center overflow-hidden px-3.5 sm:px-5 pt-2 pb-3.5">
+      <div className={cn('relative flex flex-1 flex-col justify-center overflow-hidden px-3.5 sm:px-5 pt-2 pb-3.5', dense && 'max-[380px]:px-1.5')}>
         <div className="flex items-stretch">
           {/* Y-axis: right-aligned model labels snug against dot column 0 */}
           <div
-            className="flex w-[94px] sm:w-[130px] shrink-0 flex-col pr-2.5 sm:pr-4"
+            className={cn('flex shrink-0 flex-col pr-2.5 sm:pr-4', axisWidth)}
             style={{ paddingTop: MATRIX_PAD_Y, paddingBottom: MATRIX_PAD_Y }}
           >
             {models.map((model, rIdx) => {
@@ -810,7 +819,7 @@ export function ModelEffortPad({
                           top: topPx,
                           width: 6,
                           height: 1.5,
-                          backgroundColor: 'rgba(232, 230, 227, 0.20)',
+                          backgroundColor: 'rgb(var(--pad-dot-rgb, 232 230 227) / 0.20)',
                         }}
                       />
                     );
@@ -839,7 +848,7 @@ export function ModelEffortPad({
                   } else if (hoverProx > 0.04) {
                     dotBg = rgbaStr(cellPalette.core, 0.28 + hoverProx * 0.56);
                   } else {
-                    dotBg = 'rgba(232, 230, 227, 0.25)';
+                    dotBg = 'rgb(var(--pad-dot-rgb, 232 230 227) / 0.25)';
                   }
 
                   return (
@@ -911,8 +920,8 @@ export function ModelEffortPad({
                     top: `${orbTopPx}px`,
                     width: 20,
                     height: 20,
-                    border: '1.5px dashed rgba(232, 230, 227, 0.34)',
-                    backgroundColor: 'rgba(232, 230, 227, 0.05)',
+                    border: '1.5px dashed rgb(var(--pad-dot-rgb, 232 230 227) / 0.34)',
+                    backgroundColor: 'rgb(var(--pad-dot-rgb, 232 230 227) / 0.05)',
                   }}
                 />
               )}
@@ -946,7 +955,7 @@ export function ModelEffortPad({
 
         {/* X-axis: effort labels aligned directly under dot columns */}
         <div className="mt-1 flex items-center">
-          <div className="w-[94px] sm:w-[130px] shrink-0 pr-2.5 sm:pr-4" />
+          <div className={cn('shrink-0 pr-2.5 sm:pr-4', axisWidth)} />
           <div
             className="grid min-w-0 flex-1 pr-1 sm:pr-2"
             style={{ gridTemplateColumns: `repeat(${efforts.length}, minmax(0, 1fr))` }}
@@ -956,7 +965,11 @@ export function ModelEffortPad({
               const isColActive = showActiveOrb && cIdx === safeCol;
               const isColHovered = !isDragging && hoverCell?.col === cIdx;
               const isColPreview = isRestingInactiveTab && cIdx === displayCol;
-              const mobileLabel = eff.shortLabel ?? MOBILE_EFFORT_LABELS[eff.id] ?? eff.label;
+              const desktopLabel = eff.id === 'persistent' ? 'Persist'
+                : dense && eff.id === 'xhigh' ? 'X-high' : eff.label;
+              const mobileLabel = dense && eff.id === 'xhigh'
+                ? 'XHi'
+                : dense && eff.id === 'high' ? 'Hi' : eff.shortLabel ?? MOBILE_EFFORT_LABELS[eff.id] ?? eff.label;
               return (
                 <button
                   key={eff.id}
@@ -980,6 +993,7 @@ export function ModelEffortPad({
                   onMouseLeave={() => {
                     if (!isDragging) setHoverCell(null);
                   }}
+                  aria-label={eff.label}
                   title={eff.description ?? eff.label}
                   className={cn(
                     'flex items-center justify-center rounded py-1.5 text-center text-[10.5px] sm:text-[11.5px] leading-none whitespace-nowrap transition-colors duration-150 outline-none',
@@ -993,8 +1007,8 @@ export function ModelEffortPad({
                   )}
                   data-testid={`effort-option-${eff.id}`}
                 >
-                  <span className="hidden sm:inline">{eff.label}</span>
-                  <span className="sm:hidden">{mobileLabel}</span>
+                  <span className="hidden truncate sm:inline">{desktopLabel}</span>
+                  <span className={cn('truncate sm:hidden', eff.id === 'persistent' && 'text-[18px] leading-[10px]')}>{mobileLabel}</span>
                 </button>
               );
             })}

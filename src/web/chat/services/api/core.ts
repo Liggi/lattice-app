@@ -109,6 +109,7 @@ export class ApiCore {
 
   protected async apiCall<T>(
     url: string,
+    /** Aborting `signal` ends the request without counting it as a failure: whoever sent it no longer wants the answer. */
     options?: RequestInit & { timeout?: number }
   ): Promise<T> {
     const fullUrl = `${this.baseUrl}${url}`;
@@ -116,11 +117,13 @@ export class ApiCore {
     const method = (options?.method || 'GET').toUpperCase();
     const normalizedPath = normalizeApiPathForTelemetry(url);
     const requestStartedAt = performance.now();
+    const keepalive = this.shouldEnableKeepalive(options ?? {});
     const networkHealth = getNetworkHealthMonitor();
     const requestId = networkHealth.beginApiRequest({
       method,
       path: normalizedPath,
       timeoutMs: timeout,
+      keepalive,
     });
 
     const headers = new Headers(options?.headers as HeadersInit);
@@ -128,77 +131,57 @@ export class ApiCore {
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeout);
+    const callerSignal = options?.signal;
+    let replaced = false;
+    const endReplaced = (): void => {
+      replaced = !controller.signal.aborted;
+      controller.abort();
+    };
+    if (callerSignal?.aborted) endReplaced();
+    else callerSignal?.addEventListener('abort', endReplaced, { once: true });
 
+    let response: Response;
+    let data: T | null;
+    let unreadableBody: Error | null = null;
+    // Only the transport belongs in here: whatever this catches is recorded as
+    // a network failure, and enough of those are reported as a tab stall.
     try {
       const requestOptions: RequestInit = { ...(options || {}) };
       delete (requestOptions as { timeout?: number }).timeout;
-      const keepalive = this.shouldEnableKeepalive(requestOptions);
 
-      const response = await fetch(fullUrl, {
+      response = await fetch(fullUrl, {
         ...requestOptions,
         headers,
         signal: controller.signal,
         keepalive,
       });
 
-      const data = await response.json() as T;
+      data = await (response.json() as Promise<T>).catch((error: Error) => {
+        // The whole body arrived and is not JSON, as from a proxy's error page.
+        // By name, because Safari rejects with a DOMException.
+        if (error.name !== 'SyntaxError') throw error;
+        unreadableBody = error;
+        return null;
+      });
 
       // Not before the body is in: one that stalled left its caller waiting for good.
       clearTimeout(timeoutId);
-
-      if (!response.ok) {
-        const apiError = data as ApiError;
-        const message = apiError.error || `HTTP ${response.status}`;
-        const durationMs = Math.round(performance.now() - requestStartedAt);
-        networkHealth.finishApiRequest(requestId, {
-          status: 'http_error',
-          method,
-          path: normalizedPath,
-          timeoutMs: timeout,
-          durationMs,
-          error: message,
-        });
-        sendClientTelemetry({
-          component: 'ApiService',
-          event: 'api-request-error',
-          severity: 'warn',
-          details: {
-            method,
-            path: normalizedPath,
-            status: response.status,
-            timeoutMs: timeout,
-            durationMs,
-            message,
-          },
-        });
-        throw new ApiRequestError(message, response.status, apiError.code, apiError);
-      }
-
-      const durationMs = Math.round(performance.now() - requestStartedAt);
-      networkHealth.finishApiRequest(requestId, {
-        status: durationMs >= API_SLOW_REQUEST_MS ? 'slow' : 'success',
-        method,
-        path: normalizedPath,
-        timeoutMs: timeout,
-        durationMs,
-      });
-      if (durationMs >= API_SLOW_REQUEST_MS) {
-        sendClientTelemetry({
-          component: 'ApiService',
-          event: 'api-request-slow',
-          severity: 'warn',
-          details: {
-            method,
-            path: normalizedPath,
-            durationMs,
-            timeoutMs: timeout,
-          },
-        });
-      }
-
-      return data;
     } catch (error: unknown) {
       clearTimeout(timeoutId);
+      if (replaced) {
+        const durationMs = Math.round(performance.now() - requestStartedAt);
+        networkHealth.finishApiRequest(requestId, { status: 'replaced', method, path: normalizedPath, timeoutMs: timeout, durationMs });
+        // A long wait is worth knowing about even though its replacement may have answered.
+        if (durationMs >= API_SLOW_REQUEST_MS) {
+          sendClientTelemetry({
+            component: 'ApiService',
+            event: 'api-request-replaced',
+            severity: 'warn',
+            details: { method, path: normalizedPath, durationMs, timeoutMs: timeout },
+          });
+        }
+        throw error;
+      }
       if (error instanceof Error && error.name === 'AbortError') {
         const timeoutError = new Error(`Request timeout after ${timeout}ms: ${url}`);
         const durationMs = Math.round(performance.now() - requestStartedAt);
@@ -242,39 +225,80 @@ export class ApiCore {
       }
 
       const durationMs = Math.round(performance.now() - requestStartedAt);
+      const message = error instanceof Error ? error.message : String(error);
+      const failure = { method, path: normalizedPath, timeoutMs: timeout, durationMs };
+      networkHealth.failApiRequest(requestId, { ...failure, error: message }, (lateMs) => {
+        const details = { ...failure, ...(lateMs > 0 ? { reportedLateMs: lateMs } : {}) };
+        sendClientTelemetry({
+          component: 'ApiService',
+          event: 'api-request-failed',
+          severity: 'error',
+          details: { ...details, error: message },
+        });
+        sendBrowserIncident({ type: 'api-request-failed', severity: 'warn', message, details });
+      });
+      throw error;
+    }
+
+    const durationMs = Math.round(performance.now() - requestStartedAt);
+
+    if (!response.ok || unreadableBody) {
+      const apiError = data as ApiError | null;
+      const error = response.ok && unreadableBody
+        ? unreadableBody as Error
+        : new ApiRequestError(apiError?.error || `HTTP ${response.status}`, response.status, apiError?.code, apiError);
+      const details = {
+        method,
+        path: normalizedPath,
+        status: response.status,
+        timeoutMs: timeout,
+        durationMs,
+      };
       networkHealth.finishApiRequest(requestId, {
-        status: 'failed',
+        status: 'http_error',
         method,
         path: normalizedPath,
         timeoutMs: timeout,
         durationMs,
-        error: error instanceof Error ? error.message : String(error),
+        error: error.message,
       });
       sendClientTelemetry({
         component: 'ApiService',
-        event: 'api-request-failed',
-        severity: 'error',
-        details: {
-          method,
-          path: normalizedPath,
-          timeoutMs: timeout,
-          durationMs,
-          error: error instanceof Error ? error.message : String(error),
-        },
+        event: 'api-request-error',
+        severity: 'warn',
+        details: { ...details, message: error.message },
       });
       sendBrowserIncident({
-        type: 'api-request-failed',
+        type: 'api-request-error',
         severity: 'warn',
-        message: error instanceof Error ? error.message : String(error),
-        details: {
-          method,
-          path: normalizedPath,
-          timeoutMs: timeout,
-          durationMs,
-        },
+        message: error.message,
+        details,
       });
       throw error;
     }
+
+    networkHealth.finishApiRequest(requestId, {
+      status: durationMs >= API_SLOW_REQUEST_MS ? 'slow' : 'success',
+      method,
+      path: normalizedPath,
+      timeoutMs: timeout,
+      durationMs,
+    });
+    if (durationMs >= API_SLOW_REQUEST_MS) {
+      sendClientTelemetry({
+        component: 'ApiService',
+        event: 'api-request-slow',
+        severity: 'warn',
+        details: {
+          method,
+          path: normalizedPath,
+          durationMs,
+          timeoutMs: timeout,
+        },
+      });
+    }
+
+    return data as T;
   }
 
   async fetchDirect(url: string, options?: RequestInit): Promise<Response> {

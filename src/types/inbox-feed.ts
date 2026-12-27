@@ -4,6 +4,7 @@
  * server builds it (`services/sessions/inbox-feed.ts`); the Inbox page draws it.
  */
 
+import type { DecisionRecord } from './decision-collection.js';
 import type { ProjectContext, ProjectRef } from './project-context.js';
 
 export type InboxItemKind = 'decision' | 'failed-run' | 'failing-pr' | 'plugin';
@@ -38,7 +39,7 @@ export interface InboxArtifact {
   body?: string;
   /** Whether the user can edit `body` inline before approving (e.g. an outgoing draft message). */
   editable?: boolean;
-  /** Preview images for `image` artifacts (1 to 4). */
+  /** Preview images for `image` artifacts, one or more; the card shows every one. */
   images?: Array<{ src: string; caption?: string }>;
   /** Compact aligned comparison table for numeric trade-offs (avoids burying numbers in prose). */
   table?: {
@@ -152,7 +153,10 @@ export interface InboxTurn {
 }
 
 export interface InboxFeedResponse {
+  /** Includes each question waiting on the user, for readers other than the page, which lists those from `decisions`. */
   items: InboxItem[];
+  /** The Decisions list without its History (`GET /api/inbox/decisions/history`). */
+  decisions: DecisionRecord[];
   priorityCount: number;
   totalCount: number;
   generatedAt: number;

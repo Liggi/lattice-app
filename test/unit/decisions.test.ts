@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
-import { foldDecisions, isOpenDecision, placeDecisionsAtTurnEnd, shownOpenDecision } from '../../src/types/decisions.js';
+import { foldDecisions, isOpenDecision, placeDecisionsAtTurnEnd, shownOpenDecisions } from '../../src/types/decisions.js';
 import { checkColdReadQuality, checkQuestion, DecisionError, screenAgentAsk } from '../../src/services/sessions/decisions.js';
 import type { JudgeVerdict } from '../../src/services/sessions/ask-judge.js';
 import type { DecisionJudgedData } from '../../src/types/decisions.js';
@@ -92,21 +92,21 @@ describe('a message written while the card is open', () => {
   });
 });
 
-describe('shownOpenDecision', () => {
+describe('shownOpenDecisions', () => {
   const at = (seq: number, event: { type: string; data: unknown }) => ({ ...event, seq });
 
   it('is the open question once its turn has ended, with its message id', () => {
     const events = [at(1, asked('a')), at(2, { type: 'content', data: {} })];
     const byId = foldDecisions(events);
-    expect(shownOpenDecision(placeDecisionsAtTurnEnd(events), byId)).toBeNull();
+    expect(shownOpenDecisions(placeDecisionsAtTurnEnd(events), byId)).toEqual([]);
     const ended = [...events, at(3, { type: 'turn:end', data: {} })];
-    expect(shownOpenDecision(placeDecisionsAtTurnEnd(ended), foldDecisions(ended))).toMatchObject({ asked: { id: 'a' }, messageId: 'h-1' });
+    expect(shownOpenDecisions(placeDecisionsAtTurnEnd(ended), foldDecisions(ended))).toMatchObject([{ asked: { id: 'a' }, messageId: 'h-1' }]);
   });
 
   it('is nothing once the question is answered, dismissed or withdrawn', () => {
     for (const closing of [answered('a', 'Worker types', 'in-1'), { type: 'decision:dismissed', data: { id: 'a' } }, { type: 'decision:withdrawn', data: { id: 'a' } }]) {
       const events = [at(1, asked('a')), at(2, { type: 'turn:end', data: {} }), at(3, closing)];
-      expect(shownOpenDecision(placeDecisionsAtTurnEnd(events), foldDecisions(events))).toBeNull();
+      expect(shownOpenDecisions(placeDecisionsAtTurnEnd(events), foldDecisions(events))).toEqual([]);
     }
   });
 });
@@ -387,6 +387,24 @@ describe('checkColdReadQuality', () => {
     expect(() => checkColdReadQuality('What should the next panel mock-up be?', baseOptions, meta)).not.toThrow();
   });
 
+  it('asks for a picture of each option when they are markers or previews the context only describes', () => {
+    const question = 'Which marker should go into the app when you open the updates list?';
+    const options = [
+      { label: 'New label', consequence: 'Shows New under the time of each new update.', recommended: true },
+      { label: 'Dot', consequence: 'Puts a small dot beside each new update.' },
+      { label: 'Divider', consequence: 'Draws a line above the first new update.' },
+      { label: 'Keep it as it is', consequence: 'Leaves the list alone.' },
+    ];
+    const meta = { requestKind: 'decision' as const, context: ['The count says something is new, but the list leaves you searching for it.'] };
+    const previews = (...names: string[]) => ({ ...meta, artifact: { kind: 'image' as const, label: 'Previews', images: names.map((caption) => ({ src: `/api/images?path=/${caption}.png`, caption })) } });
+    expect(() => checkColdReadQuality(question, options, meta)).toThrow(/no image is attached/);
+    expect(() => checkColdReadQuality(question, options, previews('New label'))).toThrow(/compares 3 visual options/);
+    expect(() => checkColdReadQuality(question, options, previews('New label', 'Dot', 'Divider'))).not.toThrow();
+    const described = { ...meta, context: ['All three previews keep the picture in view.'] };
+    expect(() => checkColdReadQuality('Which one should be built?', baseOptions, described)).toThrow(/no image is attached/);
+    expect(() => checkColdReadQuality('Commit the work so far?', baseOptions, described)).not.toThrow();
+  });
+
   it('catches agent-drafted-later messages, "Reply to …", "Tell <name> that …", Slack channel ids and home paths', () => {
     expect(() => checkColdReadQuality('How should the benchmark go to Morgan?', [
       { label: 'Send him the plan first', consequence: 'I draft a short message with the plan.', recommended: true },
@@ -427,7 +445,7 @@ describe('screenAgentAsk', () => {
     const bounce = await screenAgentAsk('conv-bounce', card, d).catch((e: unknown) => e);
     expect(bounce).toBeInstanceOf(DecisionError);
     expect((bounce as DecisionError).message).toMatch(/What deciding it needs \(high\): Which product.*\n.*No product is named.*\n.*Only option A has an image/s);
-    await expect(screenAgentAsk('conv-bounce', card, d)).resolves.toBeUndefined();
+    await expect(screenAgentAsk('conv-bounce', card, d)).resolves.toEqual({ judged: true });
     expect(log.map((e) => [e.outcome, e.secondTry])).toEqual([['bounced', false], ['let-through', true]]);
     expect(log[0]).toMatchObject({ failed: ['O1', 'A2'], costUsd: 0.01, knowledgeLevel: 'high' });
   });
@@ -442,7 +460,7 @@ describe('screenAgentAsk', () => {
 
   it('lets the ask through and logs the error when the judge fails', async () => {
     const { log, deps: d } = deps(new Error('No Anthropic API key is configured'));
-    await expect(screenAgentAsk('conv-error', card, d)).resolves.toBeUndefined();
+    await expect(screenAgentAsk('conv-error', card, d)).resolves.toEqual({ judged: false });
     expect(log).toEqual([{ question: card.question, outcome: 'judge-error', secondTry: false, error: 'No Anthropic API key is configured' }]);
   });
 });
@@ -452,14 +470,14 @@ describe('checkQuestion: how many options a card has', () => {
   const one = [two[0]];
   const five = ['A', 'B', 'C', 'D', 'E'].map((label) => ({ label, consequence: label }));
 
-  it('lets an open-ended info or access card go without options', () => {
-    expect(() => checkQuestion('Which address should signup email come from?', [], 'info')).not.toThrow();
-    expect(() => checkQuestion('Link the publisher, then reply here?', [], 'access')).not.toThrow();
+  it('routes free-text questions including access requests to chat', () => {
+    expect(() => checkQuestion('Which address should signup email come from?', [], 'info')).toThrow(/directly in your chat reply/);
+    expect(() => checkQuestion('Link the publisher, then reply here?', [], 'access')).toThrow(/directly in your chat reply/);
   });
 
-  it('keeps 2 to 4 options for go-ahead, decision and review cards, and for a card with no kind', () => {
-    for (const kind of ['go-ahead', 'decision', 'review', undefined]) {
-      expect(() => checkQuestion('Ship it?', [], kind)).toThrow(/Only --kind info and --kind access can go without options/);
+  it('keeps 2 to 4 options for every card kind', () => {
+    for (const kind of ['go-ahead', 'decision', 'review', 'info', 'access', undefined]) {
+      expect(() => checkQuestion('Ship it?', [], kind)).toThrow(/directly in your chat reply/);
       expect(() => checkQuestion('Ship it?', two, kind)).not.toThrow();
       expect(() => checkQuestion('Ship it?', five, kind)).toThrow(/2 to 4 options; this has 5/);
     }

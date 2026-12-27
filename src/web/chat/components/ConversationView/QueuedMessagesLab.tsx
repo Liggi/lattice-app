@@ -38,6 +38,7 @@ I can run the reload case next, or leave it and say plainly in the report that i
 const SCENARIOS: Array<{ id: string; label: string; messages: PendingInput[] }> = [
   { id: 'none', label: 'Nothing queued', messages: [] },
   { id: 'mine', label: 'One message of yours', messages: [fixture('Use PEACH as the code word from now on.')] },
+  { id: 'unsettled', label: 'A command that may have run', messages: [{ ...fixture('/deploy staging'), unsettled: 'lab-item' }] },
   { id: 'one', label: 'One queued message', messages: [fixture('Hold off on the restart until the search worker reports.', 'front')] },
   {
     id: 'many',

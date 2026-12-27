@@ -43,6 +43,9 @@ export const EXPLAIN_USAGE = `  lattice explain --session <conv-id> --rubric - <
       whose answer is the idea. Write the ideas from the source the user is
       learning from, not from memory. Post it, write your message, then end
       your turn. The result arrives as a message from the user.
+      Without a TypeSafe key the card is a practice card: the user writes
+      and sends their explanation with nothing marking it, and you judge it
+      against your rubric when it arrives.
 
   lattice explain log --session <conv-id> [--id <explain-id>]
       How the user's attempt went: each change in the marks with their draft
@@ -111,9 +114,15 @@ export async function runExplainCommand(args: string[]): Promise<void> {
   }
   const response = await call(`${encodeURIComponent(session)}/explain`, { method: 'POST', body: JSON.stringify(rubric) });
   if (!response.ok) fail(await errorOf(response));
-  const body = (await response.json()) as { id: string };
+  const body = (await response.json()) as { id: string; practice?: boolean };
   process.stdout.write(
     `The explain-back is on a card in your thread (${body.id}). Now write your message and end your turn: the card shows below the message once your turn ends.`
     + ' The message does not repeat the prompt or hint at the ideas. The result arrives as a message from the user.\n',
   );
+  if (body.practice) {
+    process.stdout.write(
+      'No TypeSafe key is configured, so it is a practice card: nothing marks the draft as the user types, and the hints were not checked for giving the idea away.'
+      + ' When their explanation arrives, judge it against your rubric and discuss it with them. Tell them a TypeSafe key in Settings → System turns on live marking.\n',
+    );
+  }
 }

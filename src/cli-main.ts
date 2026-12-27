@@ -31,7 +31,7 @@ import { KEYS_USAGE, runKeysCommand } from './cli/keys-command.js';
 const HELP = `lattice-app — Lattice
 
 Usage:
-  lattice-app [serve] [--port N] [--host H]
+  lattice-app [serve] [--port N] [--host H] [--data-moved]
       Start the HTTP server (default if no command).
 
 Agents dispatch with the same program through <data folder>/bin/lattice,

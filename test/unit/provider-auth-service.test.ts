@@ -252,7 +252,7 @@ describe('Claude model catalog', () => {
     const probe = vi.fn()
       .mockRejectedValueOnce(new Error('Not logged in'))
       .mockResolvedValue([
-        { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus 5.5' },
+        { value: 'opus', resolvedModel: 'claude-opus-5-6', displayName: 'Opus 5.6' },
         { value: 'claude-sonnet-4-6', resolvedModel: 'claude-sonnet-4-6', displayName: 'Sonnet 4.6' },
       ]);
     const service = new ProviderAuthService({
@@ -263,7 +263,7 @@ describe('Claude model catalog', () => {
 
     expect(await service.getClaudeModelCatalog()).toEqual({ source: 'unavailable', error: 'Not logged in' });
     const listed = await service.getClaudeModelCatalog();
-    expect(listed.source === 'cli' && listed.models.map((m) => m.id)).toEqual(['claude-opus-5-5', 'claude-sonnet-4-6']);
+    expect(listed.source === 'cli' && listed.models.map((m) => m.id)).toEqual(['claude-opus-5-6', 'claude-sonnet-4-6']);
     await service.getClaudeModelCatalog();
     expect(probe).toHaveBeenCalledTimes(2);
 

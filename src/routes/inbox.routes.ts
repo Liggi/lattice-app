@@ -1,8 +1,10 @@
 /**
  * `GET /api/inbox`: the cross-project Inbox (`types/inbox-feed.ts`). Reads
  * only local state, so it answers without waiting on git or GitHub.
+ * `GET /api/inbox/decisions/history`: questions answered, dismissed or taken
+ * down, for every open session or `?project=`.
  * `POST /api/inbox/dismiss` & `POST /api/inbox/restore`: dismiss or restore
- * alert items (`failing-pr`, `failed-run`) until their state changes.
+ * alert items (`failed-run`) until their state changes.
  * `POST /api/inbox/plugin-sync`: asks an outside source's provider to read
  * its source again now, for the refresh mark on its heading.
  */
@@ -10,14 +12,19 @@
 import { Router } from 'express';
 import { asyncHandler } from '@/middleware/error-handler.js';
 import { buildInboxFeed } from '@/services/sessions/inbox-feed.js';
-import { readInboxSources } from '@/services/sessions/inbox-feed-sources.js';
+import { readDecisionHistory, readInboxSources } from '@/services/sessions/inbox-feed-sources.js';
 import { alertSignature, inboxDismissals } from '@/services/sessions/inbox-dismissals.js';
+import { noteInboxChanged } from '@/services/sessions/session-status-changes.js';
 import { findPluginInboxProvider } from '@/services/plugins/plugin-registry.js';
 
 export function createInboxRoutes(): Router {
   const router = Router();
   router.get('/', asyncHandler(async (_req, res) => {
     res.json(buildInboxFeed(await readInboxSources()));
+  }));
+
+  router.get('/decisions/history', asyncHandler(async (req, res) => {
+    res.json({ decisions: await readDecisionHistory(typeof req.query.project === 'string' ? req.query.project : undefined) });
   }));
 
   router.post('/dismiss', asyncHandler(async (req, res) => {
@@ -33,6 +40,7 @@ export function createInboxRoutes(): Router {
       const provider = findPluginInboxProvider(pluginMatch[1]);
       if (provider?.dismiss) {
         await provider.dismiss(pluginMatch[2]);
+        noteInboxChanged(id);
         res.json({ ok: true, dismissed: true });
         return;
       }
@@ -41,7 +49,10 @@ export function createInboxRoutes(): Router {
     const feed = buildInboxFeed({ ...sources, isDismissed: undefined });
     const item = feed.items.find((candidate) => candidate.id === id);
     const sig = item ? alertSignature(item) : null;
-    if (sig) inboxDismissals().dismiss(id, sig);
+    if (sig) {
+      inboxDismissals().dismiss(id, sig);
+      noteInboxChanged(id);
+    }
     res.json({ ok: true, dismissed: Boolean(sig) });
   }));
 
@@ -54,6 +65,7 @@ export function createInboxRoutes(): Router {
       return;
     }
     const restored = inboxDismissals().restore(id);
+    if (restored) noteInboxChanged(id);
     res.json({ ok: true, restored });
   }));
 
@@ -83,6 +95,7 @@ export function createInboxRoutes(): Router {
       res.status(502).json({ error: error instanceof Error && error.message ? error.message : `The ${pluginId} plugin could not do that` });
       return;
     }
+    noteInboxChanged(itemId);
     res.json({ ok: true });
   }));
 

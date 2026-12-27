@@ -1,4 +1,5 @@
 import React from 'react';
+import { ink } from '../../../utils/ink.js';
 
 /**
  * GitHub's pull-request state icons, redrawn from Octicons (MIT), and the state
@@ -9,10 +10,10 @@ import React from 'react';
 export type PrState = 'open' | 'draft' | 'merged' | 'closed';
 
 export const PR_COLOR: Record<PrState, string> = {
-  open: '#3FB950',
-  draft: '#8B949E',
-  merged: '#A371F7',
-  closed: '#F85149',
+  open: ink('#3FB950'),
+  draft: ink('#8B949E'),
+  merged: ink('#A371F7'),
+  closed: ink('#F85149'),
 };
 
 const PATHS: Record<PrState, string> = {
@@ -32,11 +33,11 @@ export function PrStateIcon({ state, size = 14 }: { state: PrState; size?: numbe
 
 /** GitHub review states, with the colours GitHub gives them. */
 export const REVIEW_STATE: Record<string, { label: string; color: string }> = {
-  APPROVED: { label: 'approved', color: '#3FB950' },
-  CHANGES_REQUESTED: { label: 'changes requested', color: '#D29922' },
-  COMMENTED: { label: 'commented', color: '#8B949E' },
-  DISMISSED: { label: 'dismissed', color: '#8B949E' },
-  PENDING: { label: 'pending', color: '#D29922' },
+  APPROVED: { label: 'approved', color: ink('#3FB950') },
+  CHANGES_REQUESTED: { label: 'changes requested', color: ink('#D29922') },
+  COMMENTED: { label: 'commented', color: ink('#8B949E') },
+  DISMISSED: { label: 'dismissed', color: ink('#8B949E') },
+  PENDING: { label: 'pending', color: ink('#D29922') },
 };
 
 /** A branch name, styled the way GitHub renders refs. */
@@ -44,7 +45,7 @@ export function BranchChip({ name }: { name: string }): React.JSX.Element {
   return (
     <span
       className="inline-block rounded px-1.5 py-[1px] font-mono text-[11px] whitespace-nowrap"
-      style={{ backgroundColor: '#388BFD26', color: '#58A6FF' }}
+      style={{ backgroundColor: '#388BFD26', color: ink('#58A6FF') }}
     >
       {name}
     </span>

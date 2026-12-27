@@ -29,7 +29,9 @@
  *
  * **Acceptance is not incorporation.** Claude acknowledges a queued message
  * in milliseconds and only folds it into a turn later — possibly the turn
- * that was running, possibly the one after. The acknowledgement is what the
+ * that was running, possibly the one after. Codex does too, and drops the
+ * message if the turn is stopped first; it is then unread again, and goes with
+ * whatever is next sent. The acknowledgement is what the
  * sender's receipt is made of; the incorporation is what the thread's
  * `input:read` is made of, and they are written at different moments. A
  * provider that never answers has told us nothing at all: those rows stay
@@ -38,6 +40,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { COMMAND_START_EXTRA_KEY } from '@liggi/agent-ui-harness/protocol';
 import type { SessionManager, SteerStage } from '@liggi/agent-ui-harness/server';
 import { ConfigService } from '../infrastructure/config-service.js';
 import { createLogger } from '../infrastructure/logger.js';
@@ -55,6 +58,7 @@ import {
 } from '../../types/immediate-delivery.js';
 import { latticeCli } from './pickup-prompts.js';
 import {
+  commandStartIn,
   composeInboxInput,
   drainHeld,
   drainInbox,
@@ -63,7 +67,7 @@ import {
   releaseInboxReservation,
   readAttachments,
   reserveInboxItems,
-  unreadInboxItems,
+  takeReadyInboxItems,
 } from './session-inbox.js';
 import { withTurnAdmission, type TurnAdmission } from './turn-admission.js';
 import { noteTurnStarted } from './session-status-changes.js';
@@ -114,7 +118,7 @@ export async function deliverIntoRunningTurn(input: {
   }
 
   const reservationId = randomUUID();
-  const rows = unreadInboxItems(sessionId, { runningTurn: true });
+  const rows = takeReadyInboxItems(sessionId, { runningTurn: true });
   if (!rows.some((row) => row.id === inboxId)) {
     // Something read or reserved the row between writing it and here. Not an
     // error: whoever took it owns delivering it.
@@ -133,6 +137,7 @@ export async function deliverIntoRunningTurn(input: {
   // A compaction holds the batch until it ends, so the note says that rather than describing a running turn.
   const compacting = compactingFromNewestFirst(iterateEventsNewestFirst(sessionId, COMPACTION_STATE_EVENT_TYPES));
   const text = composeInboxInput(rows, latticeCli(), { midTurn: true, compacting });
+  const commandStart = commandStartIn(rows, text);
   // The latest choice wins, as it would have if each message had been sent on its own.
   const model = [...rows].reverse().find((row) => row.model)?.model ?? undefined;
   const reasoningEffort = [...rows].reverse().find((row) => row.reasoning_effort)?.reasoning_effort ?? undefined;
@@ -204,14 +209,21 @@ export async function deliverIntoRunningTurn(input: {
           markInboxReservation(reservationId, 'accepted');
           return;
         case 'incorporated':
-          // Codex acknowledges and incorporates in the same call, so this can
-          // arrive before the harness has told us which `input:sent` carried
-          // the batch. Hold it until it has.
+          // This can arrive before the harness has told us which `input:sent`
+          // carried the batch. Hold it until it has.
           if (!steerReturned && sentSeq === undefined) {
             bufferedIncorporation = stage;
             return;
           }
           recordIncorporation(stage, answeredUncertain);
+          return;
+        case 'not-taken':
+          // Unread again. The turn's end drains the inbox, except after a
+          // Stop, when it waits for the user (`auto-drain-guard.ts`).
+          releaseInboxReservation(reservationId);
+          logger.info('The turn ended without taking the batch; it is unread again', {
+            sessionId, reservationId, items: ids.length, evidence: stage.evidence,
+          });
           return;
       }
     } catch (err) {
@@ -227,10 +239,11 @@ export async function deliverIntoRunningTurn(input: {
   const outcome = await sessionManager.steer(sessionId, {
     input: text,
     deliveryId: reservationId,
-    ...(attachments.length > 0 || model || reasoningEffort
+    ...(attachments.length > 0 || model || reasoningEffort || commandStart
       ? {
           extra: {
             ...(attachments.length > 0 ? { attachments } : {}),
+            ...(commandStart ? { [COMMAND_START_EXTRA_KEY]: commandStart } : {}),
             ...(model ? { model } : {}),
             ...(reasoningEffort ? { reasoningEffort } : {}),
           },
@@ -310,13 +323,17 @@ export async function handOverNow(sessionId: string, inboxId: string): Promise<v
   }
   try {
     await withTurnAdmission(sessionId, 'send', async (admission) => {
+      const sessionManager = requireSessionManager();
       const result = await deliverIntoRunningTurn({
-        sessionManager: requireSessionManager(),
+        sessionManager,
         sessionId,
         admission,
         inboxId,
       });
-      if (result.status === 'rejected') await drainHeld(sessionId, admission);
+      if (result.status === 'rejected') {
+        sessionManager.reconcileProviderTurn?.(sessionId);
+        await drainHeld(sessionId, admission, { explicit: false });
+      }
     });
   } catch (err) {
     logger.error('Handing a row over failed; it stays in the inbox', err instanceof Error ? err : new Error(String(err)), {

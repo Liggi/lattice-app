@@ -1,7 +1,10 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import type Database from 'better-sqlite3';
 import type { Statement } from 'better-sqlite3';
 import { createLogger } from '../infrastructure/logger.js';
+import { dataFolderId } from '../../utils/data-folder.js';
 
 const logger = createLogger('ConversationService');
 
@@ -135,6 +138,8 @@ export interface SegmentRow {
  */
 export class ConversationService {
   private db!: Database.Database;
+  /** The data folder this store is in; an in-memory store has no mark. */
+  private folder: { path: string; id: string | null } = { path: ':memory:', id: null };
   private initialized = false;
 
   // Prepared statements
@@ -145,6 +150,7 @@ export class ConversationService {
     updateConversationTimestamp: Statement;
     endSegment: Statement;
     getConversation: Statement;
+    getDataFolder: Statement;
     getSegments: Statement;
     getSegmentById: Statement;
     getLatestSegment: Statement;
@@ -182,6 +188,10 @@ export class ConversationService {
   initialize(db: Database.Database): void {
     if (this.initialized) return;
     this.db = db;
+    if (!db.memory) {
+      const dir = fs.realpathSync(path.dirname(db.name));
+      this.folder = { path: dir, id: dataFolderId(dir) };
+    }
     this.createTables();
     this.prepareStatements();
     this.initialized = true;
@@ -311,6 +321,24 @@ export class ConversationService {
       logger.info('Added promoted_at column to conversations table');
     }
 
+    // The data folder each conversation belongs to (otherDataFolder).
+    const columns = this.db.pragma('table_info(conversations)') as Array<{ name: string }>;
+    for (const name of ['data_folder', 'data_folder_id']) {
+      if (columns.some(col => col.name === name)) continue;
+      this.db.exec(`ALTER TABLE conversations ADD COLUMN ${name} TEXT DEFAULT NULL`);
+      logger.info(`Added ${name} column to conversations table`);
+    }
+    // Written again at each start, so that after the folder is renamed, or
+    // restored to its place from a backup, a later copy of it names what it is
+    // a copy of. Rows with no folder are from before the columns, or written
+    // since by an older version, and are this store's own.
+    this.db.prepare(`
+      UPDATE conversations SET data_folder = @path, data_folder_id = @id
+      WHERE data_folder IS NULL
+         OR (data_folder = @path AND data_folder_id IS NOT @id)
+         OR (data_folder != @path AND data_folder_id = @id)
+    `).run(this.folder);
+
     // Add reasoning_effort to segments if it doesn't exist. Nullable on
     // purpose: an existing segment's setting was never recorded, and NULL says
     // "unknown" rather than claiming a default was somebody's choice.
@@ -329,8 +357,8 @@ export class ConversationService {
   private prepareStatements(): void {
     this.stmts = {
       insertConversation: this.db.prepare(`
-        INSERT INTO conversations (conversation_id, created_at, updated_at, working_directory, workspace, latest_provider, latest_segment_id, initial_prompt, picked_up_from, coordinator, service_tier, profile, worker_role)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO conversations (conversation_id, created_at, updated_at, working_directory, workspace, latest_provider, latest_segment_id, initial_prompt, picked_up_from, coordinator, service_tier, profile, worker_role, data_folder, data_folder_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `),
 
       insertSegment: this.db.prepare(`
@@ -352,6 +380,10 @@ export class ConversationService {
 
       getConversation: this.db.prepare(`
         SELECT * FROM conversations WHERE conversation_id = ?
+      `),
+
+      getDataFolder: this.db.prepare(`
+        SELECT data_folder FROM conversations WHERE conversation_id = ?
       `),
 
       getSegments: this.db.prepare(`
@@ -465,6 +497,52 @@ export class ConversationService {
     };
   }
 
+  /**
+   * The data folder a conversation belongs to, or null when it is this one.
+   *
+   * Session data gets copied to try something on a private server: the whole
+   * folder, the database file, or a project's rows. The copy brings its unread
+   * inbox and its cut-off turns with it, and a server starting on it took both
+   * for its own and set real agents working on them (2026-12-24). The record
+   * travels with the rows, and only the folder itself, at its place or
+   * renamed, matches it. Whether the original can be found says nothing: it
+   * may be unreadable, or have moved on and left its copies behind.
+   */
+  otherDataFolder(conversationId: string): string | null {
+    const row = this.stmts.getDataFolder.get(conversationId) as { data_folder: string | null } | undefined;
+    return row?.data_folder && row.data_folder !== this.folder.path ? row.data_folder : null;
+  }
+
+  /**
+   * Take on every conversation here that belongs to another data folder,
+   * because whoever starts the server says that folder was moved here
+   * (`--data-moved`). A move to another disk or machine writes new files, as a
+   * copy does, so only a person can say which it was. Refused while the folder
+   * is still where it was, or when that cannot be told.
+   */
+  claimMovedData(): void {
+    const origins = this.db.prepare(`
+      SELECT DISTINCT data_folder AS path, data_folder_id AS id FROM conversations WHERE data_folder != ?
+    `).all(this.folder.path) as Array<{ path: string; id: string | null }>;
+    if (origins.length === 0) return;
+    for (const origin of origins) {
+      let there: string | null = null;
+      try {
+        there = dataFolderId(origin.path);
+      } catch (error) {
+        const { code, message } = error as NodeJS.ErrnoException;
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+          throw new Error(`Not taking over the conversations here: could not check whether their data folder is still at ${origin.path} (${message})`);
+        }
+      }
+      if (there !== null && there === origin.id) {
+        throw new Error(`Not taking over the conversations here: their data folder is still at ${origin.path}, so this one is a copy`);
+      }
+    }
+    const { changes } = this.db.prepare('UPDATE conversations SET data_folder = @path, data_folder_id = @id WHERE data_folder != @path').run(this.folder);
+    logger.info('Took over conversations whose data was moved here', { conversations: changes, from: origins.map((origin) => origin.path) });
+  }
+
   // --- CRUD ---
 
   /**
@@ -512,6 +590,8 @@ export class ConversationService {
         params.serviceTier || null,
         params.profile || null,
         params.workerRole || null,
+        this.folder.path,
+        this.folder.id,
       );
 
       this.stmts.insertSegment.run(
@@ -888,6 +968,11 @@ export class ConversationService {
     });
 
     return { conversations, total: count };
+  }
+
+  /** Whether any conversation here, archived or not, ever got as far as its agent answering. A start that failed keeps its placeholder. */
+  hasStarted(): boolean {
+    return this.db.prepare("SELECT 1 FROM conversation_segments WHERE provider_session_id NOT LIKE 'pending-%' LIMIT 1").get() !== undefined;
   }
 
   /**

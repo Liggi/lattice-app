@@ -118,3 +118,22 @@ export async function reactToUsersMessage(options: {
   }
   return { ...(result ?? {}), conversationId: options.conversationId };
 }
+
+/** `lattice session hint` — a hint under the reply the coordinator is writing, through `/api/harness/:id/hints`. */
+export async function leaveHint(options: {
+  host: string;
+  port: number;
+  conversationId: string;
+  hint: { title?: string; note: string; picture?: string };
+}): Promise<void> {
+  const response = await fetch(`http://${options.host}:${options.port}/api/harness/${encodeURIComponent(options.conversationId)}/hints`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...serverAuthHeaders() },
+    body: JSON.stringify(options.hint),
+  });
+  if (response.ok) return;
+  const text = await response.text();
+  let reason = text;
+  try { reason = (parseJson(text) as { error?: string }).error ?? text; } catch { /* not JSON: the text says it */ }
+  throw new Error(`no hint left: ${reason}`);
+}

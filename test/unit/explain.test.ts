@@ -1,6 +1,31 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { concealOpenExplainReasoning, explainStatus, foldExplains, nextFlags, nextMarks, shownMark, splitSentences, type ExplainAskedData } from '../../src/types/explain.js';
 import { placeDecisionsAtTurnEnd } from '../../src/types/decisions.js';
+
+const log: { seq: number; type: string; data: unknown }[] = [];
+const askJev = vi.fn();
+const toAgent = vi.fn((_item: { text: string }) => 'in-1');
+
+vi.mock('../../src/harness/setup.js', () => ({ getHarnessSessionManager: () => ({}) }));
+vi.mock('../../src/harness/harness-custom-events.js', () => ({
+  appendCustomHarnessEvent: (_manager: unknown, _sessionId: string, type: string, data: unknown) => {
+    const event = { seq: log.length + 1, type, data };
+    log.push(event);
+    return event;
+  },
+}));
+vi.mock('../../src/session-history/repository.js', () => ({
+  getEvents: (_sessionId: string, opts: { types?: string[] } = {}) => log.filter((event) => !opts.types || opts.types.includes(event.type)),
+}));
+vi.mock('../../src/services/infrastructure/typesafe-client.js', () => ({
+  askJev: (...args: unknown[]) => askJev(...args),
+  isTypeSafeConfigured: () => true,
+  TypeSafeUnavailableError: class extends Error {},
+}));
+vi.mock('../../src/services/sessions/session-inbox.js', () => ({ enqueueInboxItem: (item: { text: string }) => toAgent(item) }));
+vi.mock('../../src/services/sessions/immediate-delivery.js', () => ({ handOverNow: async () => {} }));
+
+const { checkExplain, finishExplain, EXPLAIN_JEV_MODEL } = await import('../../src/services/sessions/explain-back.js');
 
 const ASKED: ExplainAskedData = {
   id: 'e1',
@@ -74,6 +99,103 @@ describe('foldExplains', () => {
     expect(state?.last?.text).toBe('It tilts and days are longer');
     expect(state?.hints).toEqual(['days']);
     expect(state?.finished?.passed).toBe(true);
+  });
+});
+
+describe('finishing', () => {
+  /** What Jev says of each draft: the two ideas' scores, the misconception's probability, and how sure it is of the scores. */
+  const jev: Record<string, { tilt: number; days: number; closer?: number; confidence?: number }> = {
+    'It tilts and days are longer.': { tilt: 1.9, days: 1.9 },
+    'It tilts and days are maybe a bit different.': { tilt: 1.9, days: 1.28 },
+    'It tilts and that is it.': { tilt: 1.9, days: 0.5, confidence: 0.24 },
+    'The axis leans, so there is more daylight.': { tilt: 1.7, days: 1.45 },
+    'We are closer to the sun. Days are longer.': { tilt: 1.5, days: 1.9, closer: 0.9 },
+    'It tilts, not that we are closer. Days are longer.': { tilt: 1.9, days: 1.9, closer: 0.5 },
+    'It tilts.': { tilt: 1.9, days: 0.1 },
+    'It sort of tilts.': { tilt: 1.3, days: 0.1 },
+  };
+  const finish = async (text: string) => {
+    await finishExplain('conv-1', 'e1', text);
+    return { card: foldExplains(log).get('e1')!.finished!, line: toAgent.mock.lastCall![0].text };
+  };
+
+  beforeEach(() => {
+    log.length = 0;
+    log.push({ seq: 1, type: 'explain:asked', data: ASKED });
+    toAgent.mockClear();
+    askJev.mockReset();
+    askJev.mockImplementation(async (state: { explanation: string }, _questions: unknown, { model }: { model: string }) => {
+      const { tilt, days, closer = 0.02, confidence = 0.9 } = jev[state.explanation];
+      return { model, ms: 1, answers: { 'idea:tilt': { score: tilt, confidence }, 'idea:days': { score: days, confidence }, 'mis:m1': { noul: closer }, 'where:m1': { choice: 's0' } } };
+    });
+  });
+
+  it.each([
+    ['a weakened edit that scores just under the pass mark', 'It tilts and days are maybe a bit different.', 'part', 'Days are longer: partly there'],
+    ['an edit that drops an idea while Jev is unsure', 'It tilts and that is it.', 'none', 'Days are longer: missing'],
+  ])('does not pass %s on the credit of an earlier draft', async (_name, edit, mark, line) => {
+    expect((await checkExplain('conv-1', 'e1', 'It tilts and days are longer.')).status).toBe('demonstrated');
+    expect(await checkExplain('conv-1', 'e1', edit)).toMatchObject({ status: 'add-more', marks: { tilt: 'met', days: mark } });
+    const done = await finish(edit);
+    expect(done.card).toMatchObject({ passed: false, marks: { tilt: 'met', days: mark } });
+    expect(done.line).toContain('1 of 2 ideas got it');
+    expect(done.line).toContain(line);
+    expect(askJev).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a mark steady while other ideas are still missing, and settles it on the finished text', async () => {
+    await checkExplain('conv-1', 'e1', 'It tilts.');
+    expect((await checkExplain('conv-1', 'e1', 'It sort of tilts.')).marks).toEqual({ tilt: 'met', days: 'none' });
+    const done = await finish('It sort of tilts.');
+    expect(done.card.marks).toEqual({ tilt: 'part', days: 'none' });
+    expect(done.line).toContain('0 of 2 ideas got it');
+  });
+
+  it('passes a rewording, on the check already made', async () => {
+    await checkExplain('conv-1', 'e1', 'It tilts and days are longer.');
+    expect((await checkExplain('conv-1', 'e1', 'The axis leans, so there is more daylight.')).status).toBe('demonstrated');
+    const done = await finish('The axis leans, so there is more daylight.');
+    expect(done.card).toMatchObject({ passed: true, marks: { tilt: 'met', days: 'met' }, flags: [] });
+    expect(done.line).toContain('understanding demonstrated');
+    expect(askJev).toHaveBeenCalledTimes(2);
+  });
+
+  it('holds a stated misconception against the text that states it, and not once it is corrected', async () => {
+    const wrong = await checkExplain('conv-1', 'e1', 'We are closer to the sun. Days are longer.');
+    expect(wrong).toMatchObject({ status: 'revisit', flags: [{ id: 'm1', sentence: 'We are closer to the sun.' }] });
+    expect(await checkExplain('conv-1', 'e1', 'It tilts, not that we are closer. Days are longer.')).toMatchObject({ status: 'demonstrated', flags: [] });
+    const done = await finish('It tilts, not that we are closer. Days are longer.');
+    expect(done.card).toMatchObject({ passed: true, flags: [] });
+    expect(done.line).not.toContain('Still flagged');
+  });
+
+  it('judges the text sent, when it changed after the last check', async () => {
+    expect((await checkExplain('conv-1', 'e1', 'It tilts and days are longer.')).status).toBe('demonstrated');
+    const done = await finish('We are closer to the sun. Days are longer.');
+    expect(done.card).toMatchObject({ passed: false, text: 'We are closer to the sun. Days are longer.' });
+    expect(done.line).toContain('Still flagged: Seasons come from distance to the sun. In: "We are closer to the sun."');
+  });
+
+  it('gives an emptied card no marks from the draft that was deleted', async () => {
+    await checkExplain('conv-1', 'e1', 'It tilts and days are longer.');
+    const done = await finish('');
+    expect(done.card).toMatchObject({ passed: false, marks: {} });
+    expect(done.line).toContain('0 of 2 ideas got it');
+  });
+
+  it('checks again a draft last checked by another version of Jev', async () => {
+    const text = 'It tilts and days are maybe a bit different.';
+    log.push({ seq: 2, type: 'explain:checked', data: { id: 'e1', text, marks: { tilt: 'met', days: 'met' }, flags: [], status: 'demonstrated', scores: { tilt: { score: 1.9, confidence: 1 }, days: { score: 1.9, confidence: 1 } }, misconceptionP: { m1: 0 }, model: 'jev-1.13.0', ms: 1 } });
+    expect((await finish(text)).card.passed).toBe(false);
+    expect(askJev.mock.lastCall![2].model).toBe(EXPLAIN_JEV_MODEL);
+  });
+
+  it('sends a practice card on unmarked', async () => {
+    log[0].data = { ...ASKED, practice: true };
+    const { card, line } = await finish('It tilts and days are longer.');
+    expect(card).toEqual({ id: 'e1', passed: false, text: 'It tilts and days are longer.', inboxId: 'in-1' });
+    expect(line).toContain('Nothing marked it');
+    expect(askJev).not.toHaveBeenCalled();
   });
 });
 

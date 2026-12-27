@@ -6,6 +6,7 @@ import { BrandCard, ShowMore, Avatar } from './BrandCard.js';
 import { unwrapResult, parseDelimited } from './unwrapResult.js';
 import { parseSlackText } from './slackText.js';
 import { MarkdownView, McpResultBody } from './McpResultBody.js';
+import { ink } from '../../../utils/ink.js';
 
 /**
  * Slack results arrive as CSV, with Slack's own mrkdwn inside the Text column.
@@ -64,28 +65,28 @@ function renderMrkdwn(raw: string): React.ReactNode[] {
 
     if (t.startsWith('<@')) {
       parts.push(
-        <span key={k} className="rounded px-1 text-[inherit]" style={{ backgroundColor: '#1D9BD11A', color: '#1D9BD1' }}>
+        <span key={k} className="rounded px-1 text-[inherit]" style={{ backgroundColor: '#1D9BD11A', color: ink('#1D9BD1') }}>
           @{t.slice(2, -1).split('|')[1] ?? t.slice(2, -1)}
         </span>,
       );
     } else if (t.startsWith('<#')) {
       const label = t.slice(2, -1).split('|')[1];
       parts.push(
-        <span key={k} style={{ color: '#1D9BD1' }}>
+        <span key={k} style={{ color: ink('#1D9BD1') }}>
           #{label ?? t.slice(2, -1)}
         </span>,
       );
     } else if (t.startsWith('<') && t.includes('|')) {
       const [href, label] = t.slice(1, -1).split('|');
       parts.push(
-        <a key={k} href={href} target="_blank" rel="noopener noreferrer" style={{ color: '#1D9BD1' }} className="no-underline hover:underline">
+        <a key={k} href={href} target="_blank" rel="noopener noreferrer" style={{ color: ink('#1D9BD1') }} className="no-underline hover:underline">
           {label}
         </a>,
       );
     } else if (t.startsWith('<http')) {
       const href = t.slice(1, -1);
       parts.push(
-        <a key={k} href={href} target="_blank" rel="noopener noreferrer" style={{ color: '#1D9BD1' }} className="no-underline hover:underline">
+        <a key={k} href={href} target="_blank" rel="noopener noreferrer" style={{ color: ink('#1D9BD1') }} className="no-underline hover:underline">
           {href.length > 60 ? href.slice(0, 59) + '…' : href}
         </a>,
       );
@@ -230,7 +231,7 @@ function MessageRow({
               target="_blank"
               rel="noopener noreferrer"
               className="text-[10px] no-underline hover:underline"
-              style={{ color: '#1D9BD1' }}
+              style={{ color: ink('#1D9BD1') }}
             >
               open
             </a>
@@ -291,7 +292,7 @@ function SentMessage({ input, unwrapped }: { input: Record<string, unknown>; unw
           target="_blank"
           rel="noopener noreferrer"
           className="mt-1 inline-block text-[11px] no-underline hover:underline"
-          style={{ color: '#1D9BD1' }}
+          style={{ color: ink('#1D9BD1') }}
         >
           open in Slack
         </a>

@@ -9,6 +9,7 @@ import { useSession } from '@liggi/agent-ui-harness/client';
 import type { ActionTraceEntry, DisconnectCause, HydrationPhase } from '@liggi/agent-ui-harness/client';
 import type {
   ContextCompactionData,
+  ContextUnsavedData,
   InputSentData,
   SessionEvent,
   TurnEndData,
@@ -20,6 +21,7 @@ import { derivePendingWork, type PendingWork } from '@/harness/derive-pending-wo
 import type { PendingMessage, ConsumedMessage, PastedSpan } from '@liggi/agent-ui-harness/protocol';
 import { foldInbox, type InboxFold, type InboxQueuedData } from '@/types/inbox';
 import { foldAgentReactions, foldReactions } from '@/types/message-reactions';
+import { foldHints, type StudyHint } from '@/types/study-hint';
 import type { CollapsedGroup } from '@liggi/agent-ui-harness/protocol';
 import type { ChatMessage, DisplayContentBlock, MessageAttribution } from '../types/index.js';
 import type { CollapsedGroupData, ToolCallData } from '@liggi/agent-ui-toolkit';
@@ -29,9 +31,10 @@ import type { CodexThreadGoal } from '@/services/process/codex-app-server-types'
 import { PROJECT_NOTED_EVENT, type ProjectNotedData } from '@/types/project-state';
 import { FEEDBACK_PROPOSED_EVENT, type FeedbackProposedData } from '@/types/feedback';
 import { EXPLAIN_ASKED_EVENT, concealOpenExplainReasoning, foldExplains, type ExplainAskedData, type ExplainState } from '@/types/explain';
-import { DECISION_ANSWERED_EVENT, DECISION_ASKED_EVENT, foldDecisions, placeDecisionsAtTurnEnd, shownLatestDecision, shownOpenDecision, withdrawnDecisionAnswers, type DecisionAnsweredData, type ShownDecision, type ShownOpenDecision, type DecisionAskedData, type ThreadDecisions } from '@/types/decisions';
+import { DECISION_ANSWERED_EVENT, DECISION_ASKED_EVENT, foldDecisions, placeDecisionsAtTurnEnd, shownCurrentDecisions, shownOpenDecisions, withdrawnDecisionAnswers, type DecisionAnsweredData, type ShownDecision, type ShownOpenDecision, type DecisionAskedData, type ThreadDecisions } from '@/types/decisions';
 import { foldHeldReplies, repliedAt, type HeldReply } from '@/types/held-replies';
 import { withoutQuietTurnMarker } from '@/constants/quiet-turn';
+import { unsavedContextReason } from '@/types/unsaved-context';
 import {
   isWorkerEventType,
   isWorkerInput,
@@ -57,10 +60,13 @@ export type RenderItem =
 /**
  * A message the session has not taken in yet: parked on a Claude session's
  * stdin, or in a session's inbox (`src/types/inbox.ts`). `undeliverable` is
- * set when a drain could not hand it over, so it says why.
+ * set when a drain could not hand it over, so it says why. `unsettled` is the
+ * inbox item of a command that may already have run, which only the user sends
+ * again.
  */
 export interface PendingInput extends PendingMessage {
   undeliverable: string | null;
+  unsettled?: string;
   /** Images or documents sent with it, drawn above the text as in the thread. */
   attachments?: DisplayContentBlock[];
   /** The stretches of its text the user pasted, counted back from the end. */
@@ -138,14 +144,16 @@ export interface UseHarnessSessionReturn {
   reactions: ReadonlyMap<string, readonly string[]>;
   /** The agent's own reactions on the user's messages, by message id. */
   agentReactions: ReadonlyMap<string, readonly string[]>;
+  /** The hints left under the agent's replies, by message id. */
+  hints: ReadonlyMap<string, StudyHint>;
   /** The agent's questions to the user (`lattice ask`) with their answers, and answers taken back unread. */
   decisions: ThreadDecisions;
   /** The agent's explain-backs (`lattice explain`), each with the user's latest check, hints and finish. */
   explains: ReadonlyMap<string, ExplainState>;
-  /** The open question whose card the thread shows now, if any: what the panel and the composer keep in reach. */
-  openDecision: ShownOpenDecision | null;
-  /** The latest question once shown, open or not: the panel's Your calls row for it. */
-  latestDecision: ShownDecision | null;
+  /** The questions waiting on the user whose cards the thread shows now, oldest first: what the composer keeps in reach. */
+  openDecisions: readonly ShownOpenDecision[];
+  /** Each current question once shown, open or not: the panel's rows for them. */
+  currentDecisions: readonly ShownDecision[];
   /** Replies held in the panel before they go (`held-replies.ts`), by id. */
   heldReplies: ReadonlyMap<string, HeldReply>;
   /** When the user last replied about each thread (`t:<seq>`) and card (`d:<id>`). */
@@ -170,6 +178,31 @@ export interface UseHarnessSessionReturn {
   releaseHistory: () => boolean;
 }
 
+const NO_EVENTS: SessionEvent[] = [];
+
+/** The open question's events from before the loaded ones, asked for whenever the loaded ones start somewhere new and hold no question. */
+function useOlderQuestions(conversationId: string | null, baseUrl: string, events: readonly SessionEvent[], ready: boolean): SessionEvent[] {
+  const [found, setFound] = useState<{ conversationId: string; events: SessionEvent[] } | null>(null);
+  const first = events[0]?.seq ?? 0;
+  const missing = ready && first > 1;
+  useEffect(() => {
+    if (!conversationId || !missing) return;
+    const stop = new AbortController();
+    void fetch(`${baseUrl}/${encodeURIComponent(conversationId)}/decisions/open`, { signal: stop.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`The open questions could not be read (${response.status})`);
+        setFound({ conversationId, events: (await response.json() as { events: SessionEvent[] }).events });
+      })
+      .catch((error: unknown) => { if (!stop.signal.aborted) console.error('[Decisions]', error); });
+    return () => stop.abort();
+  }, [conversationId, baseUrl, missing, first]);
+  return useMemo(() => {
+    if (!missing || found?.conversationId !== conversationId) return NO_EVENTS;
+    const older = found.events.filter(({ seq }) => seq < first);
+    return older.length > 0 ? older : NO_EVENTS;
+  }, [missing, found, conversationId, first]);
+}
+
 export function useHarnessSession(
   conversationId: string | null,
   options?: { baseUrl?: string },
@@ -180,7 +213,6 @@ export function useHarnessSession(
     conversationId,
     {
       baseUrl,
-      onEvent: (_event) => {},
     },
   );
 
@@ -197,7 +229,11 @@ export function useHarnessSession(
     return byMessage;
   }, [events]);
   const agentReactions = useMemo<ReadonlyMap<string, readonly string[]>>(() => foldAgentReactions(events), [events]);
-  const decisions = useMemo<ThreadDecisions>(() => ({ byId: foldDecisions(events), withdrawnAnswers: withdrawnDecisionAnswers(events) }), [events]);
+  const hints = useMemo<ReadonlyMap<string, StudyHint>>(() => foldHints(events), [events]);
+  // The page holds only the newest events, and open questions can be older than those.
+  const olderQuestions = useOlderQuestions(conversationId, baseUrl, events, hydrationPhase === 'ready');
+  const decisionEvents = useMemo(() => (olderQuestions.length > 0 ? [...olderQuestions, ...events] : events), [olderQuestions, events]);
+  const decisions = useMemo<ThreadDecisions>(() => ({ byId: foldDecisions(decisionEvents), withdrawnAnswers: withdrawnDecisionAnswers(events) }), [decisionEvents, events]);
   const explains = useMemo<ReadonlyMap<string, ExplainState>>(() => foldExplains(events), [events]);
   const { pending: pendingMessages, consumed: consumedMessages } = useMemo(() => placeWaitingMessages(events, inbox), [events, inbox]);
 
@@ -207,10 +243,11 @@ export function useHarnessSession(
   // What the thread shows, in the order it shows it: a question sits below the message it closes.
   const threadEvents = useMemo(() => placeDecisionsAtTurnEnd(concealOpenExplainReasoning(events)), [events]);
   const messages = useMemo(() => eventsToMessages(threadEvents, eventContext.providerBySeq), [threadEvents, eventContext.providerBySeq]);
-  const openDecision = useMemo(() => shownOpenDecision(threadEvents, decisions.byId), [threadEvents, decisions]);
-  const latestDecision = useMemo(() => shownLatestDecision(threadEvents, decisions.byId), [threadEvents, decisions]);
+  const placedDecisions = useMemo(() => (decisionEvents === events ? threadEvents : placeDecisionsAtTurnEnd(decisionEvents)), [decisionEvents, events, threadEvents]);
+  const openDecisions = useMemo(() => shownOpenDecisions(placedDecisions, decisions.byId), [placedDecisions, decisions]);
+  const currentDecisions = useMemo(() => shownCurrentDecisions(placedDecisions, decisions.byId), [placedDecisions, decisions]);
   const heldReplies = useMemo(() => foldHeldReplies(events), [events]);
-  const replied = useMemo(() => repliedAt(events), [events]);
+  const replied = useMemo(() => repliedAt(decisionEvents), [decisionEvents]);
 
   // Group events → render items + subagent children (for rendering).
   // `isStreaming` feeds CollapsedToolGroup.isActive — gate on hydrationPhase
@@ -376,10 +413,11 @@ export function useHarnessSession(
     firstEventSeq: loaded[0]?.seq ?? null,
     reactions,
     agentReactions,
+    hints,
     decisions,
     explains,
-    openDecision,
-    latestDecision,
+    openDecisions,
+    currentDecisions,
     heldReplies,
     repliedAt: replied,
     send,
@@ -490,7 +528,7 @@ export function placeWaitingMessages(events: SessionEvent[], inbox: InboxFold): 
       ? { sender: item.sender, passedOn: item.passedOn }
       : undefined;
     if (item.readBySeq === null) {
-      pending.push({ inputEvent: item.event, text: shownText(item.text), undeliverable: item.undeliverable, attribution, attachments: attachmentsOf(item.event), pastes: pastesOf(item.event) });
+      pending.push({ inputEvent: item.event, text: shownText(item.text), undeliverable: item.undeliverable, ...(item.unsettled ? { unsettled: item.id } : {}), attribution, attachments: attachmentsOf(item.event), pastes: pastesOf(item.event) });
       continue;
     }
     // It enters the thread where the session took it in. A message sent into
@@ -918,6 +956,20 @@ function eventToMessage(
       };
     }
 
+    case 'context:unsaved': {
+      const data = event.data as ContextUnsavedData;
+      return {
+        id: `h-${event.seq}`,
+        messageId: `h-${event.seq}`,
+        type: 'error',
+        errorTitle: 'Claude may have forgotten part of this conversation',
+        content: `It could not save all of its history${unsavedContextReason(data.code)}. `
+          + 'With the next message, Lattice asks it to check the history here before repeating anything.',
+        timestamp: new Date(event.timestamp).toISOString(),
+        provider,
+      };
+    }
+
     case 'turn:end': {
       const data = event.data as TurnEndData;
       if (!data.compact) return null;
@@ -984,7 +1036,7 @@ function eventToMessage(
       // back: written as a park note that carries the name the panel showed.
       if ((event.type as string) === PROJECT_NOTED_EVENT) {
         const data = event.data as Partial<ProjectNotedData>;
-        if (data.by !== 'user' || (data.kind !== 'park' && data.kind !== 'unpark') || !data.label) return null;
+        if (data.by !== 'user' || (data.kind !== 'park' && data.kind !== 'unpark') || !data.label || data.withDecision) return null;
         return {
           id: `h-${event.seq}`,
           messageId: `h-${event.seq}`,

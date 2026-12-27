@@ -33,9 +33,9 @@ import { DatabaseProvider } from '../infrastructure/database-provider.js';
 import { setArchived } from '../../session-history/repository.js';
 import { hasUnreadInboxItems } from './session-inbox.js';
 import { readProjectState } from './project-state.js';
-import { readWorkerStates } from './worker-events.js';
+import { latestWorkerEventSeqs, readWorkerStates } from './worker-events.js';
 import { readWorkerRuntime } from './worker-runtime.js';
-import type { ProjectState } from '../../types/project-state.js';
+import type { ProjectOpenThread, ProjectState } from '../../types/project-state.js';
 import type { WorkerRuntime, WorkerState } from '../../types/worker-events.js';
 
 const logger = createLogger('WorkerAutoArchive');
@@ -68,26 +68,55 @@ export function archiveReason(state: WorkerState, facts: WorkerFacts, project: P
     const owed = [...project.attention, ...project.historical].some((item) => item.seq === facts.latestEventSeq);
     if (owed) return null;
   }
-  // A reassigned worker is on the thread its reassignment named, if any; the
-  // threads it left closing says nothing about the work it is on now.
-  const threads = [...project.open, ...project.closed].filter((thread) => thread.seq === state.thread
-    || (!state.movedOn && (thread.workers.includes(state.worker)
-      || (thread.owner?.kind === 'worker' && thread.owner.worker === state.worker))));
+  const threads = [...project.open, ...project.closed].filter((thread) => carriesThread(state, thread));
   if (threads.length > 0 && threads.every((thread) => thread.closedAt !== undefined)) return 'threads-closed';
-  const named = project.open.some((thread) => (thread.owner?.kind === 'worker' && thread.owner.worker === state.worker)
-    || (thread.waitingOn?.kind === 'worker' && thread.waitingOn.worker === state.worker));
-  if (named) return null;
+  if (project.open.some((thread) => threadNames(thread, state.worker))) return null;
   if (state.phase === 'reported' && facts.latestEventSeq !== null && !state.waitingOn) return 'report-dealt-with';
   return null;
 }
 
-function latestEventSeqs(coordinator: string): Map<string, number> {
-  const rows = DatabaseProvider.getInstance().getDb().prepare(
-    `SELECT json_extract(data, '$.worker') AS worker, MAX(seq) AS seq FROM harness_events
-      WHERE session_id = ? AND type IN ('worker:reported', 'worker:asked')
-      GROUP BY worker`,
-  ).all(coordinator) as Array<{ worker: string | null; seq: number }>;
-  return new Map(rows.filter((row) => row.worker).map((row) => [row.worker as string, row.seq]));
+/**
+ * Whether the worker is on this thread. A reassigned worker is on the thread
+ * its reassignment named, if any; the threads it left say nothing about the
+ * work it is on now.
+ */
+function carriesThread(state: WorkerState, thread: ProjectOpenThread): boolean {
+  return thread.seq === state.thread
+    || (!state.movedOn && (thread.workers.includes(state.worker)
+      || (thread.owner?.kind === 'worker' && thread.owner.worker === state.worker)));
+}
+
+/** Whether the thread's next step is this worker's, or the thread waits on it. */
+function threadNames(thread: ProjectOpenThread, worker: string): boolean {
+  return (thread.owner?.kind === 'worker' && thread.owner.worker === worker)
+    || (thread.waitingOn?.kind === 'worker' && thread.waitingOn.worker === worker);
+}
+
+/**
+ * Whether a worker is history: archived, with nothing about it left for its
+ * coordinator to act on. The context restored after a compaction and
+ * `session workers` leave these out (`compactWorkerList`).
+ *
+ * Archived alone does not say so. A session created hidden is archived while
+ * it runs, and one archived by hand can still have a question open or a report
+ * nobody has dealt with, so the rule above has to agree. A worker on a thread
+ * that is still open is not history either: what it found is part of that work.
+ */
+export function isSettled(state: WorkerState, facts: WorkerFacts, project: ProjectState): boolean {
+  if (state.workedSinceReport || !facts.archived) return false;
+  if (archiveReason(state, { ...facts, archived: false }, project) === null) return false;
+  if (project.open.some((thread) => carriesThread(state, thread) || threadNames(thread, state.worker))) return false;
+  return !project.attention.some((item) => item.worker === state.worker);
+}
+
+/** `isSettled` for a caller that has not read the facts, reading only as many as decide it. */
+export function isSettledWorker(state: WorkerState, latestEventSeq: number | null, project: ProjectState): boolean {
+  if (!isSettled(state, { archived: isArchived(state.worker), live: false, latestEventSeq }, project)) return false;
+  const runtime = readWorkerRuntime(state.worker);
+  // An exited process holds no background work, so only its inbox can restart
+  // it. `isLive` would read up to 1,000 events for each of these, and a long
+  // project has hundreds.
+  return runtime === 'exited' ? !hasUnreadInboxItems(state.worker) : !isLive(state.worker, runtime);
 }
 
 function isArchived(sessionId: string): boolean {
@@ -114,7 +143,7 @@ export function archiveFinishedWorkers(coordinator: string, options: { dryRun?: 
   const decisions: ArchiveDecision[] = [];
   try {
     const project = readProjectState(coordinator);
-    const latest = latestEventSeqs(coordinator);
+    const latest = latestWorkerEventSeqs(coordinator);
     for (const state of readWorkerStates(coordinator)) {
       const archived = isArchived(state.worker);
       if (archived) continue;

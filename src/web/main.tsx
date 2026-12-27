@@ -34,7 +34,7 @@ installBrowserConsoleCapture();
 installSendIds();
 installStaleBuildReload();
 
-// Force dark mode - light mode not supported
+// The components' dark styles are always on; a light palette redefines the colours they name (palettes.css).
 document.documentElement.setAttribute('data-theme', 'dark');
 document.documentElement.classList.add('dark');
 

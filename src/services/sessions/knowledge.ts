@@ -15,7 +15,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import type { SessionEvent } from '@liggi/agent-ui-harness/protocol';
 import { getEvent, getEvents, getEventsVersion } from '../../session-history/repository.js';
-import type { Candidate, CharacterItem, ItemKind, ItemMaterial, ItemScope, ItemSource, ItemState, ItemUse, Learned, Lesson } from '../../types/character.js';
+import type { Candidate, CharacterItem, ItemKind, ItemMaterial, ItemScope, ItemSource, ItemState, ItemUse, Learned, Lesson, NoteGist } from '../../types/character.js';
 import { ITEM_KINDS, ITEM_SCOPES } from '../../types/character.js';
 import { DECISION_ANSWERED_EVENT } from '../../types/decisions.js';
 import { INBOX_QUEUED_EVENT, INBOX_READ_EVENT } from '../../types/inbox.js';
@@ -24,6 +24,7 @@ import { DatabaseProvider } from '../infrastructure/database-provider.js';
 import { createLogger } from '../infrastructure/logger.js';
 import { assignmentTitles } from './assignment-titles.js';
 import { ConversationService } from './conversation-service.js';
+import { parseJson } from '../../utils/json.js';
 import { freeOf, personOf, projectOf } from './people.js';
 import { discardPicture, fingerprint, hasSecret, isGuidance, isPicture, isSecretFile, keepPicture, keptAt, referenceTo, repoOf, titleOf, whereIs } from './reference-files.js';
 import { getWorkerActivityService } from './worker-activity.js';
@@ -50,7 +51,7 @@ export interface ItemRow {
   item_id: string; character_id: string; kind: ItemKind; text: string; said: string | null; lasting: number; because: string | null; scope: StoredScope; widened: number;
   project_id: string; repo: string | null; hidden: number; ref_path: string | null; ref_url: string | null; ref_repo: string | null; ref_within: string | null; ref_title: string | null;
   seen: string | null; corrected: number; retired_at: number | null; retired_because: string | null; replaced_by: string | null; forgotten_at: number | null;
-  learned_at: number; learned_in: string; learned_seq: number; updated_at: number; used_at: number | null;
+  gist: string | null; learned_at: number; learned_in: string; learned_seq: number; updated_at: number; used_at: number | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -113,6 +114,7 @@ export function toItems(rows: readonly ItemRow[], viewer: Viewer): CharacterItem
     characterId: row.character_id,
     kind: row.kind,
     text: wordsOf(row, viewer),
+    gist: row.gist !== null && wordsReadable(row, viewer) ? parseJson(row.gist) as NoteGist : null,
     // Leave to read what was written isn't leave to read what the user said.
     said: row.project_id === viewer.project || shares(row) === 'said' ? row.said : null,
     lasting: row.lasting === 1,
@@ -319,7 +321,8 @@ export function learn(conversationId: string, lesson: Lesson): Learned {
     const seen = file && fingerprint(file.path), now = Date.now();
     if (known) {
       if (!addSource(known.item_id, source)) return { status: 'known', item: toItems([known], viewer)[0], replaced: supersede(known.item_id) };
-      db().prepare(`UPDATE character_items SET text = CASE WHEN kind = 'reference' AND corrected = 0 AND widened = 0 AND project_id = @project THEN @text ELSE text END, seen = @seen, updated_at = @now, retired_at = NULL, retired_because = NULL, replaced_by = NULL,
+      db().prepare(`UPDATE character_items SET text = CASE WHEN kind = 'reference' AND corrected = 0 AND widened = 0 AND project_id = @project THEN @text ELSE text END,
+          gist = CASE WHEN kind = 'reference' AND corrected = 0 AND widened = 0 AND project_id = @project AND text != @text THEN NULL ELSE gist END, seen = @seen, updated_at = @now, retired_at = NULL, retired_because = NULL, replaced_by = NULL,
           said = CASE WHEN @firm THEN @said ELSE said END, lasting = CASE WHEN @firm THEN @lasting ELSE lasting END WHERE item_id = @id`)
         // Hearing it again adds what the user said when there was nothing of theirs, or when now they say it holds from then on.
         .run({ firm: said !== null && known.project_id === viewer.project && known.corrected === 0 && known.scope === 'project' && (known.said === null || (lasting && known.lasting === 0)) ? 1 : 0, said, lasting: lasting ? 1 : 0, project: viewer.project, text, seen: known.ref_path === null ? null : file ? seen : fingerprint(placeOf(known, viewer) ?? '') ?? known.seen, now, id: known.item_id });
@@ -418,8 +421,8 @@ export function correct(itemId: string, viewerId: string, { text, scope, lasting
     for (const key of textKeys(domains(row), row.kind, words)) db().prepare('DELETE FROM character_forgotten WHERE item_id = ? AND key = ?').run(itemId, key);
     // Saying what is so now is as good as looking again. Saying who may be told is not.
     const at = reworded ? placeOf(row, viewer) : null;
-    db().prepare('UPDATE character_items SET text = ?, said = CASE WHEN ? THEN NULL ELSE said END, lasting = ?, corrected = CASE WHEN ? THEN 1 ELSE corrected END, scope = ?, widened = ?, seen = COALESCE(?, seen), updated_at = ? WHERE item_id = ?')
-      .run(words, reworded ? 1 : 0, holds ? 1 : 0, words !== row.text || longer ? 1 : 0, reach, widened, at && fingerprint(at), Date.now(), itemId);
+    db().prepare('UPDATE character_items SET text = ?, gist = CASE WHEN text = ? THEN gist END, said = CASE WHEN ? THEN NULL ELSE said END, lasting = ?, corrected = CASE WHEN ? THEN 1 ELSE corrected END, scope = ?, widened = ?, seen = COALESCE(?, seen), updated_at = ? WHERE item_id = ?')
+      .run(words, words, reworded ? 1 : 0, holds ? 1 : 0, words !== row.text || longer ? 1 : 0, reach, widened, at && fingerprint(at), Date.now(), itemId);
   })();
   tell(viewer);
   return { ok: true, item: toItems([rowOf(itemId)!], viewer)[0] };

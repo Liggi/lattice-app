@@ -1,5 +1,6 @@
 import React from 'react';
 import { LinearMark } from './linear-glyphs.js';
+import { ink } from '../../../utils/ink.js';
 
 /**
  * Per-product brand tokens for MCP tool cards.
@@ -112,7 +113,7 @@ export function notionColor(name?: string): string | undefined {
 /** A state or role in the product's own colour, as text: no pill, no dot. */
 export function BrandLabel({ label, color }: { label: string; color?: string }): React.JSX.Element {
   return (
-    <span className="text-[11px] whitespace-nowrap" style={{ color: color || '#8A8F98' }}>
+    <span className="text-[11px] whitespace-nowrap" style={{ color: color || ink('#8A8F98') }}>
       {label}
     </span>
   );

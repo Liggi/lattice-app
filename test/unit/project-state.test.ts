@@ -415,7 +415,7 @@ describe('parking and staleness', () => {
     const decayed = note('park', 'No answer for 3 hours', { ref: thread.seq, decayed: true });
     const state = foldProjectState([thread, decayed]);
     expect(state.open[0].parked?.decayed).toBe(true);
-    expect(renderProjectState(state)).toContain('(only if the work is blocked on it: unpark it and post a new `lattice ask` card)');
+    expect(renderProjectState(state)).toContain('(only if the work is blocked on it: unpark it, which brings back the question asked on it; ask again if there is none)');
 
     // A note that moves only the summary leaves it in the backlog. `--ask` is retired, but
     // notes written with one before then still fold as they did: a new ask brought it back.
@@ -515,6 +515,7 @@ describe('project routes', () => {
       attention: [], historical: [], accountingFrom: null, now: null, nowThread: null, answeredBefore: null, nudges: 0, revision: 0,
       // Always sent, empty when no worker carrying an open thread has anything queued.
       unread: {},
+      questions: [],
     });
   });
 });

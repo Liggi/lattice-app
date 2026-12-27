@@ -1,6 +1,8 @@
 /* Who somebody is, over the scene: on the same paper as the letter, whose colours and cut corners are in talk.css. */
 .sheet {
-  position: absolute; z-index: 30; inset: 12px 12px 10px; width: auto; max-width: 36rem; height: fit-content; max-height: calc(100% - 22px); margin-inline: auto; padding: 3px 3px 6px; display: flex;
+  position: absolute; z-index: 30; inset: 12px 12px 10px; width: auto; max-width: 31rem; height: fit-content; max-height: calc(100% - 22px); margin-inline: auto; padding: 3px 3px 6px; display: flex;
+  /* Where every line on it starts, and where what is at the other end of one stops. */
+  --edge: 22px;
   color: var(--color-fg); font-size: 15px; line-height: 1.45; outline: none; user-select: text; -webkit-user-select: text;
   filter: drop-shadow(0 4px 0 #0b041942) drop-shadow(0 7px 13px #1c102756);
   animation: sheet-up .2s ease-out;
@@ -10,15 +12,22 @@
 .sheet::before, .sheet::after { content: ''; position: absolute; inset: 0; background: var(--rim); clip-path: var(--cut); pointer-events: none; }
 .sheet::after { inset: 3px; background: var(--lip); }
 .sheet-page {
-  position: relative; z-index: 1; flex: 1; min-width: 0; padding: 20px 22px 24px; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--lip) transparent;
-  clip-path: var(--cut); background: linear-gradient(color-mix(in srgb, var(--paper) 75%, #fff), var(--paper) 88%);
+  position: relative; z-index: 1; flex: 1; min-width: 0; padding: 20px var(--edge) 24px; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--lip) transparent;
+  clip-path: var(--cut);
+  /* A shade along the bottom until the end is in view, which brings its own paper to cover it. */
+  background: linear-gradient(transparent, var(--paper) 60%) bottom / 100% 34px no-repeat local, linear-gradient(transparent, color-mix(in srgb, var(--lip) 65%, transparent)) bottom / 100% 20px no-repeat, linear-gradient(color-mix(in srgb, var(--paper) 75%, #fff), var(--paper) 88%);
 }
-@media (max-width: 420px) { .sheet-page { padding-inline: 17px; } }
+/* Astride the bottom edge while there is more below, where it covers next to nothing. */
+.scene .sheet .sheet-more { position: absolute; z-index: 3; bottom: -9px; left: 50%; display: grid; place-items: center; width: 36px; height: 30px; margin-left: -18px; border: 3px solid var(--rim); border-radius: 9px; background: color-mix(in srgb, var(--paper) 60%, #fff); color: var(--color-accent); }
+.sheet-more::after { content: ''; position: absolute; inset: -9px -8px; }
+.scene .sheet .sheet-more:hover { background: var(--lip); }
+@media (max-width: 420px) { .sheet { --edge: 17px; } }
 /* What was said waits behind it, and is where it was when the sheet is closed. */
 .scene:has(> .sheet) > :is(.talk, .talk-asked, .talk-outbox, .talk-post, .talk-refused) { visibility: hidden; animation: none; }
 /* The list it is over keeps its place under it. */
 .lattice-chat-column:has(> .scene > .sheet) > .since { visibility: hidden; }
-.scene canvas.character-face { display: block; flex: none; image-rendering: pixelated; }
+.scene .character-face { position: relative; display: block; flex: none; pointer-events: none; }
+.scene .character-face canvas { position: absolute; max-width: none; image-rendering: pixelated; }
 .sheet button, .sheet a { color: var(--color-accent); text-align: left; text-decoration: none; }
 .sheet :is(.sheet-does, .sheet-quiet, .sheet-from) :is(button, a):hover, .sheet-link:hover, .sheet-rest:hover { text-decoration: underline; text-underline-offset: 3px; }
 .sheet :is(button, a, select, textarea):focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; border-radius: 6px; }
@@ -27,51 +36,49 @@
 .sheet ul { margin: 0; padding: 0; list-style: none; }
 .sheet b { font-weight: 580; }
 
-.sheet header .character-face { margin: -6px -8px -12px -10px; }
-.sheet header { display: flex; align-items: center; gap: 16px; padding-right: 34px; }
+.sheet header .person-portrait { width: 144px; height: 132px; margin-left: -8px; }
+.sheet header { display: flex; align-items: center; gap: 15px; padding-right: 34px; }
 .sheet header > div { flex: 1; min-width: 0; }
 .sheet h2 { margin: 0; font-size: 26px; font-weight: 640; letter-spacing: -.025em; line-height: 1.15; overflow-wrap: anywhere; }
 .sheet header p { margin: 2px 0 8px; min-height: 1.45em; color: var(--color-fg-2); font-size: 14px; text-wrap: balance; }
 .sheet .sheet-chat { display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 15px 0 12px; border-radius: 9px; background: var(--color-surface-2); color: var(--color-fg); font-size: 14px; font-weight: 560; }
-.sheet .sheet-chat:hover { background: color-mix(in srgb, var(--lip) 62%, transparent); }
+.sheet header .sheet-chat { height: 42px; background: #195d65; color: #fff; }
+.sheet[data-moon] header .sheet-chat { background: #195585; }
+.sheet header .sheet-chat:hover { filter: brightness(1.15); }
+.sheet-bar .sheet-chat:hover { background: color-mix(in srgb, var(--lip) 62%, transparent); }
 /* Over the page as it goes by: whose it is, once their name has gone, or the way back. */
-.sheet-bar { position: absolute; z-index: 2; inset: 3px 3px auto; display: flex; align-items: center; height: 54px; padding: 3px 9px 0 17px; pointer-events: none; }
+.sheet-bar { position: absolute; z-index: 2; inset: 3px 3px auto; display: flex; align-items: center; height: 54px; padding: 3px calc(var(--edge) - 17px) 0 var(--edge); pointer-events: none; }
 .sheet-bar[data-shown] { clip-path: polygon(9px 0, calc(100% - 9px) 0, calc(100% - 9px) 3px, calc(100% - 3px) 3px, calc(100% - 3px) 9px, 100% 9px, 100% 100%, 0 100%, 0 9px, 3px 9px, 3px 3px, 9px 3px); background: color-mix(in srgb, var(--paper) 78%, #fff); box-shadow: inset 0 -1px var(--color-line); }
-.scene .sheet .sheet-bar > :first-child:not(.sheet-close) { display: flex; align-items: center; gap: 6px; height: 44px; margin-left: -6px; padding-right: 8px; color: var(--color-fg); font-size: 16px; font-weight: 620; }
+.scene .sheet .sheet-bar > :first-child:not(.sheet-close) { display: flex; align-items: center; gap: 6px; height: 44px; padding-right: 8px; color: var(--color-fg); font-size: 16px; font-weight: 620; }
+.scene .sheet .sheet-bar > button:first-child:not(.sheet-close) { margin-left: -6px; }
 .sheet-bar button { pointer-events: auto; }
 .sheet-bar .sheet-chat { margin-left: auto; }
 .scene .sheet .sheet-close { flex: none; display: grid; place-items: center; width: 44px; height: 44px; margin-left: auto; border-radius: 22px; color: var(--color-fg-2); }
 .sheet-bar .sheet-chat + .sheet-close { margin-left: 4px !important; }
 .sheet-page:has(> .sheet-told) { padding-top: 70px; }
-.sheet-session { margin: 14px 0 0; color: var(--color-fg-2); font-size: 14px; text-wrap: pretty; }
-.sheet-page section { margin-top: 26px; }
+.sheet-page section { margin-top: 22px; }
 .sheet h3 { margin: 0 0 4px; font-size: 18px; font-weight: 640; letter-spacing: -.015em; }
 
-/* Anything that opens is as wide as the page. */
-.scene .sheet .sheet-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 9px 0; color: var(--color-fg); user-select: text; -webkit-user-select: text; }
-.sheet-row > span { flex: 1; min-width: 0; overflow-wrap: anywhere; text-wrap: pretty; }
-.sheet-row > svg { flex: none; color: var(--color-fg-3); opacity: .75; }
-.sheet-row b { font-weight: 520; }
-.sheet-row:hover b, .sheet-row:hover > span:not(:has(b)) { color: var(--color-accent); }
 .sheet li + li { border-top: 1px solid var(--color-line); }
-.sheet-work { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 14px; align-items: baseline; padding-block: 5px; }
-.sheet-work > :is(a, button) { padding-block: 6px; font-weight: 520; overflow-wrap: anywhere; text-wrap: pretty; }
-.sheet-work time { color: var(--color-fg-3); font-size: 13.5px; white-space: nowrap; }
-.scene .sheet .sheet-work > .sheet-result { grid-column: 1; margin-top: -6px; color: var(--color-fg-3); font-size: 13.5px; font-weight: 400; line-height: 1.4; }
-.sheet-work > :is(a, button):hover { text-decoration: underline; text-underline-offset: 3px; }
+/* What stands under a title is set alike, and says what it is in its first word. */
+.sheet-lead { color: var(--color-fg-3); }
+.sheet-now { padding-block: 1px 3px; color: var(--color-fg); font-size: 14.5px; font-weight: 400; line-height: 1.42; overflow-wrap: anywhere; text-wrap: wrap; }
+/* One run of words, so that a long line goes on from the same edge too. */
+.sheet-now .scene-doing { display: inline; }
+.scene .sheet-now .scene-doing canvas { display: inline-block; margin: 0 5px 0 1px; vertical-align: -3px; }
 .sheet-page > .sheet-traits { display: flex; flex-wrap: wrap; gap: 0 20px; margin-top: 14px; }
 .sheet .sheet-traits li + li { border: 0; }
 .sheet-traits button { display: flex; align-items: center; gap: 8px; min-height: 44px; font-size: 16px; font-weight: 600; }
 .scene canvas.trait-mark { display: block; flex: none; image-rendering: pixelated; }
-/* Three share a phone's width equally, each name centred under its drawing. One or two fit as they are, from the edge everything else starts at. */
+/* Three go from one edge of the page to the other with the same space between, each drawing centred over its name. */
 @container scene (max-width: 480px) {
   .sheet-page > .sheet-traits { column-gap: 16px; }
-  .sheet-page > .sheet-traits:has(> :nth-child(3)) { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 0; }
-  .sheet-traits:has(> :nth-child(3)) button { flex-direction: column; justify-content: center; gap: 1px; width: 100%; padding-block: 4px; font-size: 14.5px; line-height: 1.35; }
+  .sheet-page > .sheet-traits:has(> :nth-child(3)) { flex-wrap: nowrap; justify-content: space-between; column-gap: 6px; }
+  .sheet-traits:has(> :nth-child(3)) button { flex-direction: column; justify-content: center; gap: 1px; padding-block: 4px; font-size: 14.5px; line-height: 1.35; }
   .sheet-traits:has(> :nth-child(3)) .sheet-gone { flex-direction: column; justify-content: center; gap: 0; }
   .sheet-traits:has(> :nth-child(3)) .sheet-gone button { margin-bottom: -4px; padding: 0; }
 }
-@container scene (max-width: 350px) { .sheet-page > .sheet-traits { column-gap: 8px; } .sheet .sheet-traits button { gap: 5px; font-size: 13px; } }
+@container scene (max-width: 350px) { .sheet .sheet-traits button { gap: 5px; font-size: 13px; } }
 .sheet-traits button:hover { text-decoration: underline; text-underline-offset: 3px; }
 .sheet-gone { display: flex; align-items: center; justify-content: space-between; min-height: 52px; padding-block: 6px; color: var(--color-fg-3); }
 .sheet-gone button { min-width: 44px; min-height: 44px; font-weight: 560; }
@@ -80,19 +87,31 @@
 .sheet-rest { min-height: 44px; font-size: 14px; font-weight: 540; }
 .scene .sheet .sheet-name { display: block; margin-top: 20px; margin-bottom: -12px; color: var(--color-fg-3); font-weight: 480; }
 .sheet-correct { margin-top: 14px; }
-.sheet-start { margin: 22px 0 0; }
 .sheet-missing, .sheet small.sheet-missing { color: #a03a1c; }
+/* On the narrowest phones too, what they did before is in sight without scrolling. */
+/* The longest name there is, beside the whole portrait. */
+@container scene (max-width: 401px) { .sheet header { gap: 10px; } }
+@container scene (max-width: 389px) { .sheet header .person-portrait { width: 110px; height: 101px; } }
+@container scene (max-width: 359px) {
+  .sheet-page { padding-top: 12px; }
+  .sheet header { padding-right: 18px; }
+  .sheet header .person-portrait { width: 96px; height: 88px; }
+  .sheet header h2 { font-size: 21px; }
+  .sheet header p { margin: 0 0 5px; line-height: 1.35; }
+  .sheet header .sheet-chat { height: 38px; }
+  .sheet-page > .sheet-traits { margin-top: 7px; }
+  .sheet-page h3 { margin-bottom: 0; font-size: 17px; }
+}
 /* On a phone held sideways, or in a window as short, what they have done is in sight under a smaller face. */
 @media (max-height: 500px) {
-  .sheet-page { padding-top: 13px; }
+  .sheet-page { padding-top: 8px; }
   .sheet header { gap: 12px; padding-right: 0; }
-  .sheet header .character-face { zoom: .5; }
+  .sheet header .person-portrait { width: 72px; height: 66px; }
   .sheet header > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; column-gap: 10px; }
   .sheet header h2 { grid-column: 1 / -1; min-height: 38px; padding-right: 44px; font-size: 21px; }
   .sheet header p { margin-bottom: 0; }
-  .sheet-page > .sheet-session { margin-top: 8px; }
   .sheet-page > .sheet-traits { margin-top: 2px; }
-  .sheet-page > section { margin-top: 6px; }
+  .sheet-page h3 { margin-bottom: 0; font-size: 17px; }
 }
 @media (max-height: 500px) and (min-width: 660px) {
   .sheet header h2 { grid-column: 1; min-height: 0; padding-right: 0; }
@@ -103,13 +122,35 @@
 .sheet h2.sheet-told { font-size: 19px; font-weight: 600; letter-spacing: -.015em; line-height: 1.35; text-wrap: pretty; }
 .sheet h2.sheet-trait { display: flex; align-items: center; gap: 10px; }
 .sheet-page > p { margin: 10px 0 0; text-wrap: pretty; }
-.sheet blockquote { margin: 16px 0 0; padding: 12px 15px; border-radius: 9px 9px 9px 3px; background: var(--color-surface-2); font-size: 15.5px; overflow-wrap: anywhere; }
-.sheet blockquote footer { margin-top: 3px; color: var(--color-fg-3); font-size: 13.5px; }
-.sheet-page > .sheet-from { margin-top: 16px; color: var(--color-fg-2); font-size: 14px; }
-.sheet-settings { margin-top: 20px; }
-.sheet-settings small { margin: -4px 0 10px; }
-.sheet-settings label { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 12px; min-height: 48px; color: var(--color-fg-2); font-size: 14px; border-top: 1px solid var(--color-line); }
-.sheet-settings select { height: 36px; max-width: 100%; padding: 0 8px; border: 1px solid var(--color-line-2); border-radius: 7px; background: var(--color-surface); color: var(--color-fg); font-size: 16px; }
+/* The note and the user's message have different authors. Both stay on the same sheet of paper. */
+.sheet-page:has(> .sheet-note) { padding-top: 73px; padding-bottom: 12px; scroll-padding-top: 62px; }
+.sheet-note { overflow-wrap: anywhere; }
+.sheet-note p { margin: 0; }
+.sheet-note .sheet-heading { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 7px; min-height: 24px; }
+.sheet-note h2 { font-size: 18.5px; font-weight: 630; letter-spacing: -.017em; line-height: 1.25; }
+.sheet-note .sheet-source { display: inline-flex; align-items: center; flex: none; gap: 2px; min-height: 44px; margin: -10px 0; font-size: 14px; font-weight: 540; }
+.sheet-note .sheet-source:hover { text-decoration: underline; text-underline-offset: 3px; }
+.sheet-account p, .sheet-quote blockquote { margin: 0; white-space: pre-wrap; text-wrap: pretty; font-size: 16px; line-height: 1.48; }
+.sheet-note .sheet-limit, .sheet-note .sheet-reason { margin-top: 9px; color: var(--color-fg-2); }
+.sheet-quote { padding: 12px 14px 14px; border-radius: 12px 12px 4px 12px; background: var(--color-surface-2); }
+.sheet-quote + .sheet-account { margin-top: 18px; }
+.sheet-quote blockquote::before { content: '“'; }
+.sheet-quote blockquote::after { content: '”'; }
+.sheet-quote h2 { font-size: 15px; letter-spacing: 0; }
+.sheet-quote .sheet-heading { margin-bottom: 4px; }
+.sheet-note .sheet-from { padding-block: 13px; color: var(--color-fg-2); font-size: 14px; text-wrap: pretty; }
+.sheet-note .sheet-from span { display: block; }
+.sheet-note .sheet-from :is(a, button) { display: inline; padding-block: 12px; margin-block: -12px; overflow-wrap: anywhere; }
+.sheet-settings { padding-block: 4px; border-top: 1px solid var(--color-line); }
+.sheet-settings small { margin: -2px 0 10px; }
+.sheet-choice { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; font-size: 14.5px; color: var(--color-fg-2); }
+.sheet-choice > span { display: flex; gap: 6px; align-items: center; font-size: 15px; font-weight: 550; color: var(--color-fg); }
+.sheet-choice > span svg { flex: none; color: var(--color-accent); }
+.sheet-choice select { position: absolute; inset: 0; width: 100%; height: 100%; font-size: 16px; opacity: 0; cursor: pointer; }
+.sheet-choice:has(select:focus-visible) { outline: 2px solid var(--color-accent); outline-offset: 1px; border-radius: 6px; }
+@media (hover: hover) { .sheet-choice:has(select:hover) > span { color: var(--color-accent); } }
+.sheet-note .sheet-does { margin-top: 0; padding-top: 5px; }
+.sheet-note .sheet-quiet { margin-top: 6px; }
 .sheet-does { display: flex; flex-wrap: wrap; gap: 0 22px; margin-top: 10px; padding-top: 6px; border-top: 1px solid var(--color-line); }
 .sheet-does > * { min-height: 44px; display: inline-flex; align-items: center; font-size: 14.5px; font-weight: 540; }
 .sheet .sheet-does .sheet-forget { margin-left: auto; color: #a03a1c; }
@@ -122,14 +163,3 @@
 .sheet-text .prose { color: var(--color-fg); }
 .sheet-link { display: inline-block; margin-top: 10px; padding: 6px 0; overflow-wrap: anywhere; }
 .sheet-correct textarea { display: block; width: 100%; padding: 10px 12px; border: 1px solid var(--color-line-2); border-radius: 7px; background: #fff9; color: var(--color-fg); font: inherit; font-size: 16px; resize: none; }
-
-/* On somebody's card: who they are, and the two ways on from it. */
-.scene-who { display: flex; align-items: center; gap: 9px; min-width: 0; }
-.scene-who .character-face { margin: -5px -4px -8px -6px; }
-.scene-who > span { display: grid; gap: 1px; min-width: 0; }
-.scene-who small { color: var(--color-fg); font-size: 13px; line-height: 1.28; text-wrap: balance; }
-.scene .scene-card .scene-does { display: flex; gap: 7px; margin-top: 6px; }
-.scene-does button { flex: 1 1 auto; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 0 11px; border-radius: 8px; background: var(--color-surface-2, #ffffff14); color: var(--color-fg); font-size: 13.5px; font-weight: 540; white-space: nowrap; }
-.scene-does button:hover { background: var(--color-line-2); }
-.scene-does svg { flex: none; }
-@media (pointer: coarse) { .scene-does button { min-height: 42px; } }

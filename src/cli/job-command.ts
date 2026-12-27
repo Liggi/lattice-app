@@ -12,6 +12,7 @@ import { jobLabelProblem, MAX_JOB_LABEL } from '../types/jobs.js';
 export const JOB_USAGE = `  lattice job start --session <conv-id> "<label>" (--files '<glob>' | --lines <file> [--match <regex>] | --command '<prints a number>' [--every 2m])
                     (--total <n> | --total-lines <input file>) [--pid <pid>] [--each <time>] [--why "<reason>"]
   lattice job stop --session <conv-id> "<label>" "<why>"
+  lattice job service --session <conv-id> "<label>"
       Start a long job (a backfill, a scan, a batch of runs: anything that
       takes more than a few minutes and finishes items one at a time) that
       the user sees in the project panel's Running list. Lattice counts it
@@ -54,6 +55,10 @@ export const JOB_USAGE = `  lattice job start --session <conv-id> "<label>" (--f
       A job still running when your turn ends with nothing running or armed
       and no "Waiting on:" in your report is marked stopped, unless its
       --pid process is still running.
+      lattice job service moves a server or preview already running under
+      lattice run (without --total) to Services in Jobs, without restarting
+      it: it stays up and stoppable there, and stops counting as running
+      work. Start new ones with lattice run --service instead.
 `;
 
 /** Flags that take the one-line reason a job is running; `--context` is an alias of `--why`. */
@@ -114,7 +119,7 @@ export async function runJobCommand(args: string[]): Promise<void> {
     await runJobsCommand(args);
     return;
   }
-  if (verb !== 'start' && verb !== 'stop') fail(`unknown verb ${verb}.\n\nUsage:\n${JOB_USAGE}`);
+  if (verb !== 'start' && verb !== 'stop' && verb !== 'service') fail(`unknown verb ${verb}.\n\nUsage:\n${JOB_USAGE}`);
   const flags: Record<string, string> = {};
   const words: string[] = [];
   const withValue = new Set(['--session', '--files', '--lines', '--match', '--command', '--every', '--total', '--total-lines', '--pid', '--each', ...WHY_FLAGS]);
@@ -136,6 +141,13 @@ export async function runJobCommand(args: string[]): Promise<void> {
     if (words.length !== 2) fail(`give the label and why it stopped, each in quotes.\n\nUsage:\n${JOB_USAGE}`);
     await post(session, 'jobs/stop', { label: words[0], why: words[1] });
     process.stdout.write(`${words[0]}: stopped.\n`);
+    return;
+  }
+
+  if (verb === 'service') {
+    if (words.length !== 1) fail(`give the running job's label in quotes.\n\nUsage:\n${JOB_USAGE}`);
+    await post(session, 'jobs/update', { label: words[0], service: true });
+    process.stdout.write(`${words[0]}: listed under Services in Jobs, still running. Stop it there or with lattice job stop.\n`);
     return;
   }
 

@@ -32,6 +32,7 @@ import { getEvents } from '../../session-history/repository.js';
 import { ConversationService } from './conversation-service.js';
 import { SessionInfoService } from './session-info-service.js';
 import { appendProjectNote, readProjectState } from './project-state.js';
+import { followProjectNote } from './decisions.js';
 import { appendWorkerEvent, readWorkerStates, startAccountingIfUnstarted } from './worker-events.js';
 import { readWorkerRuntime } from './worker-runtime.js';
 import {
@@ -313,6 +314,7 @@ export async function moveThread(input: { from: string; to: string; thread: numb
     ref: thread,
     movedTo: { coordinator: to, thread: opened },
   });
+  warnings.push(...followProjectNote(from, { kind: 'close', text: `Moved to ${toProject ?? to}`, ref: thread, movedTo: { coordinator: to, thread: opened } }));
   return {
     from, to, thread, newThread: opened, copied, workers: moved,
     warnings: [...warnings, ...moved.flatMap((result) => result.warnings.filter((warning) => !warning.startsWith(`thread [${thread}]`)))],

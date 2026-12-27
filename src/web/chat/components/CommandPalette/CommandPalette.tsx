@@ -9,7 +9,7 @@
 import { createContext, type JSX, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Activity, Archive, ArrowRight, Bot, Box, CalendarCheck2, Boxes, CircleCheck, FileText, GitPullRequest, House, Image as ImageIcon, Inbox, PanelLeft, PanelRight, Pencil, Plus, Search, Settings, StickyNote, UserRound, X } from 'lucide-react';
+import { Activity, Archive, ArrowRight, Bot, Box, CalendarCheck2, Boxes, CircleCheck, FileText, GitPullRequest, House, Image as ImageIcon, Inbox, PanelLeft, PanelRight, Pencil, Plus, Search, Settings, StickyNote, Bell, UserRound, X } from 'lucide-react';
 import { hasDraft, leftAt } from '../../navigation/visits';
 import { useConversations } from '../../contexts/ConversationsContext';
 import { useArchivedSidebarSessions } from '../../hooks/useArchivedSidebarSessions';
@@ -24,7 +24,9 @@ import { conversationItem, conversationTitle, pastWorkItem, searchPalette, type 
 import { KEYS, modifier, spendEnter, usePageParts } from '../../navigation/shortcuts';
 import { conversationIn, useVisited } from '../../navigation/useWayBack';
 import type { JobsFeedResponse } from '@/types/jobs';
+import { GROUP_TITLES } from '../Decision/Collection/collection';
 import { useInboxFeed } from '../../hooks/useInboxFeed';
+import { useNotifications } from '../Notifications/NotificationsProvider';
 import { whenLabel } from './command-palette-search';
 import { messageHref } from '../ConversationView/message-jump';
 import { jobHref } from '../Running/job-links';
@@ -52,11 +54,13 @@ export function CommandPaletteProvider({ children }: { children: ReactNode }): J
   const isOpen = how !== null;
   const openSettings = useOpenSettings();
   const returnFocus = useRef<HTMLElement | null>(null);
+  const { close: closeTray } = useNotifications();
 
   const open = useCallback((next: OpenWith = {}) => {
+    closeTray(false);
     returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setHow(next);
-  }, []);
+  }, [closeTray]);
   const close = useCallback((restoreFocus: boolean) => {
     setHow(null);
     const target = returnFocus.current;
@@ -144,7 +148,7 @@ function usePastWork(query: string): { items: PaletteItem[]; pending: boolean; c
   return { items, pending: typing || (enabled && isFetching), coverage: enabled ? data?.coverage ?? null : null };
 }
 
-const NEW = { project: '/new?coordinator=1&mode=bypassPermissions', session: '/new?provider=claude&mode=bypassPermissions' };
+const NEW = { project: '/new?coordinator=1&mode=bypassPermissions', session: '/new?mode=bypassPermissions' };
 
 function usePaletteItems(): PaletteItem[] {
   const { conversations } = useConversations();
@@ -177,6 +181,7 @@ function usePaletteItems(): PaletteItem[] {
   });
   // Decisions waiting on you, from the same feed the Inbox shows; each opens its card there.
   const { data: inboxFeed } = useInboxFeed();
+  const { show: showTray } = useNotifications();
 
   return useMemo(() => {
     // A worker a coordinator dispatched is reachable from its project, as in the sidebar.
@@ -228,15 +233,16 @@ function usePaletteItems(): PaletteItem[] {
         target: { type: 'navigate', to: '/inbox?tab=feedback' },
       });
     }
+    pages.push({ id: 'page:annotations', group: 'Go to', kind: 'page', title: 'Annotations', target: { type: 'navigate', to: '/inbox?tab=annotations' } });
     const { panel, sidebar } = parts;
     const goTo = (id: string, title: string, target: PaletteItem['target'], keywords?: string): PaletteItem => ({ id: `action:${id}`, group: 'Go to', kind: 'action', title, keywords, target });
     const actions: PaletteItem[] = [
       goTo('projects', 'All projects', { type: 'scope', scope: 'project' }),
       goTo('sessions', 'All sessions', { type: 'scope', scope: 'session' }),
       ...(pixels ? [goTo('home', 'Home', { type: 'navigate', to: '/' }, 'landscape map start')] : []),
-      goTo('inbox', 'Inbox', { type: 'navigate', to: '/inbox' }, 'decisions calls waiting priority messages feedback'),
+      goTo('inbox', 'Notifications', { type: 'run', run: () => showTray('notifications') }, 'inbox decisions calls waiting priority messages'),
       ...pages,
-      goTo('jobs', 'Jobs', { type: 'navigate', to: '/running' }, 'running background'),
+      goTo('jobs', 'All jobs', { type: 'run', run: () => showTray('jobs') }, 'running background'),
       goTo('settings', 'Settings', { type: 'settings' }),
       ...(panel ? [{ id: 'action:panel', group: 'This page' as const, kind: 'action' as const, title: panel.open ? 'Hide the right panel' : 'Show the right panel', keywords: 'side panel right-hand sidebar workers outputs', keys: [modifier(), KEYS.panel], target: { type: 'run' as const, run: panel.toggle } }] : []),
       ...(sidebar ? [{ id: 'action:sidebar', group: 'This page' as const, kind: 'action' as const, title: sidebar.open ? 'Hide the sessions sidebar' : 'Show the sessions sidebar', keywords: 'left-hand menu', target: { type: 'run' as const, run: sidebar.toggle } }] : []),
@@ -253,24 +259,24 @@ function usePaletteItems(): PaletteItem[] {
       lastUsed: job.startedAt,
       target: { type: 'navigate', to: jobHref(job.id) },
     }));
-    const waiting: PaletteItem[] = (inboxFeed?.items ?? [])
-      .filter((item) => item.kind === 'decision')
-      .map((item) => ({
-        id: `inbox:${item.id}`,
+    const waiting: PaletteItem[] = (inboxFeed?.decisions ?? [])
+      .filter((record) => record.group !== 'review' && !record.held)
+      .map((record) => ({
+        id: `inbox:${record.topic}`,
         group: 'Inbox',
         kind: 'inbox',
-        title: item.title,
-        subtitle: [item.projectTitle, item.reason].filter(Boolean).join(' · '),
-        keywords: [item.detail, item.shortTitle].filter(Boolean).join(' '),
-        lastUsed: item.since,
-        target: { type: 'navigate', to: `/inbox?item=${encodeURIComponent(item.id)}` },
+        title: record.title,
+        subtitle: [record.project.name, GROUP_TITLES[record.group]].join(' · '),
+        keywords: [record.asked.question, record.asked.detail].filter(Boolean).join(' '),
+        lastUsed: record.since,
+        target: { type: 'navigate', to: `/c/${record.conversationId}` },
       }));
     return [...live, ...workers, ...waiting, ...prs, ...jobs, ...actions, ...archived];
-  }, [archivedSessions, conversations, current, currentId, parts, feedbackInbox, inboxFeed, jobsFeed, links, pixels, shipping]);
+  }, [archivedSessions, conversations, current, currentId, parts, feedbackInbox, inboxFeed, jobsFeed, links, pixels, shipping, showTray]);
 }
 
 const ACTION_ICONS: Record<string, typeof Plus> = {
-  home: House, inbox: Inbox, jobs: Activity, settings: Settings, projects: Boxes, sessions: Box, panel: PanelRight, sidebar: PanelLeft, everything: Search,
+  home: House, inbox: Bell, jobs: Activity, settings: Settings, projects: Boxes, sessions: Box, panel: PanelRight, sidebar: PanelLeft, everything: Search,
 };
 function ActionIcon({ id, className }: { id: string; className: string }): JSX.Element {
   const Icon = ACTION_ICONS[id.replace('action:', '')] ?? Plus;

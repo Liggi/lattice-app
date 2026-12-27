@@ -1,15 +1,19 @@
 /**
- * What Home is until there is something on the map: the landscape and one
- * question, or, with no agent signed in, which one to sign in to. NewSessionView
- * starts the project; this is only how it looks the first time.
+ * What Home is until there is something on the map: one question, asked by
+ * whoever will do the work (FirstOpening), or, with no agent signed in, which one
+ * to sign in to. NewSessionView starts the session; this is only how it looks the first time.
  */
-import type { JSX, ReactNode } from 'react';
+import { OpenerIcon } from '../Notifications/NotificationsProvider';
+import { type JSX, type ReactNode, useCallback, useState } from 'react';
 import { PanelLeft } from 'lucide-react';
 import { INSTALL_DOCS, type ProviderSignIn, type ProviderSignInStatus, type SignInProvider } from '../../hooks/useProviderSignIn';
 import { ModelMark } from '../Composer/ModelMark';
 import { LandscapeCanvas } from '../Landscape/LandscapeCanvas';
 import { useHomeScene } from '../Landscape/home-scene';
+import { FIRST_QUESTION, IF_UNSURE } from '@/constants/first-question';
 import { ASIDE, BIG, BIG_QUIET, Heading } from './first-run-ui';
+import { FirstOpening } from './FirstOpening';
+import { useFirstWorld } from './first-world';
 import { FirstRunSignIn } from './FirstRunSignIn';
 import './home.css';
 
@@ -54,11 +58,13 @@ function ChooseAgent({ signIn, onSignIn, onOpenSettings }: { signIn: ProviderSig
   );
 }
 
-export function FirstRun({ signIn, looking, signingIn, composer, sidebarOpen, onToggleSidebar, onSignIn, onSignedIn, onOpenSettings }: {
+export function FirstRun({ signIn, looking, signingIn, sending, composer, sidebarOpen, onToggleSidebar, onSignIn, onSignedIn, onOpenSettings }: {
   signIn: ProviderSignInStatus | undefined;
   /** Still finding out which agents are here. */
   looking: boolean;
   signingIn: SignInProvider | null;
+  /** Their first message, while it is being sent. */
+  sending: string | null;
   composer: ReactNode;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
@@ -69,30 +75,40 @@ export function FirstRun({ signIn, looking, signingIn, composer, sidebarOpen, on
   const scene = useHomeScene();
   const states = signIn ? AGENTS.map(({ provider }) => signIn[provider]) : [];
   const waiting = looking || (states.includes('checking') && !states.includes('signed-in'));
-  const inside = (): JSX.Element => {
+  const world = useFirstWorld(), [undrawn, setUndrawn] = useState(false);
+  const fail = useCallback((error: unknown) => { console.error('[FirstOpening] stopped:', error); setUndrawn(true); }, []);
+  /** Null once there is somebody to ask what they would like done. */
+  const before = (): JSX.Element | null => {
     if (signingIn && signIn?.[signingIn] === 'signed-out') return <FirstRunSignIn key={signingIn} provider={signingIn} onSignedIn={onSignedIn} onBack={() => onSignIn(null)} />;
     if (waiting) return <p role="status" className="text-center text-[15px] text-[#fff4dc] [text-shadow:0_1px_10px_#060811,0_0_3px_#060811]">Looking for your agents</p>;
     if (signIn && (signingIn ? !canStart(signIn[signingIn]) : !states.some(canStart))) return <ChooseAgent signIn={signIn} onSignIn={onSignIn} onOpenSettings={onOpenSettings} />;
-    return (
-      <>
-        <Heading title="What are we working on?" about="Agents do the work, and you make the decisions" />
-        <div className="rounded-[10px] shadow-[0_24px_80px_rgba(0,0,0,0.55)]">{composer}</div>
-      </>
-    );
+    return null;
   };
+  const step = before(), camp = step === null && world !== null && !undrawn;
   return (
     <main className={`relative h-full min-w-0 flex-1 ${sidebarOpen ? 'invisible md:visible' : ''}`} data-testid="first-run">
-      <div className="home-frame" aria-hidden>
-        <div className="home-pan">
-          <div className="home-land" data-scene={scene}><LandscapeCanvas key={scene} scene={scene} home={NOTHING_YET} className="absolute inset-0" /></div>
-        </div>
-      </div>
-      <div className="absolute inset-0 overflow-y-auto">
-        <div className="mx-auto flex min-h-full w-full max-w-[744px] flex-col justify-center px-4 py-16">{inside()}</div>
-      </div>
+      {camp ? <FirstOpening world={world} sending={sending} composer={composer} onFail={fail} /> : (
+        <>
+          <div className="home-frame" aria-hidden>
+            <div className="home-pan">
+              <div className="home-land" data-scene={scene}><LandscapeCanvas key={scene} scene={scene} home={NOTHING_YET} className="absolute inset-0" /></div>
+            </div>
+          </div>
+          <div className="absolute inset-0 overflow-y-auto">
+            <div className="mx-auto flex min-h-full w-full max-w-[744px] flex-col justify-center px-4 py-16">
+              {step ?? (
+                <>
+                  <Heading title={FIRST_QUESTION} about={IF_UNSURE} />
+                  <div className="rounded-[10px] shadow-[0_24px_80px_rgba(0,0,0,0.55)]">{composer}</div>
+                </>
+              )}
+            </div>
+          </div>
+        </>
+      )}
       {!sidebarOpen && (
-        <button type="button" onClick={onToggleSidebar} aria-label="Open sessions sidebar" className="home-chip home-corner absolute left-3 top-3">
-          <PanelLeft size={18} />
+        <button type="button" onClick={onToggleSidebar} aria-label="Open sessions sidebar" className="home-chip home-corner absolute left-3 top-3 z-20">
+          <OpenerIcon><PanelLeft size={18} /></OpenerIcon>
         </button>
       )}
     </main>
