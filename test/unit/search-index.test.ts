@@ -9,6 +9,8 @@ import {
   ensureSearchSchema,
   indexConversationSlice,
   invisibleIndexedConversations,
+  messagesBeforeNotes,
+  messagesBeforeNotesInLog,
   purgeConversation,
   readSearchNote,
   searchIndex,
@@ -55,6 +57,20 @@ beforeEach(() => {
 });
 
 describe('search index', () => {
+  it('finds the message before each note in the log as it does in the index', () => {
+    conversation('c1');
+    const early = event('c1', 'project:noted', { kind: 'open', text: 'Before anything was said' });
+    const asked = event('c1', 'input:sent', { text: 'The ferry times look wrong' });
+    const first = event('c1', 'project:noted', { kind: 'open', text: 'Check the ferry times' });
+    reply('c1', 'said', [{ type: 'text', text: 'I will compare them' }]);
+    reply('c1', 'ran', [{ type: 'tool_use', name: 'Bash', input: {} }]);
+    const second = event('c1', 'project:noted', { kind: 'open', text: 'Compare the tables' });
+    indexAll('c1');
+    const found = messagesBeforeNotesInLog(db, 'c1', [second, early, first]);
+    expect(Object.fromEntries(found)).toEqual({ [first]: `h-${asked}`, [second]: 'h-said' });
+    expect(new Map([...found].sort())).toEqual(new Map([...messagesBeforeNotes(db, 'c1', [early, first, second])].sort()));
+  });
+
   it('finds a reply streamed one token per event, at its first event', () => {
     conversation('c1');
     const first = reply('c1', 'codex-1', [{ type: 'text', text: 'The ledger' }]);

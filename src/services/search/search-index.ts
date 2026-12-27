@@ -510,6 +510,19 @@ export function messagesBeforeNotes(db: Database.Database, conversationId: strin
   return found;
 }
 
+/** The same, read from the conversation's own log for when there is no index: back from each note to the nearest message before it. */
+export function messagesBeforeNotesInLog(source: Database.Database, conversationId: string, seqs: readonly number[]): Map<number, string> {
+  const back = source.prepare(`SELECT seq, timestamp, type, data FROM harness_events WHERE session_id = ? AND seq <= ? AND type IN ('input:sent', 'content', 'worker:reported', 'worker:answered') ORDER BY seq DESC`);
+  const found = new Map<number, string>();
+  for (const seq of seqs) {
+    for (const event of back.iterate(conversationId, seq) as IterableIterator<{ seq: number; timestamp: number; type: string; data: string }>) {
+      const drawn = piecesOf(event).find(({ text }) => text.trim());
+      if (drawn) { found.set(seq, drawn.messageId); break; }
+    }
+  }
+  return found;
+}
+
 export interface SearchNote {
   conversationId: string;
   seq: number;

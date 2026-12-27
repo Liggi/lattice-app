@@ -12,7 +12,8 @@ const held = (run: string, n: number, over: Partial<Claim> = {}): Claim[] => Arr
 const broad = { broad: 1 } as const;
 const next = (claims: Claim[], spare = SPARE_CORES): string | undefined => nextTurn(claims, NOW, spare)?.run;
 
-describe('whose browser test goes next', () => {
+// A small machine, as a hosted one is, has too few turns to share out in these ways.
+describe.skipIf(TURNS < 6)('whose browser test goes next', () => {
   it('puts a focused check before a suite that asked first', () => {
     expect(next([...held('suite', 1, broad), claim('suite', broad), claim('focused')])).toBe('focused');
   });

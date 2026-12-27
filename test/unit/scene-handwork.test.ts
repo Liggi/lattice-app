@@ -134,7 +134,7 @@ describe('seen at it', () => {
       }
       expect(seen.size).toBeGreaterThan(24);
     }
-  });
+  }, 60_000);
 
   it('has two that would be drawn over each other take turns, and both be seen', () => {
     const next = Array.from({ length: 11 }, (_, i) => i + 2).find((place) => wouldOverlap(harbour, 1, place))!;

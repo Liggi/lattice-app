@@ -252,7 +252,8 @@ for (const world of worlds) test(`${world}: beside a reply half written, the lam
 
 for (const world of worlds) test(`${world}: with a question on the letter, each lamp is under its own reply, and opening one answers nothing`, async ({ lattice, page, openProject }, info) => {
   const project = await lattice.createProject({ workers: 0, archived: true }), id = project.coordinator;
-  const hint = (title: string): Promise<unknown> => lattice.call(`/api/harness/${id}/hints`, { title, note: NOTE, picture: 'clock' });
+  // What the page sends starts a turn a moment later, and there is no reply to put a hint on until then.
+  const hint = (title: string): Promise<void> => expect(() => lattice.call(`/api/harness/${id}/hints`, { title, note: NOTE, picture: 'clock' })).toPass({ timeout: 5000 });
   const answers: unknown[] = [];
   page.on('request', (request) => { if (request.url().endsWith('/answer')) answers.push(request.postDataJSON()); });
   await project.send(id, 'Which way is quicker?');
