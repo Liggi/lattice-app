@@ -266,11 +266,11 @@ test('running jobs open from a project that has none, and a job opens and closes
   await expect(page).toHaveURL(new RegExp(`/c/${day.ids['Coast path pocket map']}`));
 });
 
-test('the menu holds what is done to this conversation, and the rest is where it is used', async ({ page, day, isMobile }) => {
+test('the menu holds what is done to this conversation, and the rest is where it is used', async ({ page, day }) => {
   await openMap(page, day);
   await page.getByRole('button', { name: 'More', exact: true }).locator('visible=true').last().click();
   const menu = page.locator('[data-radix-popper-content-wrapper]').last();
-  await expect(menu.getByRole('button')).toHaveText(['Classic', 'Pixel Art', 'Harbour', 'Moon', 'Board', 'Sleep', 'Archive', ...(isMobile ? ['Annotate the screen'] : []), 'Send feedback']);
+  await expect(menu.getByRole('button')).toHaveText(['Classic', 'Pixel Art', 'Harbour', 'Moon', 'Board', 'Sleep', 'Archive', 'Send feedback']);
   await expect(menu.getByRole('button', { name: 'Archive' })).toBeInViewport({ ratio: 1 });
   await shot(page, 'menu');
   await expect(menu.getByRole('button', { name: 'Archive' })).toBeInViewport({ ratio: 1 });
