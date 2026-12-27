@@ -143,9 +143,9 @@ interface Sheet {
 
 const sheets = new Map<string, Sheet | null>();
 
-/** The sheet for a loop at one size and pixel density, drawn the first time it is asked for. */
+/** The sheet for a loop at one size and pixel density, in one set of colours, drawn the first time it is asked for. */
 function sheetFor(loop: WorkingLoop, size: number, density: number, ink: Ink): Sheet | null {
-  const key = `${loop.draws} ${loop.level} ${size} ${density}`;
+  const key = `${loop.draws} ${loop.level} ${size} ${density} ${ink('--c')} ${ink('--v')} ${ink('--a')}`;
   let sheet = sheets.get(key);
   if (sheet === undefined) sheets.set(key, sheet = drawSheet(loop, size, density, ink));
   return sheet;

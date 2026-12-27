@@ -13,7 +13,7 @@ import { DEFAULT_INKLING_MODEL_ID, INKLING_MODELS } from '@/constants/inkling-mo
 import { DEFAULT_OPENCODE_MODEL_ID } from '@/constants/opencode-models.js';
 import { CLAUDE_EFFORTS, DEFAULT_CLAUDE_EFFORT, effortsForClaudeModel, formatClaudeModelLabel } from '@/constants/claude-models';
 import { endpointModelOption, type ClaudeEndpoint } from '@/constants/claude-endpoint';
-import { CODEX_EFFORTS, CODEX_MODELS, DEFAULT_CODEX_EFFORT, DEFAULT_CODEX_MODEL_ID, effortsForCodexModel, formatCodexModelLabel } from '@/constants/codex-models';
+import { codexEffortColumns, codexDefaultEffortForModel, type CodexLevels, CODEX_MODELS, DEFAULT_CODEX_EFFORT, DEFAULT_CODEX_MODEL_ID, effortsForCodexModel, formatCodexModelLabel } from '@/constants/codex-models';
 import type { Provider } from '@/types/unified-messages';
 import { usePreferencesContext } from '../../contexts/PreferencesContext';
 import { useClaudeModels } from '../../hooks/useClaudeModels';
@@ -34,8 +34,13 @@ type PickerModel = NonNullable<ComposerRuntimeConfig['availableModels']>[number]
 /** Each provider's starting model and effort, from Settings (or a project's coordinator settings). */
 export interface LaunchDefaults {
   claudeModel: string;
+  /** `server.defaultClaudeEffort` for standalone sessions; unset leaves the effort to the Claude CLI. */
+  claudeEffort?: string;
   codexModel: string;
   codexEffort: string;
+  codexLevels?: CodexLevels;
+  /** Whether `codexEffort` came from `server.defaultCodexEffort` and should be sent on standalone Codex creation. */
+  codexEffortConfigured?: boolean;
   antigravityModel: string;
 }
 
@@ -62,6 +67,23 @@ export function providerForGroup(group: string | undefined): Provider {
     : 'claude';
 }
 
+/** Configured standalone Codex effort (`server.defaultCodexEffort`), or undefined when unset or unknown. */
+export function standaloneCodexEffortFrom(server: { defaultCodexEffort?: string; codexLevels?: CodexLevels } | null | undefined): string | undefined {
+  const value = server?.defaultCodexEffort?.trim();
+  return value && codexEffortColumns(server?.codexLevels).some((effort) => effort.id === value) ? value : undefined;
+}
+
+/** Configured standalone Claude effort (`server.defaultClaudeEffort`), or undefined when unset or unknown. */
+export function standaloneClaudeEffortFrom(server: { defaultClaudeEffort?: string } | null | undefined): string | undefined {
+  const value = server?.defaultClaudeEffort?.trim();
+  return value && CLAUDE_EFFORTS.some((effort) => effort.id === value) ? value : undefined;
+}
+
+/** The configured effort where the model takes it, else the Claude CLI's own default. */
+function claudeDefaultEffortForModel(model: string, configured: string | undefined): string {
+  return configured && effortsForClaudeModel(model).includes(configured) ? configured : DEFAULT_CLAUDE_EFFORT;
+}
+
 /**
  * One picker for every model a new session can start on: Claude, OpenAI,
  * Google, Inkling when installed, and the saved endpoints, each under its own
@@ -79,10 +101,15 @@ export function useLaunchModelOptions({ coordinator = false }: { coordinator?: b
   const claudeDefaultModel = coordinator
     ? coordinatorClaudeModelFrom(coordinatorSettings) ?? CLAUDE_CLI_DEFAULT_MODEL
     : serverConfig?.defaultModel?.trim() || CLAUDE_CLI_DEFAULT_MODEL;
+  const claudeDefaultEffort = coordinator ? undefined : standaloneClaudeEffortFrom(serverConfig);
   const coordinatorCodexDefaults = coordinatorCodexDefaultsFrom(coordinatorSettings);
   const codexDefaultModel = coordinator ? coordinatorCodexDefaults.model : serverConfig?.defaultCodexModel?.trim() || DEFAULT_CODEX_MODEL_ID;
   const antigravityDefaultModel = antigravityModelEntry(serverConfig?.defaultAntigravityModel)?.id ?? DEFAULT_ANTIGRAVITY_PICKER_ID;
-  const codexDefaultEffort = coordinator ? coordinatorCodexDefaults.reasoningEffort : DEFAULT_CODEX_EFFORT;
+  const levels = serverConfig?.codexLevels;
+  const configuredStandaloneCodexEffort = standaloneCodexEffortFrom(serverConfig);
+  const codexDefaultEffort = coordinator
+    ? coordinatorCodexDefaults.reasoningEffort
+    : configuredStandaloneCodexEffort ?? DEFAULT_CODEX_EFFORT;
 
   const claudeAvailableModels = React.useMemo(() => {
     const claudeMark = <ModelMark kind="claude" />;
@@ -95,7 +122,7 @@ export function useLaunchModelOptions({ coordinator = false }: { coordinator?: b
       icon: claudeMark,
       group: 'Claude',
       efforts: effortsForClaudeModel(m.id),
-      defaultEffort: DEFAULT_CLAUDE_EFFORT,
+      defaultEffort: claudeDefaultEffortForModel(m.id, claudeDefaultEffort),
     }));
     if (!selectable.some((m) => m.id === claudeDefaultModel)) {
       const cliDefaultLabel = claudeModels.cliDefaultModel
@@ -115,11 +142,11 @@ export function useLaunchModelOptions({ coordinator = false }: { coordinator?: b
         icon: claudeMark,
         group: 'Claude',
         efforts: effortsForClaudeModel(claudeDefaultModel),
-        defaultEffort: DEFAULT_CLAUDE_EFFORT,
+        defaultEffort: claudeDefaultEffortForModel(claudeDefaultModel, claudeDefaultEffort),
       });
     }
     return selectable;
-  }, [claudeDefaultModel, claudeModels]);
+  }, [claudeDefaultModel, claudeDefaultEffort, claudeModels]);
 
   const codexAvailableModels = React.useMemo(() => {
     const openaiMark = <ModelMark kind="openai" />;
@@ -131,8 +158,8 @@ export function useLaunchModelOptions({ coordinator = false }: { coordinator?: b
       other: m.other,
       icon: openaiMark,
       group: 'OpenAI',
-      efforts: m.efforts,
-      defaultEffort: m.efforts.includes(codexDefaultEffort) ? codexDefaultEffort : m.efforts[m.efforts.length - 1],
+      efforts: effortsForCodexModel(m.id, levels),
+      defaultEffort: codexDefaultEffortForModel(m.id, codexDefaultEffort, levels),
     }));
     if (!selectable.some((m) => m.id === codexDefaultModel)) {
       selectable.push({
@@ -141,12 +168,12 @@ export function useLaunchModelOptions({ coordinator = false }: { coordinator?: b
         isDefault: true,
         icon: openaiMark,
         group: 'OpenAI',
-        efforts: effortsForCodexModel(codexDefaultModel),
-        defaultEffort: codexDefaultEffort,
+        efforts: effortsForCodexModel(codexDefaultModel, levels),
+        defaultEffort: codexDefaultEffortForModel(codexDefaultModel, codexDefaultEffort, levels),
       });
     }
     return selectable;
-  }, [codexDefaultModel, codexDefaultEffort]);
+  }, [codexDefaultModel, codexDefaultEffort, levels]);
 
   const models = React.useMemo(() => {
     const endpointMark = <ModelMark kind="endpoint" />;
@@ -181,8 +208,8 @@ export function useLaunchModelOptions({ coordinator = false }: { coordinator?: b
   // Full effort columns per provider group so the 2D pad shows each model's
   // supported subset along one shared horizontal effort axis.
   const effortsByGroup = React.useMemo(() => ({
-    Claude: CLAUDE_EFFORTS,
-    OpenAI: CODEX_EFFORTS.map((e) => ({
+    Claude: CLAUDE_EFFORTS.map((e) => ({ ...e, isDefault: e.id === (claudeDefaultEffort ?? DEFAULT_CLAUDE_EFFORT) })),
+    OpenAI: codexEffortColumns(levels).map((e) => ({
       id: e.id,
       label: e.label,
       description: e.description,
@@ -193,14 +220,17 @@ export function useLaunchModelOptions({ coordinator = false }: { coordinator?: b
       label: ANTIGRAVITY_EFFORT_LABELS[effortId] ?? effortId,
       isDefault: effortId === 'high',
     })),
-  }), [codexDefaultEffort]);
+  }), [claudeDefaultEffort, codexDefaultEffort, levels]);
 
   const defaults = React.useMemo<LaunchDefaults>(() => ({
     claudeModel: claudeDefaultModel,
+    ...(claudeDefaultEffort ? { claudeEffort: claudeDefaultEffort } : {}),
     codexModel: codexDefaultModel,
     codexEffort: codexDefaultEffort,
+    codexLevels: levels,
+    codexEffortConfigured: !coordinator && configuredStandaloneCodexEffort !== undefined,
     antigravityModel: antigravityDefaultModel,
-  }), [claudeDefaultModel, codexDefaultModel, codexDefaultEffort, antigravityDefaultModel]);
+  }), [levels, claudeDefaultModel, claudeDefaultEffort, codexDefaultModel, codexDefaultEffort, coordinator, configuredStandaloneCodexEffort, antigravityDefaultModel]);
 
   return { models, effortsByGroup, note: claudeModels.note, defaults, endpoints: claudeEndpoints };
 }
@@ -208,7 +238,7 @@ export function useLaunchModelOptions({ coordinator = false }: { coordinator?: b
 /** The efforts the chosen provider's model takes; empty for a model with none. */
 export function effortsFor(provider: Provider, model: string | null, defaults: LaunchDefaults): readonly string[] {
   if (provider === 'antigravity') return antigravityModelEntry(model ?? defaults.antigravityModel)?.efforts ?? [];
-  if (provider === 'codex') return effortsForCodexModel(model ?? defaults.codexModel);
+  if (provider === 'codex') return effortsForCodexModel(model ?? defaults.codexModel, defaults.codexLevels);
   if (provider === 'claude') return effortsForClaudeModel(model ?? defaults.claudeModel);
   return [];
 }
@@ -254,14 +284,19 @@ export function launchModelRequest({ provider, model, effort, endpoint, defaults
     : model || providerFallbackModel;
   // No --model at all lets the Claude CLI pick its own default.
   const requestModel = fallbackModel === CLAUDE_CLI_DEFAULT_MODEL ? undefined : fallbackModel;
-  const requestedEffort = effort ?? (coordinator ? defaults.codexEffort : undefined);
+  const requestedEffort = effort ?? (
+    provider === 'codex' && (coordinator || defaults.codexEffortConfigured)
+      ? codexDefaultEffortForModel(fallbackModel, defaults.codexEffort, defaults.codexLevels)
+      : undefined
+  );
+  const claudeEffort = effort ?? claudeDefaultEffortForModel(fallbackModel, defaults.claudeEffort);
   return {
     provider,
     ...(requestModel ? { model: requestModel } : {}),
     ...(provider === 'codex' && requestedEffort
       ? { reasoningEffort: requestedEffort }
-      : provider === 'claude' && !endpoint && effort && effort !== DEFAULT_CLAUDE_EFFORT
-        ? { reasoningEffort: effort }
+      : provider === 'claude' && !endpoint && claudeEffort !== DEFAULT_CLAUDE_EFFORT
+        ? { reasoningEffort: claudeEffort }
         : {}),
   };
 }

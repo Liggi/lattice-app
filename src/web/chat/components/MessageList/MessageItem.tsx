@@ -19,6 +19,8 @@ import { MissingImage } from './MissingImage';
 import { DiagramBlock, DiagramStreamingContext } from './DiagramBlock';
 import type { ChatMessage, ToolResult, QuestionRequest, DisplayContentBlock } from '../../types';
 import { ThinkingRow } from './ThinkingRow';
+import { useHintUnder } from '../StudyHint/hints';
+import { StudyLamp } from '../StudyHint/StudyLamp';
 import { AddReactionButton, AgentReactedBubble, ReactionChips, firstLine, useRegisterMessageActions, type ReactionTarget } from '../MessageReactions/MessageReactions';
 import { copyText } from '../../utils/copy-text';
 import { parseAnnotatedMessage } from '../../utils/annotations-format';
@@ -315,7 +317,7 @@ function useSelectingInMessage(rowRef: React.RefObject<HTMLElement | null>): boo
 }
 
 /**
- * The row under an agent message: its reactions, and React and Copy. On
+ * The row under an agent message: the lamp of a hint left with it, its reactions, and React and Copy. On
  * desktop the two buttons float in a small bar over the message's
  * bottom-right corner when the message is hovered, as Slack's do; the bar
  * sits in the row's reserved height and reaches no higher than the space
@@ -329,6 +331,7 @@ function MessageActions({ messageId, text, reaction }: { messageId: string; text
   const [copied, setCopied] = useState(false);
   const rowRef = useRef<HTMLDivElement>(null);
   const selecting = useSelectingInMessage(rowRef);
+  const hint = useHintUnder(messageId);
   // On touch the buttons live in the bar a text selection brings up instead.
   useRegisterMessageActions(messageId, text, reaction);
   const handleCopy = (e: React.MouseEvent) => {
@@ -339,6 +342,7 @@ function MessageActions({ messageId, text, reaction }: { messageId: string; text
   };
   return (
     <div ref={rowRef} className="relative -ml-1.5 flex flex-wrap items-center gap-0.5 sm:min-h-7 sm:pr-20 pointer-coarse:min-h-0" data-testid="message-actions">
+      {hint && <StudyLamp hint={hint} />}
       {reaction && <ReactionChips target={reaction} className="-mt-1 ml-1.5 self-start" />}
       <div
         className={`hidden items-center gap-0.5 transition-opacity ${selecting ? '' : 'sm:flex'} pointer-coarse:hidden sm:absolute sm:-right-1 sm:-top-[9px] sm:z-10 sm:rounded-sm sm:border sm:border-line-2 sm:bg-surface sm:p-px sm:shadow-sm sm:opacity-0 sm:group-hover/message:opacity-100 sm:focus-within:opacity-100 sm:has-[[data-state=open]]:opacity-100`}

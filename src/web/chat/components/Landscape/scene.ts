@@ -48,6 +48,8 @@ export type ToPainter =
   | { type: 'pick'; scene: SceneName; at: [x: number, y: number] };
 
 export type FromPainter =
+  /** Everything it had painted has gone, so it stops. The page starts another. */
+  | { type: 'gone' }
   /** The first picture of a visit, or one finished ahead of it. */
   | { type: 'drawn'; scene: SceneName }
   | { type: 'aimed'; scene: SceneName; place: Place | null }

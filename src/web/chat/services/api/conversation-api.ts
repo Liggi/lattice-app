@@ -31,7 +31,7 @@ const characterUrl = (characterId: string, from: string, what = ''): string => `
 export class ConversationApi extends ApiCore {
   async getConversationDetails(
     sessionId: string,
-    options?: { limit?: number; before?: string; traceId?: string; timeout?: number }
+    options?: { limit?: number; before?: string; metadataOnly?: boolean; traceId?: string; timeout?: number; signal?: AbortSignal; cache?: RequestCache }
   ): Promise<ConversationDetailsResponse> {
     this.assertUnifiedConversationId(sessionId);
     const basePath = '/api/conv';
@@ -42,6 +42,7 @@ export class ConversationApi extends ApiCore {
 
     const requestDetails = async (limitOverride?: number): Promise<ConversationDetailsResponse> => {
       const params = new URLSearchParams();
+      if (options?.metadataOnly) params.set('messages', 'none');
       const effectiveLimit = limitOverride ?? options?.limit;
       if (effectiveLimit) params.set('limit', String(effectiveLimit));
       if (options?.before) params.set('before', options.before);
@@ -51,6 +52,8 @@ export class ConversationApi extends ApiCore {
       return this.apiCall<ConversationDetailsResponse>(url, {
         headers: { 'X-Trace-Id': traceId },
         timeout: options?.timeout,
+        signal: options?.signal,
+        cache: options?.cache,
       });
     };
 
@@ -80,7 +83,8 @@ export class ConversationApi extends ApiCore {
     } catch (error) {
       const durationMs = Math.round(performance.now() - startTime);
 
-      const fallbackLimit = isApiTimeoutError(error)
+      // A smaller page is no help to a request that asked for no messages.
+      const fallbackLimit = isApiTimeoutError(error) && !options?.metadataOnly
         ? resolveConversationDetailsFallbackLimit(options?.limit)
         : null;
 
@@ -239,10 +243,12 @@ export class ConversationApi extends ApiCore {
    * `fresh` skips the short response cache and any request already in flight.
    * A refetch prompted by a pushed change needs it: an answer fetched a moment
    * before the change would otherwise be handed back unchanged.
+   * `withProject` also answers for the project each session works for, whose
+   * progress a worker's change can move.
    */
   async getSessionsStatus(
     conversationIds?: string[],
-    options?: { fresh?: boolean },
+    options?: { fresh?: boolean; withProject?: boolean },
   ): Promise<{
     sessions: Record<string, {
       status: 'completed' | 'ongoing' | 'idle' | 'pending';
@@ -264,9 +270,9 @@ export class ConversationApi extends ApiCore {
     const normalizedConversationIds = [...sanitizedConversationIds].sort();
 
     const query = normalizedConversationIds.length > 0
-      ? `?ids=${encodeURIComponent(normalizedConversationIds.join(','))}`
+      ? `?ids=${encodeURIComponent(normalizedConversationIds.join(','))}${options?.withProject ? '&withProject=true' : ''}`
       : '';
-    const cacheKey = `${SESSION_STATUS_CACHE_KEY_PREFIX}${normalizedConversationIds.join(',')}`;
+    const cacheKey = `${SESSION_STATUS_CACHE_KEY_PREFIX}${options?.withProject ? 'project:' : ''}${normalizedConversationIds.join(',')}`;
 
     if (options?.fresh) this.invalidateCachedGet(cacheKey);
     return this.cachedGet(cacheKey, SESSION_STATUS_CACHE_TTL_MS, () => this.apiCall(`/api/sessions/status${query}`));
@@ -372,28 +378,6 @@ export class ConversationApi extends ApiCore {
     });
 
     return response;
-  }
-
-  async getUnifiedConversation(conversationId: string): Promise<{
-    conversationId: string;
-    createdAt: string;
-    updatedAt: string;
-    workingDirectory: string;
-    workspace?: string;
-    latestProvider: Provider;
-    segments: Array<{
-      segmentId: string;
-      provider: Provider;
-      providerSessionId: string;
-      sequenceNumber: number;
-      model?: string;
-      streamingId?: string;
-      status: string;
-      startedAt: string;
-      endedAt?: string;
-    }>;
-  }> {
-    return this.apiCall(`/api/conv/${conversationId}`);
   }
 
   async getCodexGoal(conversationId: string): Promise<{ goal: CodexThreadGoal | null }> {

@@ -26,12 +26,12 @@ describe('codex-models registry', () => {
     ]);
   });
 
-  it('offers both newer Astras with the supported fixed efforts', () => {
+  it('offers both newer Astras with their bundled efforts', () => {
     const models = CODEX_MODELS.filter((model) => model.apiKeyBilled);
     expect(models.map((model) => model.id)).toEqual(['gpt-6.3-astra', 'gpt-6.2-astra']);
     for (const model of models) {
       expect(model.composerSelectable).toBe(true);
-      expect(model.efforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+      expect(model.efforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max', 'ultra', ...(model.id === 'gpt-6.3-astra' ? ['persistent'] : [])]);
     }
     expect(formatCodexModelLabel('gpt-6.3-astra')).toBe('Astra 6.3');
     expect(codexModelProvider('gpt-6.3-astra', true)).toBe('openai_api');
@@ -84,7 +84,7 @@ describe('codex-models registry', () => {
 
   it('exposes the full effort superset in escalating order', () => {
     expect(CODEX_EFFORTS.map((e) => e.id)).toEqual([
-      'low', 'medium', 'high', 'xhigh', 'max', 'ultra',
+      'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent',
     ]);
   });
 

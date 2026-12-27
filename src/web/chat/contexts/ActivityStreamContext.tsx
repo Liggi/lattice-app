@@ -34,6 +34,7 @@ import React, {
   useMemo,
 } from 'react';
 import { parseJson } from '../../../utils/json.js';
+import { getNetworkHealthMonitor } from '../services/network-health';
 
 // =============================================================================
 // Types
@@ -152,10 +153,14 @@ export function ActivityStreamProvider({ children }: { children: ReactNode }): J
       reconnectAttempt: reconnectAttemptRef.current,
     }));
 
+    // A stall report says what was known of this stream (network-health.ts).
+    const networkHealth = getNetworkHealthMonitor();
+    networkHealth.noteStreamConnecting();
     const source = new EventSource(STREAM_URL);
     eventSourceRef.current = source;
 
     source.onopen = () => {
+      networkHealth.noteStreamOpen();
       reconnectAttemptRef.current = 0;
       lastMessageAtRef.current = Date.now();
       setConnectionState(prev => ({
@@ -169,6 +174,7 @@ export function ActivityStreamProvider({ children }: { children: ReactNode }): J
     };
 
     source.onmessage = (event: MessageEvent<string>) => {
+      networkHealth.noteStreamEvent();
       lastMessageAtRef.current = Date.now();
       let data: unknown;
       try {
@@ -186,6 +192,7 @@ export function ActivityStreamProvider({ children }: { children: ReactNode }): J
     };
 
     source.onerror = () => {
+      networkHealth.noteStreamError();
       // CONNECTING means EventSource is retrying on its own — report the gap
       // but let it work. CLOSED means it gave up; take over with backoff.
       if (source.readyState === EventSource.CLOSED) {
@@ -251,6 +258,7 @@ export function ActivityStreamProvider({ children }: { children: ReactNode }): J
       }
       eventSourceRef.current?.close();
       eventSourceRef.current = null;
+      getNetworkHealthMonitor().noteStreamClosed();
     };
   }, [connect]);
 

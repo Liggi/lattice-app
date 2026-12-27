@@ -47,11 +47,17 @@ export function readMessageTarget(search: string): MessageTarget | null {
   return Number.isInteger(seq) && seq > 0 ? { messageId, seq } : { messageId };
 }
 
-/** The same search string without the message target, for replacing the URL once it is used. */
+/** A link that opens a conversation at a question still open in it, however much has been said since. */
+export function questionHref(conversationId: string, questionId: string): string {
+  return `/c/${encodeURIComponent(conversationId)}?${new URLSearchParams({ question: questionId }).toString()}`;
+}
+
+/** The same search string without the message or question it names, for replacing the URL once it is used. */
 export function withoutMessageTarget(search: string): string {
   const params = new URLSearchParams(search);
   params.delete('message');
   params.delete('seq');
+  params.delete('question');
   const rest = params.toString();
   return rest ? `?${rest}` : '';
 }

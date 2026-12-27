@@ -89,6 +89,12 @@ describe('pullRequests', () => {
     expect(found.unread).toEqual(['checks on o/r3 #5: HTTP 504: 504 Gateway Timeout (https://api.github.com/graphql)']);
   });
 
+  it('says no checks were reported rather than that an empty rollup passed', async () => {
+    const { fake } = reader([pull(6)]);
+    const found = await pullRequests('o/r4', new Set([6]), 'me', NOW, fake);
+    expect(found.items).toEqual([expect.objectContaining({ stage: 'checks-running', stageLabel: 'No checks reported' })]);
+  });
+
   it('puts a failed lookup of a missing pull request in unread', async () => {
     const { fake } = reader([], { views: { 9: new Error('HTTP 502: Bad Gateway') } });
     const found = await pullRequests('o/r4', new Set([9]), 'me', NOW, fake);

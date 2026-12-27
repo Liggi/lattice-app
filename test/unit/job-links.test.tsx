@@ -97,6 +97,14 @@ afterEach(() => {
 });
 
 describe('A link into Jobs', () => {
+  it('opens a linked preview on Services and remembers the tab', async () => {
+    served = [{ ...running, service: true }];
+    openJobs(`/running?job=${encodeURIComponent(running.id)}`);
+    await waitFor(() => expect(tab()).toBe('Services'));
+    expect(selected()).toBe(running.id);
+    expect(where).toContain('tab=services');
+  });
+
   it('opens a finished job under Finished when Now no longer lists it, and keeps it listed past the day', async () => {
     openJobs(`/running?job=${encodeURIComponent('local:conv-w:End4')}`);
     await waitFor(() => expect(selected()).toBe('local:conv-w:End4'));

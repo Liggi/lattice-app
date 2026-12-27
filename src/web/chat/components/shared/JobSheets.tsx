@@ -1,5 +1,5 @@
 /**
- * A job drawn as a short row of upright sheets seen edge-on (Sheets). A job of up to
+ * A job drawn as a short row of upright sheets seen edge-on. A job of up to
  * seven items has one sheet per item; a larger one shares seven sheets, the
  * leading one inked part way. A job with no total draws three empty outlines
  * and fills none of them, since there is no share to show. The ink is the
@@ -15,6 +15,7 @@ import { type JSX, useId, useLayoutEffect, useRef } from 'react';
 import { cannotRead, hasStarted, isIndeterminateJob, isStalled, jobRate, quietSince } from '@/types/job-stall';
 import { encodeLocalJobId } from '@/types/jobs';
 import type { JobProgress } from '@/services/sessions/job-progress';
+import { CANNOT_READ, capital, doingWords, endWords, jobName, waitWords, type JobNote } from './job-summary';
 import './job-sheets.css';
 
 export type SheetState = 'starting' | 'working' | 'waiting' | 'stalled' | 'unreadable' | 'failed' | 'completed' | 'cancelled';
@@ -96,67 +97,67 @@ export function sheetStateOf(job: JobProgress, now: number): SheetState {
   return !hasStarted(job) && job.done === 0 ? 'starting' : 'working';
 }
 
+/** Whether it has stopped getting anywhere, or nobody can tell. */
+export function isInTrouble(job: JobProgress, now: number): boolean {
+  return ['stalled', 'unreadable'].includes(sheetStateOf(job, now));
+}
+
 /** Whether the job is doing work right now: not waiting, stalled, unreadable or ended. */
 export function isMoving(job: JobProgress, now: number): boolean {
   const state = sheetStateOf(job, now);
   return state === 'working' || state === 'starting';
 }
 
-export interface SheetNote {
-  text: string;
-  tone: 'plain' | 'caution' | 'failed';
-}
-
 /**
  * The line under a job's name: what it waits for, why it stalled or stopped,
- * what an uncounted job is doing. `pace` adds a moving job's rate and time
- * left, which a list of several jobs leaves to the sheets and the count.
+ * what an uncounted job is doing, how long a moving one has left. `pace` adds
+ * its rate, which a list of several jobs leaves to Jobs.
  */
-export function sheetNote(job: JobProgress, state: SheetState, now: number, pace: boolean): SheetNote | null {
+export function sheetNote(job: JobProgress, state: SheetState, now: number, pace: boolean): JobNote | null {
   switch (state) {
     case 'completed':
     case 'cancelled':
       return null;
     case 'failed':
-      return job.stopped ? { text: capital(job.stopped), tone: 'failed' } : null;
+      return { text: endWords(job), tone: 'failed' };
     case 'waiting':
-      return job.waiting ? { text: /^waiting\b/i.test(job.waiting) ? capital(job.waiting) : `Waiting for ${job.waiting}`, tone: 'plain' } : null;
+      return { text: waitWords(job.waiting), tone: 'plain' };
     case 'unreadable':
-      return { text: `Can't read the count: ${cannotRead(job)}`, tone: 'caution' };
+      return { text: CANNOT_READ, tone: 'caution' };
     case 'stalled':
       if (isIndeterminateJob(job)) return { text: `No output for ${duration(now - quietSince(job))}`, tone: 'caution' };
       if (!hasStarted(job)) return { text: `No ${job.done > 0 ? 'new' : 'first'} item after ${duration(now - job.startedAt)}`, tone: 'caution' };
       return { text: `No progress for ${duration(now - job.movedAt)}`, tone: 'caution' };
     case 'starting':
-      return pace ? { text: 'Starting', tone: 'plain' } : null;
+      return { text: 'Starting', tone: 'plain' };
     case 'working': {
-      if (isIndeterminateJob(job) || job.total <= 0) return { text: job.stage ?? job.message ?? 'Running', tone: 'plain' };
-      if (!pace) return null;
+      if (isIndeterminateJob(job) || job.total <= 0) return { text: doingWords(job), tone: 'plain' };
       const rate = jobRate(job);
       if (rate <= 0) return null;
       const perMinute = rate * 60_000;
       const speed = perMinute >= 1 ? `${count(Math.round(perMinute))} a minute` : `One every ${duration(1 / rate)}`;
       const left = (job.total - job.done) / rate - (now - job.movedAt);
-      return { text: `${speed}, ${left < 60_000 ? 'under a minute' : `about ${duration(left)}`} left`, tone: 'plain' };
+      const remaining = timeLeft(left);
+      return { text: capital(pace ? `${speed}, ${remaining}` : remaining), tone: 'plain' };
     }
   }
 }
 
-const NOTE_TONE: Record<SheetNote['tone'], string> = { plain: 'text-fg-2', caution: 'text-[var(--job-caution)]', failed: 'text-[var(--job-failed)]' };
+const NOTE_TONE: Record<JobNote['tone'], string> = { plain: 'text-fg-2', caution: 'text-[var(--job-caution)]', failed: 'text-[var(--job-failed)]' };
 
 const PLACE: Record<'chat' | 'panel' | 'worker', { row: string; width: number }> = {
   // Above the composer: a 44px tap target per job, the sheets on the thread's left edge.
-  chat: { row: '-mx-1.5 min-h-11 w-[calc(100%+0.75rem)] gap-[11px] px-1.5', width: 38 },
+  chat: { row: '-mx-1.5 min-h-11 w-[calc(100%+0.75rem)] gap-[11px] px-1.5 py-1.5', width: 38 },
   // The panel's own rows: the sheets in its 28px icon column.
   panel: { row: 'min-h-11 w-full gap-2.5 px-2 py-1', width: 28 },
   // Under a worker's row, inside its indent.
-  worker: { row: '-mx-1.5 mt-0.5 min-h-10 gap-2 px-1.5 py-0.5', width: 26 },
+  worker: { row: '-mx-1.5 mt-0.5 min-h-10 gap-2 px-1.5 py-1.5', width: 26 },
 };
 
 /**
- * One job as a row: its sheets, its name with the count on the right, and a
- * note under the name only when there is something to say. Tapping it opens
- * the job in Jobs.
+ * One job as a row: its sheets, its name over the whole width, since half of
+ * them wrap on a phone, and under it how far it is and how it is getting on.
+ * Tapping it opens the job in Jobs.
  */
 export function JobSheetRow({ job, now, place, pace, quiet = false, testId, onOpen }: {
   job: JobProgress;
@@ -178,15 +179,17 @@ export function JobSheetRow({ job, now, place, pace, quiet = false, testId, onOp
         <JobSheets done={job.done} total={job.total > 0 ? job.total : null} state={state} width={look.width} />
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="flex items-baseline justify-between gap-2 text-[13px] leading-[1.42]">
-          <span className={`min-w-0 text-pretty [overflow-wrap:anywhere] ${quiet ? 'text-fg-2' : 'text-fg'}`}>{job.label}</span>
-          {job.total > 0 && (
-            <span data-testid="job-count" className="shrink-0 whitespace-nowrap text-[12.5px] tabular-nums text-fg-2">
-              <span className={quiet ? '' : 'text-fg'}>{count(job.done)}</span> of {count(job.total)}
-            </span>
-          )}
-        </span>
-        {note && <span data-testid="job-note" data-tone={note.tone} className={`text-pretty text-[12px] leading-[1.35] [overflow-wrap:anywhere] ${NOTE_TONE[note.tone]}`}>{note.text}</span>}
+        <span className={`text-pretty text-[13px] leading-[1.42] [overflow-wrap:anywhere] ${quiet ? 'text-fg-2' : 'text-fg'}`}>{jobName(job)}</span>
+        {(job.total > 0 || note) && (
+          <span className="flex flex-wrap items-baseline gap-x-2.5 text-[12.5px] leading-[1.4]">
+            {job.total > 0 && (
+              <span data-testid="job-count" className="shrink-0 whitespace-nowrap tabular-nums text-fg-2">
+                <span className={quiet ? '' : 'text-fg'}>{count(job.done)}</span> of {count(job.total)}
+              </span>
+            )}
+            {note && <span data-testid="job-note" data-tone={note.tone} className={`min-w-0 text-pretty [overflow-wrap:anywhere] ${NOTE_TONE[note.tone]}`}>{note.text}</span>}
+          </span>
+        )}
       </span>
     </>
   );
@@ -200,13 +203,12 @@ export function JobSheetRow({ job, now, place, pace, quiet = false, testId, onOp
   );
 }
 
-function capital(text: string): string {
-  const trimmed = text.trim();
-  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
-}
-
 function count(n: number): string {
   return n.toLocaleString('en-GB');
+}
+
+export function timeLeft(ms: number): string {
+  return `${ms < 60_000 ? 'under a minute' : `about ${duration(ms)}`} left`;
 }
 
 /** "4 min", with a non-breaking space so a wrapped line never splits it. */

@@ -1,6 +1,7 @@
 /* oxlint-disable react-doctor/no-cascading-set-state, react-doctor/no-giant-component, react-doctor/prefer-useReducer */
 import { type JSX, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useNavigate } from 'react-router-dom';
 import { AlertTriangle, CheckCircle2, Loader2, MessageSquare, X } from 'lucide-react';
 import { api } from '../../services/api';
 import { useFeedbackStatus, useInvalidateFeedback } from '../../hooks/useFeedback';
@@ -39,6 +40,7 @@ function codePoints(text: string): number {
 export function FeedbackDialog({ isOpen, onClose, conversationId, screen, draftId = null }: FeedbackDialogProps): JSX.Element | null {
   const status = useFeedbackStatus();
   const invalidate = useInvalidateFeedback();
+  const navigate = useNavigate();
   const [category, setCategory] = useState<FeedbackCategory>('bug');
   const [showFields, setShowFields] = useState(false);
   const [message, setMessage] = useState('');
@@ -313,6 +315,9 @@ export function FeedbackDialog({ isOpen, onClose, conversationId, screen, draftI
               <button onClick={() => void deleteDraft()} disabled={working} className={`${QUIET_BTN} hover:text-rose-300`}>
                 Delete draft
               </button>
+            )}
+            {!existing && status?.inbox && step.kind === 'edit' && (
+              <button onClick={() => { close(); void navigate('/inbox?tab=feedback'); }} className={QUIET_BTN} data-testid="feedback-show-all">All feedback</button>
             )}
           </div>
           <div className="flex items-center gap-2">

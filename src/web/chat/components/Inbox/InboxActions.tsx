@@ -74,7 +74,7 @@ export async function dismissPluginItem(itemId: string): Promise<null> {
   return null;
 }
 
-async function runPluginOption(pluginId: string, itemId: string, optionId: string, note?: string): Promise<null> {
+export async function runPluginOption(pluginId: string, itemId: string, optionId: string, note?: string): Promise<null> {
   const response = await fetch(`/api/inbox/plugin-action`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

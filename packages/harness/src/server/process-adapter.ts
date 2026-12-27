@@ -33,7 +33,7 @@ export interface SteerRequest {
 }
 
 /**
- * Where a steered input has got to. Three moments, because a caller that
+ * Where a steered input has got to. Separate moments, because a caller that
  * cannot tell them apart will either claim a delivery it has not got or
  * re-send one it has.
  *
@@ -47,13 +47,17 @@ export interface SteerRequest {
  * already given up and answered `uncertain`, which is the caller's cue to
  * reconcile a batch it is holding.
  *
- * `incorporated` is a turn actually taking it, which is the only one of the
- * three that a receipt may describe as delivered to the model.
+ * `incorporated` is a turn actually taking it, which is the only one of these
+ * that a receipt may describe as delivered to the model.
+ *
+ * `not-taken` is the provider dropping it: the turn it was sent into ended
+ * first, a Stop for one, and the model never had it. It is the caller's again.
  */
 export type SteerStage =
   | { kind: 'handed-over' }
   | { kind: 'accepted'; late: boolean; detail?: Record<string, unknown> }
   | { kind: 'incorporated'; where: 'mid-turn' | 'next-turn'; evidence: string }
+  | { kind: 'not-taken'; evidence: string }
 
 export type SteerOutcome =
   /**
@@ -88,6 +92,11 @@ export interface ProcessHandle {
    *  view: the adapter can no longer hear it, whatever happened to it. */
   exited: Promise<{ code: number; signal?: string; lost?: boolean }>
   alive: boolean
+  /**
+   * Authoritative provider-side active-turn flag when the adapter tracks turns
+   * directly (e.g. Codex `activeTurnId`). Omitted by adapters that do not.
+   */
+  readonly turnActive?: boolean
   pid?: number
   /** Adapter-specific process identifier (e.g., daemon streamingId). */
   processId?: string

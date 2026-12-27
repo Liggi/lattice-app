@@ -1,7 +1,7 @@
 /**
  * The Antigravity adapter against a fake `agy acp`: a prompt sent while a
- * turn runs steers it into one Lattice turn, and SIGINT cancels the turn
- * without stopping agy.
+ * turn runs steers it into one Lattice turn, SIGINT cancels the turn without
+ * stopping agy, and a turn agy was terminated in is not a finished one.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -12,12 +12,17 @@ import { AntigravityProcessAdapter } from '../../src/harness/antigravity-process
 
 // Speaks just enough ACP: the first prompt starts a tool call and waits; a
 // second prompt answers the first at once, as agy does when steered, then
-// finishes the tool and replies. session/cancel answers every open prompt.
+// finishes the tool and replies. session/cancel answers every open prompt, and
+// so does SIGTERM, with the `end_turn` agy 1.6.4 gives as it exits.
 const FAKE_AGY = `#!/usr/bin/env node
 const readline = require('node:readline');
 const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\\n');
 const update = (u) => send({ method: 'session/update', params: { sessionId: 's1', update: u } });
 const open = [];
+process.on('SIGTERM', () => {
+  while (open.length) send({ id: open.shift(), result: { stopReason: 'end_turn', usage: { inputTokens: 5, outputTokens: 1 } } });
+  process.exit(0);
+});
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
   const m = JSON.parse(line);
   if (m.method === 'initialize' || m.method === 'session/set_model') return send({ id: m.id, result: {} });
@@ -25,14 +30,27 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   if (m.method === 'session/cancel') {
     update({ sessionUpdate: 'tool_call_update', toolCallId: 't1', name: 'run_command', status: 'failed', rawOutput: { output: '' } });
     while (open.length) send({ id: open.shift(), result: { stopReason: 'cancelled' } });
+    // As agy 1.6.4 does for a command it had moved to the background: reported again once it is dead, with the output.
+    setTimeout(() => update({ sessionUpdate: 'tool_call_update', toolCallId: 't1', name: 'run_command', status: 'failed', rawOutput: { output: 'Command was terminated by signal or canceled.' } }), 15);
     return;
   }
   if (m.method !== 'session/prompt') return;
   const text = m.params.prompt[0].text;
+  if (text === 'crash') process.exit(1);
   if (text === 'quick') {
     update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Quick thought.' } });
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OK' } });
     return send({ id: m.id, result: { stopReason: 'end_turn', usage: { inputTokens: 5, outputTokens: 1 } } });
+  }
+  if (text === 'wait') {
+    // As agy did on 24 Dec 2026: the call's text, its usage, then nothing until the background command ends.
+    update({ sessionUpdate: 'usage_update', used: 1000 });
+    update({ sessionUpdate: 'tool_call', toolCallId: 't2', name: 'run_command', args: { CommandLine: 'sleep 60' }, status: 'in_progress' });
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Waiting on: the' } });
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ' build' } });
+    update({ sessionUpdate: 'usage_update', used: 1100 });
+    open.push(m.id);
+    return;
   }
   if (text === 'big' || text === 'small' || text === '/compact') {
     // As agy does: the size during /compact is the summarising call's own, and nothing says it compacted.
@@ -128,6 +146,18 @@ describe('Antigravity over ACP', () => {
     await handle.exited;
   });
 
+  // 24 Dec 2026: a wait on a 40-minute command reached the log only with the command's result.
+  it('passes on a whole message as its model call ends, while the turn stays open', async () => {
+    const handle = await new AntigravityProcessAdapter().spawn({ prompt: 'wait', cwd: dir, extra: { sessionId: 't' } });
+    const lines: Line[] = [];
+    await readUntil(handle, lines, (line) => line.type === 'assistant' && line.message.content[0].type === 'text');
+    expect(lines.at(-1)!.message.content[0].text).toBe('Waiting on: the build');
+    expect(lines.at(-1)!.message.usage.input_tokens).toBe(1100);
+    expect(lines.some((l) => l.type === 'result')).toBe(false);
+    handle.signal('SIGTERM');
+    await handle.exited;
+  });
+
   it('refuses to steer when no turn is running', async () => {
     const handle = await new AntigravityProcessAdapter().spawn({ prompt: 'quick', cwd: dir, extra: { sessionId: 't' } });
     await readUntil(handle, [], (line) => line.type === 'result');
@@ -146,11 +176,35 @@ describe('Antigravity over ACP', () => {
     expect(lines.at(-1)).toMatchObject({ type: 'result', is_error: true });
     expect(handle.alive).toBe(true);
 
+    // Announcing the killed command again here would read as the session working, with no turn left to end.
+    const late: Line[] = [];
+    await readUntil(handle, late, (line) => line.type === 'user');
+    expect(late).toEqual([expect.objectContaining({ type: 'user' })]);
+    expect(late[0].message.content[0]).toMatchObject({ type: 'tool_result', content: 'Command was terminated by signal or canceled.', is_error: true });
+
     handle.write('quick\n');
     const next: Line[] = [];
     await readUntil(handle, next, (line) => line.type === 'result');
     expect(next.at(-1)).toMatchObject({ type: 'result', is_error: false });
     handle.signal('SIGTERM');
+    await handle.exited;
+  });
+
+  it('does not report a turn finished when agy was terminated in the middle of it', async () => {
+    const handle = await new AntigravityProcessAdapter().spawn({ prompt: 'run the sleep', cwd: dir, extra: { sessionId: 't' } });
+    const lines: Line[] = [];
+    await readUntil(handle, lines, (line) => {
+      if (line.type === 'assistant' && line.message.content[0].type === 'tool_use') handle.signal('SIGTERM');
+    });
+    expect(lines.filter((l) => l.type === 'result')).toEqual([expect.objectContaining({ is_error: true })]);
+    expect(await handle.exited).toEqual({ code: 0 });
+  });
+
+  it('says that agy exited, when it does so in the middle of a turn', async () => {
+    const handle = await new AntigravityProcessAdapter().spawn({ prompt: 'crash', cwd: dir, extra: { sessionId: 't' } });
+    const lines: Line[] = [];
+    await readUntil(handle, lines, (line) => line.type === 'result');
+    expect(lines.at(-1)).toMatchObject({ type: 'result', is_error: true, failure_kind: 'process_exited' });
     await handle.exited;
   });
 

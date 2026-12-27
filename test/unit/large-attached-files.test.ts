@@ -14,6 +14,7 @@ import {
   formatAttachedTextFile,
   formatUploadedTextFile,
   parseAttachedTextFile,
+  parseSavedRecording,
   parseSavedTextFile,
 } from '../../src/constants/attached-text-file.js';
 
@@ -86,4 +87,29 @@ describe('saveLargeAttachedFiles', () => {
     const trick = fileBlock('x.csv', 'Lattice upload ../../../etc/passwd, 10 bytes');
     expect(await saveLargeAttachedFiles('conv-b', [trick], { configDir: dir })).toEqual([trick]);
   });
+});
+
+it.each([
+  ['Memo.M4A', 'M4A audio'],
+  ['clip.mp4', 'MP4 video'],
+  ['IMG_0412.MOV', 'MOV video'],
+  ['trace.webm', 'WebM video'],
+])('keeps the bytes of %s on disk and out of text previews', async (name, label) => {
+  const data = Buffer.from('\x00ftyp\nprivate recording\n');
+  const { uploadId, bytes } = await receiveUpload(Readable.from([data]), { configDir: dir });
+  const file = fileBlock(name, formatUploadedTextFile(uploadId, bytes));
+  const result = await saveLargeAttachedFiles('conv-a', [file], { configDir: dir, now });
+  const saved = path.join(dir, 'attachments', 'conv-a', `2026-10-06T19-00-00-000Z-1-${name}`);
+  expect(fs.readFileSync(saved)).toEqual(data);
+  const content = `${label} recording (0.0 KB) saved at:\n${saved}`;
+  expect(result).toEqual([fileBlock(name, content)]);
+  expect(parseSavedRecording(content)).toEqual({ size: '0.0 KB', path: saved });
+  expect(await saveLargeAttachedFiles('conv-a', result, { configDir: dir })).toBe(result);
+});
+
+it('saves a macOS screen recording under a name with ordinary spaces', async () => {
+  const { uploadId, bytes } = await receiveUpload(Readable.from([Buffer.from('moov')]), { configDir: dir });
+  const name = 'Screen Recording 2026-12-26 at 10.04.31\u202fAM.mov';
+  await saveLargeAttachedFiles('conv-a', [fileBlock(name, formatUploadedTextFile(uploadId, bytes))], { configDir: dir, now });
+  expect(fs.readdirSync(path.join(dir, 'attachments', 'conv-a'))).toEqual(['2026-10-06T19-00-00-000Z-1-Screen Recording 2026-12-26 at 10.04.31 AM.mov']);
 });

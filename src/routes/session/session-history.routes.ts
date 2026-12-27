@@ -145,7 +145,7 @@ export function createSessionHistoryRoutes(): Router {
       const eventCount = getEventCount(conv);
       const eventTypeCounts = getEventTypeCounts(conv);
       const usageEvents = getEvents(conv, { types: ['turn:end'] });
-      const usage = projectUsage(usageEvents);
+      const usage = projectUsage(usageEvents, metadata.latestProvider);
 
       if (isTextFormat(req)) {
         sendText(res, renderShow({ metadata, summary, eventCount, eventTypeCounts, usage }));

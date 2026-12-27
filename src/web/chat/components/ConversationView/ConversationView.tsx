@@ -1,6 +1,6 @@
 /* oxlint-disable react-doctor/no-cascading-set-state, react-doctor/no-giant-component, react-doctor/prefer-useReducer, react-doctor/no-render-in-render, react-doctor/no-effect-event-handler */
-import React, { type JSX, lazy, useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo, Profiler, Suspense } from 'react';
-import { DecisionsProvider, dismissQuestion } from '../Decision/DecisionAskCard';
+import React, { type JSX, useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo, Profiler } from 'react';
+import { answerQuestion, DecisionsProvider, dismissQuestion } from '../Decision/DecisionAskCard';
 import { ExplainsProvider } from '../Explain/ExplainCard';
 import { CLAUDE_QUESTION_ID_PREFIX, isOpenDecision } from '@/types/decisions';
 import type { ChatMessage, PendingQuestion, QuestionRequest } from '../../types';
@@ -19,6 +19,7 @@ import { PhoneSwitcher } from '../../navigation/PhoneSwitcher';
 import { ComposerDock } from '@/web/chat/components/Composer/ComposerDock';
 import { ComposerGoalControl } from '@/web/chat/components/Composer/ComposerGoalControl';
 import { NextStepsPrompt } from '../NextSteps';
+import { QuickReplyRow } from '../QuickReplies/QuickReplyRow';
 import { ConversationHeader } from '../ConversationHeader/ConversationHeader';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { InsightsPanel, type SyncState } from '../InsightsPanel';
@@ -35,6 +36,7 @@ import { useMessageAnnotations } from '../../hooks/useMessageAnnotations';
 import { ImageNotesContext, type ImageNotesApi } from '../MessageList/image-notes-context';
 import { Import } from 'lucide-react';
 import { ReactionsProvider, SelectionMessageActions } from '../MessageReactions/MessageReactions';
+import { HintsContext } from '../StudyHint/hints';
 import { api } from '../../services/api';
 import { useHarnessSession } from '../../hooks/useHarnessSession';
 import { useWorkers } from '../../hooks/useWorkers';
@@ -73,6 +75,7 @@ import { useMessagePagination } from './use-message-pagination';
 import { useInsightsPanelState } from './use-insights-panel-state';
 import { forgetSent, noteSent } from '../../utils/just-sent';
 import { newestIn, newestSaid } from '../../utils/newest';
+import { linesOf } from '../../project/said';
 import { foldCoordinatorMachinery } from '../../utils/coordinator-thread';
 import { useDocumentTitle } from './use-document-title';
 import { usePendingQuestions } from './use-pending-questions';
@@ -84,6 +87,7 @@ import { useSessionStatus, sessionStatusKeys } from '../../hooks/useSessionStatu
 import { useTransientErrorDismiss } from './use-transient-error-dismiss';
 import { shouldRefetchOnCompletion } from './session-active-state';
 import { setBrowserIncidentContext, clearBrowserIncidentContext } from '../../services/browser-incidents';
+import { loadConversationDetails } from '../../services/conversation-details';
 import type { Provider } from '@/types/unified-messages';
 import { useClaudeModels } from '../../hooks/useClaudeModels';
 import { CLAUDE_EFFORTS, DEFAULT_CLAUDE_EFFORT, effortsForClaudeModel } from '@/constants/claude-models';
@@ -103,24 +107,20 @@ import { jobHref } from '../Running/job-links';
 import { useDepthNavigation } from '../../utils/depth-morph';
 import { WorkersByIdContext } from '../shared/session-state-icon/worker-glyph';
 import {
-  CODEX_EFFORTS,
+  codexEffortColumns,
+  codexDefaultEffortForModel,
   CODEX_MODELS,
   DEFAULT_CODEX_EFFORT,
   DEFAULT_CODEX_MODEL_ID,
   effortsForCodexModel,
 } from '@/constants/codex-models';
 import { getProviderCapabilities, supportsAttachments } from '@/types/provider-capabilities';
-import { useExchange } from '../Visualiser/Talk/exchange';
-import { guardSend, useLetterReply } from '../Visualiser/Talk/Reply';
-import { usePlace } from '../Visualiser/Scenes/use-place';
-import { useScene } from '../Visualiser/Scenes/use-scene';
-import { keepLast, lastPicture, PICTURES } from '../Visualiser/Scenes/chosen';
-import { setClassic, useClassic } from '../Visualiser/Scenes/classic';
-import { usePixels } from '../../utils/pixels';
-import { useHearing, useSeenInChat } from '../Visualiser/Since/seen';
-import type { Look, LookControl } from '../ConversationHeader/LookSwitch';
-/** What has happened since the user last wrote, over a project's scene. */
-const Since = lazy(() => import('../Visualiser/Since/Since'));
+import type { ProjectModel } from '../../project/model';
+import { useReplyBoxHost } from '../../project/reply-box';
+import { useHearing, useSeenInChat } from '../../project/seen';
+import { useLatest } from '../../project/use-latest';
+import { viewOf } from '../../views/registry';
+import { useProjectView } from '../../views/use-view';
 const AGENT_NAMES: Record<Provider, string> = { claude: 'Claude', codex: 'Codex', opencode: 'OpenCode', antigravity: 'Gemini', inkling: 'Inkling' };
 const SESSION_LOAD_MAX_RECOVERY_ATTEMPTS = 2;
 
@@ -242,10 +242,11 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
     loadedCount,
     reactions: harnessReactions,
     agentReactions: harnessAgentReactions,
+    hints: harnessHints,
     decisions: harnessDecisions,
     explains: harnessExplains,
-    openDecision: harnessOpenDecision,
-    latestDecision: harnessLatestDecision,
+    openDecisions: harnessOpenDecisions,
+    currentDecisions: harnessCurrentDecisions,
     heldReplies: harnessHeldReplies,
     repliedAt: harnessRepliedAt,
   } = useHarnessSession(conversationId ?? null);
@@ -277,7 +278,7 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
     }
     return [...ids].sort().join(',');
   }, [harnessMessages, harnessPendingMessages]);
-  const { workers, project, place: placeGiven, character, people, refresh: refreshWorkers, senders, references: sessionReferences, repliedAt: serverRepliedAt, profile: profileRoster, known: workersKnown } = useWorkers(conversationId ?? null, lastWorkerEventSeq, harnessStatus, seenSenders, lastEventSeq);
+  const { workers, project: record, place: placeGiven, character, people, refresh: refreshWorkers, senders, references: sessionReferences, repliedAt: serverRepliedAt, profile: profileRoster, known: workersKnown } = useWorkers(conversationId ?? null, lastWorkerEventSeq, harnessStatus, seenSenders, lastEventSeq);
   const workersById = useMemo(() => new Map(workers.map((worker) => [worker.worker, worker])), [workers]);
   // The page's own events say when a reply has just gone; the server's read
   // reaches back past what the page has loaded.
@@ -303,7 +304,9 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
   // when it differs from the running config) and clears once the session
   // reports it is actually on the selected model.
   const [pendingModel, setPendingModel] = useState<string | null>(null);
-  const { claudeEndpoints } = usePreferencesContext();
+  const { claudeEndpoints, serverConfig } = usePreferencesContext();
+  const levels = serverConfig?.codexLevels;
+  const codexColumns = useMemo(() => codexEffortColumns(levels), [levels]);
   // Codex reasoning effort works the same way, except that the conversation
   // records what it is running at, so the control shows that and this holds
   // only a choice the user has made and not yet sent.
@@ -356,10 +359,10 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
       other: model.other,
       icon: <ModelMark kind="openai" />,
       group: 'OpenAI',
-      efforts: model.efforts,
-      defaultEffort: model.efforts.includes(DEFAULT_CODEX_EFFORT) ? DEFAULT_CODEX_EFFORT : model.efforts[model.efforts.length - 1],
+      efforts: effortsForCodexModel(model.id, levels),
+      defaultEffort: codexDefaultEffortForModel(model.id, DEFAULT_CODEX_EFFORT, levels),
     })),
-    [],
+    [levels],
   );
 
   const switchableAntigravityModels = useMemo(
@@ -378,7 +381,7 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
 
   const switchableEffortsByGroup = useMemo(() => ({
     Claude: CLAUDE_EFFORTS,
-    OpenAI: CODEX_EFFORTS.map((effort) => ({
+    OpenAI: codexColumns.map((effort) => ({
       id: effort.id,
       label: effort.label,
       description: effort.description,
@@ -389,7 +392,7 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
       label: ANTIGRAVITY_EFFORT_LABELS[effortId] ?? effortId,
       isDefault: effortId === 'high',
     })),
-  }), []);
+  }), [codexColumns]);
 
   const switchableClaudeEfforts = useMemo(() => {
     const model = pendingModel ?? harnessSessionModel ?? '';
@@ -399,8 +402,8 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
 
   const switchableCodexEfforts = useMemo(() => {
     const model = pendingModel ?? harnessSessionModel ?? DEFAULT_CODEX_MODEL_ID;
-    return effortsForCodexModel(model).map((effortId) => {
-      const effort = CODEX_EFFORTS.find((candidate) => candidate.id === effortId);
+    return effortsForCodexModel(model, levels).map((effortId) => {
+      const effort = codexColumns.find((candidate) => candidate.id === effortId);
       return {
         id: effortId,
         label: effort?.label ?? effortId,
@@ -408,7 +411,7 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
         isDefault: effortId === DEFAULT_CODEX_EFFORT,
       };
     });
-  }, [harnessSessionModel, pendingModel]);
+  }, [harnessSessionModel, pendingModel, levels, codexColumns]);
 
   const switchableAntigravityEfforts = useMemo(() => {
     const entry = antigravityModelEntry(pendingModel ?? harnessSessionModel ?? DEFAULT_ANTIGRAVITY_PICKER_ID);
@@ -535,6 +538,8 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
   });
 
   const { insightsPanelOpen, toggleInsightsPanel, closeInsightsPanel } = useInsightsPanelState({ open: sidebarOpen ?? false, toggle: onToggleSidebar });
+  /** The panel over a view that starts with it closed. */
+  const [panelOverView, setPanelOverView] = useState(false);
 
   // Cross-session sidebar state is managed by parent (ConversationViewWrapper)
   // to prevent remount on session change
@@ -585,6 +590,8 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
   // older than every loaded event, and the page then called a session with a
   // subagent running Ready. The server derives this from the whole run.
   const pendingWork = windowPendingWork ?? sessionStatus.pendingWork ?? null;
+  // The turn is running, but only on a command or timer it started.
+  const turnWaiting = sessionStatus.turnWait !== null;
   const activeProvider: Provider = conversationSummary?.activeProvider
     ?? conversationSummary?.latestProvider
     ?? sessionStatus.provider
@@ -657,10 +664,7 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
     }
   }, [conversationId, queryClient]);
 
-  // Conversation detail limit — only used for metadata now (next steps, MCP servers, etc).
-  // Messages come from harness events, not the API.
   const INITIAL_MESSAGE_LIMIT = 50;
-  const conversationDetailsLimit = 10; // minimal — we only need metadata, not messages
 
   const {
     data: conversationDetails,
@@ -674,9 +678,10 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
         ? navStartRef.current.traceId
         : undefined;
       // eslint-disable-next-line no-console
-      console.debug(`[DETAIL-TRACE] queryFn executing for ${conversationId?.slice(0, 12)} limit=${conversationDetailsLimit} traceId=${traceId?.slice(0, 16)}`);
-      return api.getConversationDetails(conversationId!, {
-        limit: conversationDetailsLimit,
+      console.debug(`[DETAIL-TRACE] queryFn executing for ${conversationId?.slice(0, 12)} traceId=${traceId?.slice(0, 16)}`);
+      return loadConversationDetails(conversationId!, {
+        // Messages come from harness events; this is for the rest.
+        metadataOnly: true,
         traceId,
         timeout: 20_000,
       });
@@ -742,13 +747,13 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
       const efforts = antigravityModelEntry(pendingModel ?? harnessSessionModel ?? DEFAULT_ANTIGRAVITY_PICKER_ID)?.efforts ?? [];
       if (!efforts.includes(pendingReasoningEffort)) setPendingReasoningEffort(null);
     } else if (activeProvider === 'codex') {
-      const efforts = effortsForCodexModel(pendingModel ?? harnessSessionModel ?? DEFAULT_CODEX_MODEL_ID);
+      const efforts = effortsForCodexModel(pendingModel ?? harnessSessionModel ?? DEFAULT_CODEX_MODEL_ID, levels);
       if (!efforts.includes(pendingReasoningEffort)) setPendingReasoningEffort(null);
     } else if (activeProvider === 'claude') {
       const efforts = effortsForClaudeModel(pendingModel ?? harnessSessionModel ?? '');
       if (!efforts.includes(pendingReasoningEffort)) setPendingReasoningEffort(null);
     }
-  }, [activeProvider, pendingModel, harnessSessionModel, pendingReasoningEffort]);
+  }, [activeProvider, pendingModel, harnessSessionModel, pendingReasoningEffort, levels]);
 
   const handleConversationModelChange = useCallback((modelId: string | null) => {
     if (activeProvider === 'antigravity') {
@@ -850,13 +855,13 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
       const response = await fetch(`/api/conv/${encodeURIComponent(conversationId!)}/outputs`);
       return response.ok ? (await response.json() as ProjectOutputs) : null;
     },
-    enabled: Boolean(conversationId && isCoordinator && insightsPanelOpen),
+    enabled: Boolean(conversationId && isCoordinator && (insightsPanelOpen || panelOverView)),
     staleTime: 60_000,
     refetchInterval: 120_000,
   });
   const projectOutputs = useMemo(
-    () => (isCoordinator && insightsPanelOpen ? mergeOutputs(extractOutputs(harnessMessages), indexedOutputs ?? null) : null),
-    [isCoordinator, insightsPanelOpen, harnessMessages, indexedOutputs],
+    () => (isCoordinator && (insightsPanelOpen || panelOverView) ? mergeOutputs(extractOutputs(harnessMessages), indexedOutputs ?? null) : null),
+    [isCoordinator, insightsPanelOpen, panelOverView, harnessMessages, indexedOutputs],
   );
   const threadRenderItems = useMemo(
     () => (isCoordinator ? foldCoordinatorMachinery(harnessRenderItems, isStreaming) : harnessRenderItems),
@@ -1338,7 +1343,6 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
     hasMoreMessages,
     isLoadingMore,
     jumpToMessageId,
-    setJumpToMessageId,
     loadMoreMessages,
     handleJumpToTurn,
     jumpToMessage,
@@ -1376,71 +1380,61 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
   const isProviderBusy = isActive;
   // A turn held on its own question card (a Codex request_user_input_async) waits on the user, not on the agent.
   const awaitingAnswer = isProviderBusy && [...harnessDecisions.byId.values()].some((decision) => decision.asked.holdsTurn && isOpenDecision(decision));
-  // The open question stays in reach once its card is out of sight: a strip
-  // above the composer, and a Needs you row in the panel. Either takes the
-  // user back to the card to answer it.
-  const [cardInSight, setCardInSight] = useState<{ id: string; inSight: boolean } | null>(null);
-  const handleCardInSight = useCallback((id: string, inSight: boolean) => setCardInSight({ id, inSight }), []);
-  const openCardOutOfSight = harnessOpenDecision !== null
-    && !(cardInSight?.id === harnessOpenDecision.asked.id && cardInSight.inSight);
+  // An open question stays in reach once its card is out of sight: a strip
+  // above the composer for the newest such, and a row in the panel. Either
+  // takes the user back to the card to answer it.
+  const [cardsInSight, setCardsInSight] = useState<ReadonlySet<string>>(() => new Set());
+  const handleCardInSight = useCallback((id: string, inSight: boolean) => setCardsInSight((now) => {
+    if (now.has(id) === inSight) return now;
+    const next = new Set(now);
+    if (inSight) next.add(id); else next.delete(id);
+    return next;
+  }), []);
+  const harnessOpenDecision = harnessOpenDecisions.at(-1) ?? null;
+  const cardOutOfSight = harnessOpenDecisions.filter(({ asked }) => !cardsInSight.has(asked.id)).at(-1) ?? null;
   // A coordinator's chat opens at its latest message, unless the reader left it part-way up and nothing has come since.
   const newest = useMemo(() => newestIn(harnessRenderItems), [harnessRenderItems]);
   const said = useMemo(() => newestSaid(harnessRenderItems), [harnessRenderItems]);
+  const lastLine = useMemo(() => (isIdle ? linesOf(harnessRenderItems, harnessPendingMessages).at(-1) : undefined), [isIdle, harnessRenderItems, harnessPendingMessages]);
   const [waited, setWaited] = useState(false);
   useEffect(() => { const timer = setTimeout(() => setWaited(true), CATCH_UP_MS); return () => clearTimeout(timer); }, []);
   const settled = harnessHydrationPhase === 'ready' && (harnessCaughtUp || waited);
   const messageJump = useMemo(() => ({ jumpToMessage }), [jumpToMessage]);
   const arrivalTarget = embedded ? null : readMessageTarget(location.search);
+  const arrivalQuestion = embedded ? null : new URLSearchParams(location.search).get('question');
   // Coming back to a conversation left part-way up: put exactly where it was. A link to a message goes to that instead.
-  const [returnTo, setReturnTo] = useState(() => (embedded || !conversationId || arrivalTarget ? null : leftAt(conversationId).reading ?? null));
-  // Being put back is not following something to a message, so it leaves a scene showing.
+  const [returnTo, setReturnTo] = useState(() => (embedded || !conversationId || arrivalTarget || arrivalQuestion ? null : leftAt(conversationId).reading ?? null));
+  // Being put back is not following something to a message, so it leaves the view showing.
   const followedTo = jumpToMessageId === returnTo?.messageId ? null : jumpToMessageId;
-  const place = usePlace(conversationId, placeGiven, conversationSummary);
-  const scene = useScene(conversationId, followedTo, place);
-  const classic = useClassic();
-  const pixels = usePixels();
-  const visual = scene.showing !== null && !embedded && Boolean(conversationId);
-  // In a scene the conversation is had with whoever it is with, in the picture.
-  const inScene = visual && !classic;
-  const { exchange, follow } = useExchange({ on: inScene, newest, items: harnessRenderItems, pending: harnessPendingMessages, events: harnessEvents, error: sessionError });
-  const reply = useLetterReply(conversationId, !!exchange?.open && isCoordinator && !harnessOpenDecision && !conversationSummary?.importedAt, composerRef);
-  const handleSubmit: typeof handleComposerSubmit = (message, ...args) =>
-    reply.send(message, (text) => {
-      const sent = handleComposerSubmit(text, ...args);
-      if (exchange && text.trim()) follow(text, sent, reply.active?.list.hasAttribute('data-more'));
-      return sent;
-    });
-  // There a question's own card answers it, so the reply box is for talking about it. A question with nothing
-  // to choose is answered by typing, and one that holds the turn has to be before anything goes on.
-  const discusses = inScene && harnessOpenDecision && harnessOpenDecision.asked.options.length > 0 && !harnessOpenDecision.asked.holdsTurn
-    ? harnessOpenDecision.asked.id
-    : null;
-  discussesRef.current = discusses;
-  const hasSince = inScene && isCoordinator;
-  const [sinceOpen, setSinceOpen] = useState(false);
-  const talking = exchange?.open ?? false;
-  // One of the two at a time. It keeps its place for when it is opened again.
-  useEffect(() => { if (talking) setSinceOpen(false); }, [talking]);
-  // A scene that is still being fetched shows the chat for a moment, which nobody has read.
-  const readingChat = !visual && !embedded && (!scene.chosen || scene.View !== null);
-  useHearing(conversationId, readingChat && settled && atEnd && returnTo === null, said);
-  useSeenInChat(conversationId, readingChat && isCoordinator && harnessHydrationPhase === 'ready', harnessEvents.at(-1)?.timestamp);
-  const look: Look = scene.wanted ?? 'chat';
-  const [last, setLast] = useState(() => lastPicture(conversationId));
-  const goesTo = look === 'chat' ? scene.chosen ?? last : look;
-  // Nothing to switch to with pixel art off.
-  const looks: LookControl | undefined = !pixels ? undefined : {
-    look,
-    picture: goesTo,
-    pictures: PICTURES,
-    onLook: (next: Look) => {
-      const kept = next === 'chat' ? look : next;
-      if (kept !== 'chat') { setLast(kept); if (conversationId) keepLast(conversationId, kept); }
-      scene.onChoose(next === 'chat' ? null : next);
-    },
-    onNear: (next: Look) => { if (next !== 'chat') scene.onNear(next); },
-    classic: scene.showing ? { on: classic, onChange: setClassic } : undefined,
+  // Opened with the Chat button on somebody's card: the transcript for this visit, and the view picked for it is kept.
+  const openTranscript = Boolean(conversationId && (location.state as { chatFor?: string } | null)?.chatFor === conversationId);
+  // Started on the first screen, it goes on there with the user's words still up.
+  const [begun] = useState(() => Boolean(conversationId && (location.state as { begun?: string } | null)?.begun === conversationId));
+  /** The project as it was last drawn, which is what its functions go by. */
+  const projectNow = useRef<ProjectModel | null>(null);
+  const projectView = useProjectView({ conversationId: embedded ? undefined : conversationId, parent: parentConversationId, followedTo, openTranscript, latest: projectNow });
+  const { control: viewControl, module: viewModule } = projectView;
+  /** The view is over the transcript. */
+  const covered = projectView.over && !embedded && Boolean(conversationId);
+  const replyBox = useReplyBoxHost(), boxed = covered ? replyBox.shown : null;
+  const [aboveReply, setAboveReply] = useState<HTMLDivElement | null>(null);
+  const handleSubmit: typeof handleComposerSubmit = (message, ...args) => {
+    const transmit = (text: string): Promise<boolean> => handleComposerSubmit(text, ...args);
+    return replyBox.latest.current?.send?.(message, transmit) ?? transmit(message);
   };
+  discussesRef.current = boxed?.discusses ?? null;
+  // A view that is still being fetched shows the transcript for a moment, which nobody has read.
+  const readingTranscript = !covered && !embedded && !projectView.arriving;
+  useHearing(conversationId, readingTranscript && settled && atEnd && returnTo === null, said);
+  // Taken from a view to one message: that says nothing of the others, so what is new in the view stays new.
+  const cameToMessage = useRef(false);
+  if (covered) cameToMessage.current = followedTo !== null;
+  useSeenInChat(conversationId, readingTranscript && !cameToMessage.current && isCoordinator && harnessHydrationPhase === 'ready', harnessEvents.at(-1)?.timestamp);
+  // One that has what is in the panel starts with it closed, and opening it there is for that visit.
+  const ownsPanel = covered && viewOf(viewControl.view).panel === 'closed';
+  const panelOpen = ownsPanel ? panelOverView : insightsPanelOpen;
+  const togglePanel = useCallback(() => { if (ownsPanel) setPanelOverView((open) => !open); else toggleInsightsPanel(); }, [ownsPanel, toggleInsightsPanel]);
+  const closePanel = useCallback(() => { if (ownsPanel) setPanelOverView(false); else closeInsightsPanel(); }, [ownsPanel, closeInsightsPanel]);
   // A link to one message (`?message=…&seq=…`, from search or another view):
   // jump once the conversation has loaded, and drop the params so a reload or
   // Back does not jump again.
@@ -1470,6 +1464,16 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
     // Keyed on the target, not the parsed object, which is new every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [arrivalKey, harnessHydrationPhase]);
+  // A link to an open question (`?question=…`, from the notifications). One already in sight stays where it is.
+  useEffect(() => {
+    if (!arrivalQuestion || harnessHydrationPhase !== 'ready' || !settled) return;
+    void navigate({ pathname: location.pathname, search: withoutMessageTarget(location.search) }, { replace: true, state: location.state as unknown });
+    const card = readingTranscript && cardsInSight.has(arrivalQuestion) ? null : harnessCurrentDecisions.find(({ state }) => state.asked.id === arrivalQuestion);
+    // A card's message is named for its place in the log.
+    if (card) void jumpToMessage({ messageId: card.messageId, seq: Number(card.messageId.slice(2)) });
+    // Keyed on the question, as above.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [arrivalQuestion, harnessHydrationPhase, settled]);
   useEffect(() => {
     if (!returnTo || harnessHydrationPhase !== 'ready') return;
     if (isCoordinator || returnTo.newest !== undefined) {
@@ -1486,21 +1490,95 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
     // eslint-disable-next-line react-hooks/exhaustive-deps
     return () => { if (composerRef.current) leaveCaret(conversationId, composerRef.current.selectionStart); };
   }, [conversationId, embedded]);
-  usePagePart('panel', insightsPanelOpen, hasInsightsPanel && !embedded ? toggleInsightsPanel : null);
+  usePagePart('panel', panelOpen, hasInsightsPanel && !embedded ? togglePanel : null);
+  /** The question the strip holds. Under a view no card is in the chat to be seen, so it is the newest. */
+  const heldCard = covered ? harnessOpenDecision : cardOutOfSight;
   const jumpToOpenCard = useCallback(() => {
-    if (harnessOpenDecision) setJumpToMessageId(harnessOpenDecision.messageId);
-  }, [harnessOpenDecision, setJumpToMessageId]);
-  // Claude's and Codex's own questions are answered in the thread, so while the visual view covers it they are held the same way.
-  const [toolQuestion] = visual ? pendingQuestions : [];
+    if (heldCard) void jumpToMessage({ messageId: heldCard.messageId, seq: heldCard.seq });
+  }, [heldCard, jumpToMessage]);
+  // Claude's and Codex's own questions are answered in the thread, so while a view covers it they are held the same way.
+  const [toolQuestion] = covered ? pendingQuestions : [];
   const coveredQuestion = toolQuestion ? {
     id: toolQuestion.id,
     question: toolQuestion.questions.map((each) => each.question).join(' '),
-    onJump: scene.showText,
+    onJump: viewControl.onTranscript,
     onDismiss: () => handleDismissPendingQuestion(toolQuestion.id),
   } : null;
   const dismissOpenCard = useCallback(async () => {
-    if (harnessOpenDecision && conversationId) await dismissQuestion(conversationId, harnessOpenDecision.asked.id);
-  }, [harnessOpenDecision, conversationId]);
+    if (heldCard && conversationId) await dismissQuestion(conversationId, heldCard.asked.id);
+  }, [heldCard, conversationId]);
+
+  const actions = useLatest<ProjectModel['actions']>({
+    send: async (text, { answers } = {}) => {
+      handleDismissNextSteps();
+      if (conversationId && conversationSummary?.pausedReason) void api.unifiedUpdateConversation(conversationId, { pausedReason: null });
+      const accepted = await sendMessage(text, undefined, undefined, undefined, undefined, undefined, answers);
+      if (!accepted) return false;
+      setSends((n) => n + 1);
+      if (conversationId) setSessionOptimisticOngoing(conversationId, activeProvider);
+      void invalidateConversations();
+      return true;
+    },
+    answerQuestion: (question, answer) => answerQuestion(conversationId!, question, answer),
+    dismissQuestion: (question) => dismissQuestion(conversationId!, question),
+    makeProject,
+  });
+  const go = useLatest<ProjectModel['go']>({
+    transcript: viewControl.onTranscript,
+    message: jumpToMessage,
+    question: (question) => {
+      const card = harnessCurrentDecisions.find(({ state }) => state.asked.id === question);
+      // A card's message is named for its place in the log.
+      return card ? jumpToMessage({ messageId: card.messageId, seq: Number(card.messageId.slice(2)) }) : Promise.resolve('missing');
+    },
+    worker: (worker, open) => depth.drillIn(worker, open && 'chat'),
+    job: openJob,
+    loadBackTo: async (seq) => {
+      try {
+        await harnessFetchHistory({ untilSeq: seq });
+      } catch (error) {
+        console.error('Failed to load history back to an event:', error);
+      }
+    },
+  });
+  const project: ProjectModel | null = conversationId && !embedded ? {
+    id: conversationId,
+    title: sessionTitle,
+    agent: isCoordinator ? 'Coordinator' : AGENT_NAMES[activeProvider],
+    provider: AGENT_NAMES[activeProvider],
+    isProject: isCoordinator,
+    parent: parentConversationId,
+    readOnly: Boolean(conversationSummary?.importedAt),
+    ready: harnessHydrationPhase === 'ready',
+    settled,
+    begun,
+    known: workersKnown,
+    lost: harnessLost,
+    connected: harnessConnected,
+    running: harnessStatus === 'streaming' || harnessStatus === 'initializing',
+    waitingFor: pendingWork ? PENDING_WORK_STATUS_LABEL[pendingWork] : null,
+    error: sessionError,
+    events: harnessEvents,
+    items: harnessRenderItems,
+    unsent: harnessPendingMessages,
+    newest,
+    workers,
+    record,
+    jobs: liveJobs,
+    questions: harnessOpenDecisions,
+    decisions: harnessCurrentDecisions,
+    toolQuestion: coveredQuestion && { id: coveredQuestion.id, question: coveredQuestion.question },
+    character,
+    people,
+    place: placeGiven,
+    listed: conversationSummary,
+    references: sessionReferences,
+    panel: hasInsightsPanel ? { open: panelOpen, toggle: togglePanel } : null,
+    actions,
+    go,
+    replyBox: { use: replyBox.use, above: aboveReply, editor: composerRef },
+  } : null;
+  projectNow.current = project;
 
   const wasIdleRef = useRef(isIdle);
   useEffect(() => {
@@ -1651,6 +1729,10 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
     />
   ) : null;
 
+  /** The message a quick reply would answer: the agent's last words, when it has finished and nothing else is waiting on the user. */
+  const answerable = readingTranscript && settled && isIdle && !conversationSummary?.importedAt && !permissionRequest && !pendingQuestions.length
+    && !harnessOpenDecision && !proposedNextSteps?.length && lastLine?.by === 'them' && !lastLine.ask ? lastLine.id : null;
+
   // Plan approval callbacks — bound to current conversationId, passed through to toolkit ToolUseRenderer
   const handlePlanApprove = useCallback(async () => {
     if (!conversationId) return;
@@ -1673,6 +1755,7 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
       <TeamColorProvider teamName={conversationSummary?.teamName ?? null}>
       <SenderNamesProvider senders={senders}>
       <ReactionsProvider key={conversationId} sessionId={conversationId ?? undefined} reactions={harnessReactions} agentReactions={harnessAgentReactions}>
+      <HintsContext.Provider value={harnessHints}>
       <DecisionsProvider sessionId={conversationId ?? undefined} decisions={harnessDecisions} onCardInSight={handleCardInSight}>
       <ExplainsProvider sessionId={conversationId ?? undefined} explains={harnessExplains}>
       <ToolkitBridge>
@@ -1687,18 +1770,18 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
           repo: conversationSummary.workingDirectory.split('/').pop() || 'project',
         } : undefined}
         parentConversationId={parentConversationId}
-        workerCube={isWorkerSession ? { working: harnessStatus === 'streaming' || harnessStatus === 'initializing', model: harnessSessionModel } : undefined}
+        workerCube={isWorkerSession ? { working: (harnessStatus === 'streaming' && !turnWaiting) || harnessStatus === 'initializing', model: harnessSessionModel } : undefined}
         title={sessionTitle}
         liveJobs={liveJobs}
-        insightsPanelOpen={hasInsightsPanel && insightsPanelOpen}
-        onToggleInsightsPanel={hasInsightsPanel ? toggleInsightsPanel : undefined}
+        insightsPanelOpen={hasInsightsPanel && panelOpen}
+        onToggleInsightsPanel={hasInsightsPanel ? togglePanel : undefined}
         crossSessionSidebarOpen={crossSessionSidebarOpen}
         onToggleCrossSessionSidebar={toggleCrossSessionSidebar}
-        looks={conversationId ? looks : undefined}
-        project={character?.canPromote ? { name: AGENT_NAMES[activeProvider], onMake: makeProject } : undefined}
+        views={conversationId ? viewControl : undefined}
+        project={character?.canPromote ? { name: people?.[conversationId ?? '']?.name ?? AGENT_NAMES[activeProvider], onMake: makeProject } : undefined}
       /></ErrorBoundary>}
 
-      {displayError && !exchange?.refused && (
+      {displayError && !boxed?.hides?.error && (
         <div
           className="bg-[rgb(var(--color-rose-rgb)/0.1)] border-b border-line text-rose-300 px-4 py-2 text-sm text-center animate-in slide-in-from-top duration-300"
           role="alert"
@@ -1755,11 +1838,12 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
               onFollowLive={onFollowLive}
               historyStart={firstEventSeq}
               newest={isCoordinator ? newest : undefined}
-              covered={visual}
+              covered={covered}
               settled={settled}
               sends={sends}
               onFollowing={setAtEnd}
-              inlinePermissionPrompt={visual ? null : inlinePermissionPrompt}
+              inlinePermissionPrompt={covered ? null : inlinePermissionPrompt}
+              replies={answerable && <QuickReplyRow key={answerable} name={isCoordinator ? 'the coordinator' : AGENT_NAMES[activeProvider]} send={(reply) => actions.send(reply, { answers: answerable })} />}
               onPlanApprove={handlePlanApprove}
               onPlanReject={handlePlanReject}
               backgroundTaskStates={backgroundTaskStates}
@@ -1792,69 +1876,12 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
             />
           )}
 
-          {hasSince && conversationId && scene.showing && (
-            <ErrorBoundary name="Since" fallback={null} onError={() => setSinceOpen(false)}>
-              <Suspense fallback={null}>
-                <WorkersByIdContext.Provider value={workersById}>
-                  <Since
-                    key={conversationId}
-                    conversationId={conversationId}
-                    world={scene.showing}
-                    home={place}
-                    briefs={people}
-                    events={harnessEvents}
-                    ready={harnessHydrationPhase === 'ready'}
-                    workers={workers}
-                    question={harnessOpenDecision?.asked.question ?? null}
-                    newest={newest}
-                    settled={settled}
-                    onQuestion={() => exchange?.setOpen(true, 'question')}
-                    onOpenWorker={depth.drillIn}
-                    jobs={liveJobs}
-                    jobsBeside={hasInsightsPanel && insightsPanelOpen}
-                    onOpenJob={openJob}
-                    talking={talking}
-                    open={sinceOpen}
-                    onOpen={setSinceOpen}
-                  />
-                </WorkersByIdContext.Provider>
-              </Suspense>
-            </ErrorBoundary>
-          )}
-          {/* Over the message list and under everything else, which keeps working as usual. Placed right before the dock, whose top edge it ends at. */}
-          {visual && conversationId && (
-            <ErrorBoundary name="Scene" fallback={null} onError={scene.fail}>
-              <Suspense fallback={null}>
-                {scene.showing && scene.View && (
-                  <scene.View
-                    key={conversationId}
-                    world={scene.showing}
-                    conversationId={conversationId}
-                    place={place}
-                    character={character}
-                    briefs={people}
-                    name={isCoordinator ? 'Coordinator' : AGENT_NAMES[activeProvider]}
-                    ready={harnessHydrationPhase === 'ready' && (placeGiven !== undefined || !isCoordinator)}
-                    known={workersKnown || !isCoordinator}
-                    lost={harnessLost}
-                    running={harnessStatus === 'streaming' || harnessStatus === 'initializing'}
-                    events={harnessEvents}
-                    note={project?.now ?? null}
-                    pending={pendingWork ? PENDING_WORK_STATUS_LABEL[pendingWork] : null}
-                    onQuestion={harnessOpenDecision ? jumpToOpenCard : coveredQuestion?.onJump ?? null}
-                    workers={workers}
-                    owed={project?.attention.filter(({ kind }) => kind === 'report').length ?? 0}
-                    references={sessionReferences}
-                    onOpenWorker={depth.drillIn}
-                    onOpenJob={openJob}
-                    onShowPanel={insightsPanelOpen ? undefined : toggleInsightsPanel}
-                    onFail={scene.fail}
-                    exchange={exchange && reply.actions ? { ...exchange, reply: reply.actions } : exchange}
-                    onOpenChat={scene.showText}
-                    onMakeProject={makeProject}
-                  />
-                )}
-              </Suspense>
+          {/* The view lays itself over the message list and under everything else, which keeps working as usual. Placed right before the dock, whose top edge it ends at. */}
+          {project && viewModule && (
+            <ErrorBoundary key={`${viewControl.view} ${projectView.attempt}`} name={`View ${viewControl.view}`} fallback={null} onError={projectView.fail}>
+              <WorkersByIdContext.Provider value={workersById}>
+                <viewModule.default project={project} variant={viewControl.variant} shown={covered} onFail={projectView.fail} />
+              </WorkersByIdContext.Provider>
             </ErrorBoundary>
           )}
           </ImageNotesContext.Provider>
@@ -1875,8 +1902,8 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
               className="lattice-chat-footer flex-shrink-0 bg-bg z-10 w-full flex flex-col items-center pt-3"
               style={{ paddingBottom: embedded ? 8 : 'calc(var(--app-composer-dock-bottom-gap) + var(--app-safe-area-bottom))' }}
             >
-              {/* The visual view covers the thread, where this is otherwise shown. */}
-              {visual && inlinePermissionPrompt && <div className="w-full max-w-3xl px-4 mb-3">{inlinePermissionPrompt}</div>}
+              {/* A view covers the thread, where this is otherwise shown. */}
+              {covered && inlinePermissionPrompt && <div className="w-full max-w-3xl px-4 mb-3">{inlinePermissionPrompt}</div>}
               {/* Proposed next steps from Claude */}
               {proposedNextSteps
                 && proposedNextSteps.length > 0
@@ -1889,10 +1916,9 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
                   />
                 </div>
               )}
-              {/* What has happened since the user's message says how the jobs are doing too. */}
-              {!embedded && conversationId && !(hasSince && !talking) && <RunningJobsStrip conversationId={conversationId} hideOnDesktop={hasInsightsPanel && insightsPanelOpen} overScene={visual && scene.showing !== null} onOpenJob={openJob} />}
+              {!embedded && conversationId && boxed?.jobs !== 'hidden' && <RunningJobsStrip conversationId={conversationId} hideOnDesktop={hasInsightsPanel && panelOpen} overScene={boxed?.jobs === 'folded'} onOpenJob={openJob} />}
               {/* Pending mid-turn injected messages — floating above composer */}
-              <QueuedMessages key={conversationId} messages={exchange?.open ? harnessPendingMessages.filter((each) => each.attribution) : harnessPendingMessages} peel={harnessHydrationPhase === 'ready'} />
+              <QueuedMessages key={conversationId} messages={boxed?.hides?.unsent ? harnessPendingMessages.filter((each) => each.attribution || each.unsettled) : harnessPendingMessages} peel={harnessHydrationPhase === 'ready'} />
               {/*
                 "Add note" affordance for highlighted spans. Always portalled
                 and fixed-position, so it adds nothing to this dock's layout.
@@ -1913,29 +1939,29 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
                 </>
               )}
               {/* Measured by AnnotationSelectionLayer, whose touch selection bar covers the composer. */}
-              <div data-composer-box="true" className="w-full max-w-3xl px-4" onClickCapture={reply.active ? guardSend : undefined}>
+              <div data-composer-box="true" className="w-full max-w-3xl px-4" onClickCapture={(event) => replyBox.latest.current?.onPress?.(event)}>
                 {!embedded && conversationId && <PhoneSwitcher key={conversationId} conversationId={conversationId} />}
                 {/* The open question the chat has scrolled away from rises out of the composer's top edge. */}
-                <ComposerDock columnRef={columnRef} held={harnessOpenDecision && (talking || (hasSince && sinceOpen)) ? null : harnessOpenDecision && (openCardOutOfSight || visual) ? { id: harnessOpenDecision.asked.id, question: harnessOpenDecision.asked.question, onJump: exchange ? () => exchange.setOpen(true, 'question') : jumpToOpenCard, onDismiss: dismissOpenCard } : coveredQuestion}>
-                {reply.header}
+                <ComposerDock columnRef={columnRef} held={harnessOpenDecision && boxed?.hides?.question ? null : heldCard ? { id: heldCard.asked.id, question: heldCard.asked.question, others: harnessOpenDecisions.length - 1, onJump: () => { const open = replyBox.latest.current?.openQuestion; if (open) open(); else jumpToOpenCard(); }, onDismiss: dismissOpenCard } : coveredQuestion}>
+                <div ref={setAboveReply} className="contents" />
                 <Composer
-                  key={reply.active?.draft ?? conversationId}
+                  key={boxed?.draft ?? conversationId}
                   ref={composerRef}
                   core={{
-                    sessionId: reply.active?.draft ?? conversationId,
-                    disabled: reply.sending,
-                    onChange: reply.save,
+                    sessionId: boxed?.draft ?? conversationId,
+                    disabled: boxed?.disabled,
+                    onChange: (text) => replyBox.latest.current?.onChange?.(text),
                     onSubmit: handleSubmit,
                     isLoading: harnessConnected || isPermissionDecisionLoading,
                     // Compaction no longer locks the composer: sends made while
                     // it runs are queued and drained on completion, so a couple
                     // of minutes of compaction is not a couple of minutes of
                     // being unable to type.
-                    placeholder: reply.active ? 'Write a reply…' : embedded ? 'Ask a follow-up' : discusses ? 'Ask without deciding' : 'Reply',
+                    placeholder: boxed?.placeholder ?? (embedded ? 'Ask a follow-up' : isCoordinator ? 'Send a message' : 'Reply'),
                     // Pending notes fill the outgoing message on their own, so
                     // the composer may submit empty while any are queued and
                     // not already on a send that has not resolved.
-                    allowEmptySubmit: !reply.active && unsentAnnotationCount > 0,
+                    allowEmptySubmit: !boxed?.draft && unsentAnnotationCount > 0,
                   }}
                   features={{
                     enableAttachments: supportsAttachments(activeProvider),
@@ -1953,6 +1979,7 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
                   runtimeConfig={{
                     isSessionActive: isProviderBusy && !isCompactingAfterReply,
                     awaitingAnswer,
+                    isTurnWaiting: turnWaiting,
                     // While hydrating, status is gated to 'idle' (see
                     // useHarnessSession) but processAlive derives from the
                     // partial event log — the pair reads alive+idle, which the
@@ -2009,17 +2036,17 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
           <OutputsActionsContext.Provider value={outputsActions}>
           <ImageNotesContext.Provider value={imageNotes}>
           <CoordinatorPanel
-            isOpen={insightsPanelOpen}
-            onClose={closeInsightsPanel}
+            isOpen={panelOpen}
+            onClose={closePanel}
             workers={workers}
-            project={project}
+            project={record}
             profile={profileRoster}
             coordinatorRunning={harnessStatus === 'streaming' || harnessStatus === 'initializing'}
             onOpenWorker={depth.drillIn}
             onOpenJob={openJob}
             coordinatorId={conversationId}
             sessionReferences={sessionReferences}
-            latestDecision={harnessLatestDecision}
+            decisions={harnessCurrentDecisions}
             heldReplies={harnessHeldReplies}
             repliedAt={repliedAt}
             outputs={projectOutputs}
@@ -2032,8 +2059,8 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
             mission={mission}
             turns={turns}
             jobs={liveJobs}
-            isOpen={hasInsightsPanel && insightsPanelOpen}
-            onClose={closeInsightsPanel}
+            isOpen={hasInsightsPanel && panelOpen}
+            onClose={closePanel}
             syncState={syncState}
             isPendingInsightsUpdate={conversationId ? pendingInsightsUpdates.has(conversationId) : false}
             sessionId={conversationId}
@@ -2054,6 +2081,7 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
       </ToolkitBridge>
       </ExplainsProvider>
       </DecisionsProvider>
+      </HintsContext.Provider>
       </ReactionsProvider>
       </SenderNamesProvider>
       </TeamColorProvider>

@@ -1,5 +1,5 @@
 /**
- * Text files too large to send to the agent inline, saved to disk instead.
+ * Large text files and audio and video recordings saved to disk for the agent.
  *
  * The composer sends an attached text file as a `[File: <name>]` text block.
  * A large one (a working CSV) would overflow the model's context window and
@@ -35,16 +35,23 @@ import {
   SAVED_FILE_PREVIEW_MAX_LINES,
   UPLOADED_TEXT_FILE_MAX_BYTES,
   formatAttachedTextFile,
+  formatSavedRecording,
   formatSavedTextFile,
   parseAttachedTextFile,
   parseSavedTextFile,
   parseUploadedTextFile,
+  recordingLabel,
 } from '../../constants/attached-text-file.js';
 import { configDirNow } from '../../utils/constants.js';
 import { attachmentsDir } from './coordinator-attachments.js';
 
 /** An upload not sent in a message within this long is removed. */
 const UPLOAD_KEEP_MS = 24 * 60 * 60 * 1000;
+/**
+ * An upload that receives nothing for this long is ended. A phone that goes out of
+ * range doesn't close its connection, which would otherwise stay open with its part file.
+ */
+const UPLOAD_STALL_MS = 2 * 60 * 1000;
 /** Bytes read from the start of an uploaded file for its preview. */
 const PREVIEW_READ_BYTES = 64 * 1024;
 
@@ -71,18 +78,23 @@ function sweepStaleUploads(dir: string, now: number): void {
 /**
  * Stream a request body to disk as a pending upload and return its id. The
  * body is never held in memory; one over UPLOADED_TEXT_FILE_MAX_BYTES is
- * stopped as soon as it passes the limit and nothing is kept.
+ * stopped as soon as it passes the limit, as is one that stalls or is cut off,
+ * and nothing is kept.
  */
-export async function receiveUpload(body: Readable, options: { configDir?: string } = {}): Promise<{ uploadId: string; bytes: number }> {
+export async function receiveUpload(body: Readable, options: { configDir?: string; stallMs?: number } = {}): Promise<{ uploadId: string; bytes: number }> {
   const dir = uploadsDir(options.configDir);
   fs.mkdirSync(dir, { recursive: true });
   sweepStaleUploads(dir, Date.now());
   const uploadId = randomUUID();
   const partial = path.join(dir, `${uploadId}.part`);
   let bytes = 0;
+  const stalled = setTimeout(() => {
+    body.destroy(new AttachedFileError('The upload stopped arriving', 408));
+  }, options.stallMs ?? UPLOAD_STALL_MS);
   const limit = new Transform({
     transform(chunk: Buffer, _encoding, callback) {
       bytes += chunk.length;
+      stalled.refresh();
       if (bytes > UPLOADED_TEXT_FILE_MAX_BYTES) {
         callback(new AttachedFileError(`File is over the ${UPLOADED_TEXT_FILE_MAX_BYTES / (1024 * 1024 * 1024)} GB limit`, 413));
       } else {
@@ -95,6 +107,8 @@ export async function receiveUpload(body: Readable, options: { configDir?: strin
   } catch (error) {
     fs.rmSync(partial, { force: true });
     throw error;
+  } finally {
+    clearTimeout(stalled);
   }
   fs.renameSync(partial, path.join(dir, uploadId));
   return { uploadId, bytes };
@@ -151,9 +165,13 @@ function readHead(file: string, bytes: number): string {
   return buffer.toString('utf8');
 }
 
-/** A file name safe to write: its last path part, with nothing that could name another folder. */
+/**
+ * A file name safe to write: its last path part, with nothing that could name another folder.
+ * macOS puts a narrow no-break space before AM and PM in a screen recording's name, and an agent
+ * retyping the path writes an ordinary one, so every space becomes that.
+ */
 function safeFileName(fileName: string): string {
-  const base = path.basename(fileName.replace(/\\/g, '/')).replace(/[\u0000-\u001f]/g, '');
+  const base = path.basename(fileName.replace(/\\/g, '/')).replace(/[\u0000-\u001f]/g, '').replace(/\s/g, ' ');
   return base && base !== '.' && base !== '..' ? base : 'attached-file';
 }
 
@@ -206,6 +224,15 @@ export async function saveLargeAttachedFiles(
       fs.mkdirSync(dir, { recursive: true });
       fs.renameSync(upload, saved);
       const bytes = fs.statSync(saved).size;
+      // Never decode recording bytes into the chat history or model context.
+      const recording = recordingLabel(file.fileName);
+      if (recording) {
+        replaced[file.index] = {
+          type: 'text',
+          text: formatAttachedTextFile(file.fileName, formatSavedRecording(recording, sizeLabel(bytes), saved)),
+        };
+        continue;
+      }
       replaced[file.index] = savedBlock(file.fileName, saved, bytes, await countLines(saved, bytes),
         previewOf(readHead(saved, bytes), bytes <= PREVIEW_READ_BYTES));
     } else {

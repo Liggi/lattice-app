@@ -1,5 +1,6 @@
 /**
- * The Inbox: everything across projects that waits on the user, laid out as
+ * The Inbox. Decisions lists the questions agents ask (`Decision/Collection`).
+ * Work is everything else across projects that waits on the user, laid out as
  * Jobs is. On the left, Priority and All list the items in one panel each
  * (All splits Priority from Earlier); each row is the item's kind as a tinted
  * tile, its question with a fixed time, then its project and kind word. On
@@ -10,6 +11,7 @@
  * full width.
  */
 
+import { OpenerIcon } from '../Notifications/NotificationsProvider';
 import React, { type JSX, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, ArrowUpRight, Clock3, GitPullRequest, PanelLeft, Undo2, X } from 'lucide-react';
@@ -43,6 +45,8 @@ import { useDepthNavigation } from '../../utils/depth-morph';
 import { runViewTransition } from '../../utils/view-transition';
 import { clearDraft, pruneDrafts, readDraft, restoreDraft, type InboxDraft } from './inbox-drafts';
 import { entryScroll, placeFromParams, placeParams, readSavedPlace, saveEntryScroll, savePlace, tabShowing, type InboxPlace } from './inbox-place';
+import { DecisionCollection, DecisionsTab } from '../Decision/Collection/DecisionCollection';
+import { inboxCounts } from '../Decision/Collection/collection';
 import '../shared/stepped-list.css';
 
 /** Session activity refetches the feed at most this often. */
@@ -677,9 +681,14 @@ export function InboxPage({ sidebarOpen, onToggleSidebar }: { sidebarOpen: boole
   const annotationsOn = useFeatureOn('screenAnnotations');
   const annotationsOpen = useAnnotations().data?.counts.open ?? 0;
 
-  const requestedTab = searchParams.get('tab') ?? 'work';
+  // A link to a question's item opens Decisions, which is where questions are listed.
+  const requestedTab = searchParams.get('tab') ?? (searchParams.get('item')?.startsWith('decision:') ? 'decisions' : 'work');
+  const counts = inboxCounts(data);
+  const work = useMemo(() => data && { ...data, items: data.items.filter((item) => item.kind !== 'decision') }, [data]);
   const activePluginLink = inboxPlugins.find((link) => link.pluginId === requestedTab) ?? null;
-  const activeSection: 'work' | 'feedback' | 'annotations' | string = requestedTab === 'feedback' && feedbackInbox
+  const activeSection: 'work' | 'feedback' | 'annotations' | string = requestedTab === 'decisions'
+    ? 'decisions'
+    : requestedTab === 'feedback' && feedbackInbox
     ? 'feedback'
     : requestedTab === 'annotations' && annotationsOn
       ? 'annotations'
@@ -690,6 +699,8 @@ export function InboxPage({ sidebarOpen, onToggleSidebar }: { sidebarOpen: boole
   const selectSection = useCallback((next: string) => {
     setSearchParams((prev) => {
       const updated = new URLSearchParams(prev);
+      for (const key of ['topic', 'project', 'history']) updated.delete(key);
+      if (updated.get('item')?.startsWith('decision:')) updated.delete('item');
       if (next === 'work') updated.delete('tab');
       else updated.set('tab', next);
       return updated;
@@ -720,10 +731,10 @@ export function InboxPage({ sidebarOpen, onToggleSidebar }: { sidebarOpen: boole
         {!sidebarOpen && (
           <>
             <button type="button" onClick={onToggleSidebar} aria-label="Open sessions sidebar" className="flex h-10 w-10 items-center justify-center ui-icon-btn touch-manipulation sm:hidden">
-              <PanelLeft size={20} />
+              <OpenerIcon><PanelLeft size={20} /></OpenerIcon>
             </button>
             <button type="button" onClick={onToggleSidebar} aria-label="Open sessions sidebar" className="hidden p-1.5 ui-icon-btn sm:block">
-              <PanelLeft size={18} />
+              <OpenerIcon><PanelLeft size={18} /></OpenerIcon>
             </button>
             <span className="hidden items-center gap-2 @min-[1040px]/header:flex" aria-label="Lattice">
               <LatticeLogo size={24} interactive={true} colorScheme="gradient" />
@@ -732,7 +743,7 @@ export function InboxPage({ sidebarOpen, onToggleSidebar }: { sidebarOpen: boole
             <SearchButton />
           </>
         )}
-        <div className="flex items-center gap-1" role="tablist" aria-label="Inbox sections">
+        <div className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none]" role="tablist" aria-label="Inbox sections">
             <button
               type="button"
               role="tab"
@@ -744,8 +755,9 @@ export function InboxPage({ sidebarOpen, onToggleSidebar }: { sidebarOpen: boole
               }`}
             >
               <span>Work</span>
-              <NavTabCount n={data?.priorityCount ?? 0} />
+              <NavTabCount n={counts.work} />
             </button>
+            <DecisionsTab active={activeSection === 'decisions'} onClick={() => selectSection('decisions')} />
             {inboxPlugins.map((link) => (
               <ErrorBoundary key={`${link.pluginId}:${link.path}`} name={`inbox tab ${link.pluginId}`} fallback={null}>
                 <PluginSectionTab
@@ -786,9 +798,11 @@ export function InboxPage({ sidebarOpen, onToggleSidebar }: { sidebarOpen: boole
           </div>
           <BackTo />
       </div>
-      {activeSection === 'work' ? (
-        data && !unavailable
-          ? <InboxView feed={data} onChanged={refresh} />
+      {activeSection === 'decisions' ? (
+        <DecisionCollection />
+      ) : activeSection === 'work' ? (
+        work && !unavailable
+          ? <InboxView feed={work} onChanged={refresh} />
           : <div className="px-5 pt-3 text-[13.5px] text-fg-3">{isLoading ? '' : status ?? emptyText('all')}</div>
       ) : activeSection === 'feedback' ? (
         <FeedbackInboxBody />

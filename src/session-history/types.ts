@@ -112,4 +112,11 @@ export interface UsageTotals {
   cacheReadInputTokens: number;
   outputTokens: number;
   turnCount: number;
+  /** Codex turns recorded before turn:end carried `turnUsage`; only their last response is counted here. */
+  lastResponseOnlyTurns?: number;
+  /**
+   * What Claude used beyond these: subagents, compactions and its own helper calls. `turnCount` is how many
+   * turns recorded it. Absent when none did.
+   */
+  extra?: Omit<UsageTotals, 'lastResponseOnlyTurns' | 'extra'>;
 }

@@ -40,7 +40,7 @@ import { allowGeneration } from '../infrastructure/generation-gates.js';
 const GENERATOR_VERSION = 'v3';
 
 /** Generator model. Alias-only (no date suffix) — see KB landscape doc. */
-const GENERATOR_MODEL = 'claude-opus-5-5';
+const GENERATOR_MODEL = 'claude-opus-5-6';
 
 /**
  * Pinned off. On the 5-family an

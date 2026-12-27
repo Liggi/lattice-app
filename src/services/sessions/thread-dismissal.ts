@@ -16,7 +16,7 @@
 import { getHarnessSessionManager } from '../../harness/setup.js';
 import { appendCustomHarnessEvent } from '../../harness/harness-custom-events.js';
 import { createLogger } from '../infrastructure/logger.js';
-import { DECISION_DISMISSED_EVENT, isOpenDecision } from '../../types/decisions.js';
+import { DECISION_DISMISSED_EVENT, DECISION_LATER_EVENT, DECISION_RESTORED_EVENT, isUnresolvedDecision, type DecisionAsideData } from '../../types/decisions.js';
 import { threadOfWorker } from '../../types/state-of-play.js';
 import { withoutThreadRefs, type ProjectOpenThread } from '../../types/project-state.js';
 import { appendProjectNote, readProjectState } from './project-state.js';
@@ -25,6 +25,8 @@ import { decisionsIn } from './open-decision.js';
 import { enqueueInboxItem } from './session-inbox.js';
 import { handOverNow } from './immediate-delivery.js';
 import { interruptTurn } from './turn-interrupt.js';
+import { noteInboxChanged } from './session-status-changes.js';
+import type { SessionManager } from '@liggi/agent-ui-harness/server';
 
 const logger = createLogger('ThreadDismissal');
 
@@ -74,6 +76,19 @@ async function tellCoordinator(coordinator: string, text: string): Promise<void>
   await handOverNow(coordinator, inboxId);
 }
 
+/**
+ * The thread's cards go where it goes: with it, and back with it
+ * (`restoreThread`). Ones set aside with a parked thread are not put off by
+ * the user themselves, so the coordinator may ask them again as it may raise the thread.
+ */
+function putCardsAway(manager: SessionManager, coordinator: string, seq: number, type: typeof DECISION_DISMISSED_EVENT | typeof DECISION_LATER_EVENT): void {
+  for (const decision of decisionsIn(coordinator).values()) {
+    if (decision.asked.thread !== seq || !isUnresolvedDecision(decision) || decision.dismissed || decision.held) continue;
+    appendCustomHarnessEvent(manager, coordinator, type, { id: decision.asked.id, withThread: true, ...(type === DECISION_LATER_EVENT ? { byAgent: true } : {}) } satisfies DecisionAsideData);
+  }
+  noteInboxChanged(coordinator);
+}
+
 export async function dismissThread(coordinator: string, seq: number): Promise<{ stopped: string[] }> {
   const manager = getHarnessSessionManager();
   if (!manager) throw new Error('No harness session manager');
@@ -102,12 +117,7 @@ export async function dismissThread(coordinator: string, seq: number): Promise<{
     }
   }
 
-  for (const decision of decisionsIn(coordinator).values()) {
-    if (decision.asked.thread === seq && isOpenDecision(decision)) {
-      appendCustomHarnessEvent(manager, coordinator, DECISION_DISMISSED_EVENT, { id: decision.asked.id });
-    }
-  }
-
+  putCardsAway(manager, coordinator, seq, DECISION_DISMISSED_EVENT);
   await tellCoordinator(coordinator, dismissedLine(thread, stopped));
   return { stopped };
 }
@@ -115,7 +125,7 @@ export async function dismissThread(coordinator: string, seq: number): Promise<{
 /**
  * Parking from the panel: the thread is kept for later, off the user's list,
  * and its workers carry on. Unlike dismissing it, the coordinator may raise
- * it again. Its open question card closes, as the thread is not asked now.
+ * it again. Its open question cards are set aside with it.
  */
 export async function parkThread(coordinator: string, seq: number): Promise<void> {
   const manager = getHarnessSessionManager();
@@ -125,11 +135,7 @@ export async function parkThread(coordinator: string, seq: number): Promise<void
   if (appendProjectNote(coordinator, { kind: 'park', text: 'Parked from the panel for later', by: 'user', ref: seq, label: panelName(thread) }) === null) {
     throw new Error(`The park could not be written to ${coordinator}`);
   }
-  for (const decision of decisionsIn(coordinator).values()) {
-    if (decision.asked.thread === seq && isOpenDecision(decision)) {
-      appendCustomHarnessEvent(manager, coordinator, DECISION_DISMISSED_EVENT, { id: decision.asked.id });
-    }
-  }
+  putCardsAway(manager, coordinator, seq, DECISION_LATER_EVENT);
   await tellCoordinator(coordinator, parkedLine(thread));
 }
 
@@ -139,5 +145,11 @@ export async function restoreThread(coordinator: string, seq: number): Promise<v
   if (appendProjectNote(coordinator, { kind: 'unpark', text: 'Brought back from Parked', by: 'user', ref: seq, label: panelName(thread) }) === null) {
     throw new Error(`The restore could not be written to ${coordinator}`);
   }
+  const manager = getHarnessSessionManager();
+  for (const decision of decisionsIn(coordinator).values()) {
+    if (!manager || decision.asked.thread !== seq || !decision.withThread || !isUnresolvedDecision(decision)) continue;
+    appendCustomHarnessEvent(manager, coordinator, DECISION_RESTORED_EVENT, { id: decision.asked.id });
+  }
+  noteInboxChanged(coordinator);
   await tellCoordinator(coordinator, restoredLine(thread));
 }

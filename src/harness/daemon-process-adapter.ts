@@ -16,7 +16,7 @@ import type { ProcessManagerClient } from '../process-daemon/process-manager-cli
 import type { ClaudeMessageEventData, ProcessClosedEventData } from '../process-daemon/types.js';
 import type { ConversationConfig } from '../types/index.js';
 import { createLogger } from '../services/infrastructure/logger.js';
-import { buildUserContent, parseAttachmentBlocks } from './attachment-blocks.js';
+import { buildUserContent, commandStartFromExtra, parseAttachmentBlocks } from './attachment-blocks.js';
 import { ClaudeSteerTracker } from './claude-steer-tracker.js';
 
 const logger = createLogger('DaemonProcessAdapter');
@@ -32,9 +32,10 @@ export class DaemonProcessAdapter implements ProcessAdapter {
   ) {}
 
   async spawn(config: SpawnConfig): Promise<ProcessHandle> {
+    const commandStart = commandStartFromExtra(config.extra);
     // Map harness SpawnConfig to Lattice ConversationConfig
     const daemonConfig: ConversationConfig & { resumedSessionId?: string } = {
-      initialPrompt: config.prompt,
+      initialPrompt: config.prompt.slice(commandStart),
       workingDirectory: config.cwd ?? process.cwd(),
       resumedSessionId: config.resume,
       ...(config.env ? { envOverrides: config.env } : {}),
@@ -75,10 +76,14 @@ export class DaemonProcessAdapter implements ProcessAdapter {
     // Spawn-time attachments reach the daemon as ConversationConfig.initialContent,
     // which process-daemon merges into the CLI's first stdin message. Callers spell
     // them either way: `initialContent` (the resume/inject routes) or `attachments`
-    // (the harness-wide key the SDK adapter and input:sent event use).
-    const spawnAttachments = config.extra?.initialContent ?? config.extra?.attachments;
-    if (spawnAttachments) {
-      daemonConfig.initialContent = spawnAttachments as ConversationConfig['initialContent'];
+    // (the harness-wide key the SDK adapter and input:sent event use). Server
+    // text in front of a command goes the same way, as the block before it.
+    const spawnAttachments = (config.extra?.initialContent ?? config.extra?.attachments) as ConversationConfig['initialContent'];
+    if (spawnAttachments || commandStart) {
+      daemonConfig.initialContent = [
+        ...(spawnAttachments ?? []),
+        ...(commandStart ? [{ type: 'text' as const, text: config.prompt.slice(0, commandStart) }] : []),
+      ];
     }
 
     // Session-index injection intentionally disabled (2026-05-30): the
@@ -190,6 +195,8 @@ function createProcessHandle(
     if (data.streamingId !== streamingId) return;
     alive = false;
     tracker.close();
+    const unsaved = transcriptNotSaved(data);
+    if (unsaved) stdout.push(unsaved);
     stdout.terminate();
     client.removeListener('process-closed', onProcessClosed);
     client.removeListener('process-error', onProcessError);
@@ -257,7 +264,7 @@ function createProcessHandle(
         type: 'user',
         message: {
           role: 'user',
-          content: buildUserContent(trimmed, attachments),
+          content: buildUserContent(trimmed, attachments, commandStartFromExtra(extra)),
         },
       });
       client.sendStdinMessage(streamingId, stdinMessage).catch((err) => {
@@ -330,6 +337,24 @@ function createProcessHandle(
 }
 
 /**
+ * Claude's `session_writes_lost` frame, made from its error output. It sends
+ * the frame itself only when it exits with 0 and the disk was full; after a
+ * failed turn, or when it may not write to its folder, it says so only there
+ * (2.1.353). When both come, SessionManager records the first.
+ */
+function transcriptNotSaved({ stderr, sessionId }: ProcessClosedEventData): Record<string, unknown> | null {
+  const said = stderr && /^(?:Error|Warning): Claude Code (?:could not|couldn't) save [^\n]*this session's transcript[^\n]*/m.exec(stderr);
+  if (!said) return null;
+  return {
+    type: 'system',
+    subtype: 'session_writes_lost',
+    error_code: /\((?:[^()]*, )?(E[A-Z]+)\)/.exec(said[0])?.[1],
+    lost: ['transcript'],
+    session_id: sessionId,
+  };
+}
+
+/**
  * Creates an AsyncIterable<string> from daemon claude-message events.
  * Each yielded string is a JSON line (the raw CLI event re-serialized).
  */
@@ -339,7 +364,7 @@ function createStdoutIterable(
   isDead: () => boolean,
   observe: (message: unknown) => void,
   initialMessages: unknown[] = [],
-): AsyncIterable<string> & { terminate: () => void; drained: Promise<void> } {
+): AsyncIterable<string> & { push: (message: unknown) => void; terminate: () => void; drained: Promise<void> } {
   const queue: string[] = [];
   let waiter: (() => void) | null = null;
   let terminated = false;
@@ -380,7 +405,8 @@ function createStdoutIterable(
     }
   };
 
-  const iterable: AsyncIterable<string> & { terminate: () => void; drained: Promise<void> } = {
+  const iterable: AsyncIterable<string> & { push: (message: unknown) => void; terminate: () => void; drained: Promise<void> } = {
+    push,
     terminate,
     drained,
     [Symbol.asyncIterator]() {

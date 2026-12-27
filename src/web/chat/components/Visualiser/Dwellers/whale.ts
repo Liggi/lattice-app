@@ -33,9 +33,9 @@ export function whaleFace(p: Pen, ox: number, oy: number, k: number): void {
   for (const [x, y, r] of [[20, 43, 1.6], [27, 39, 1.3], [35, 37, 1.5], [44, 36, 1.2], [16, 48, 1.2], [90, 24, 1.8], [96, 22, 1.2], [118, 26, 1.6], [180, 39, 1.3]]) { const [a, c] = at(x, y); p.oval(a, c, Math.max(1, r * k), Math.max(1, r * k * .8), '#8fd8d0'); p.px(a, c + 1, '#1f5e8e') }
 }
 export const WHALE: Kind = {
-  look: whaleLook, box: [-2, -34, 286, 122], slow: 7.4, stirs: 4, drift: 2,
+  look: whaleLook, box: [-26, -34, 298, 122], slow: 7.4, stirs: 4, drift: 2, swims: 73,
   forms: (b, s) => whale(b, Math.sin(s * Math.PI * .5)), face: (p, x, y, k) => whaleFace(p, x, y, k),
   parts: [[66, 56, 0.95], [142, 44, 0.52], [92, 50, 0.75]],
-  seats: { harbour: { phone: { x: 0, y: -10, k: 0.82 }, desktop: { x: 18, y: -74, k: 1.34 } }, moon: { phone: { x: 0, y: -6, k: 0.82 }, desktop: { x: 18, y: -78, k: 1.34 } } },
+  seats: { harbour: { phone: { x: 6, y: -13, k: 0.76 }, desktop: { x: 18, y: -74, k: 1.34 } }, moon: { phone: { x: 6, y: -6, k: 0.76 }, desktop: { x: 18, y: -78, k: 1.34 } } },
   lamps: { colour: '#ffae66', at: [[70, 88, 50], [130, 80, 40]] },
 }

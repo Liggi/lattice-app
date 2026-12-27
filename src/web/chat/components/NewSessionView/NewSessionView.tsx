@@ -9,12 +9,13 @@
  * (set by the sidebar "New Session" button) or fall back to defaults.
  */
 
+import { OpenerIcon } from '../Notifications/NotificationsProvider';
 import { captureNavigationOrigin } from '../../utils/navigation-origin';
 import type { PastedSpan } from '@liggi/agent-ui-harness/protocol';
 import React, { type JSX, useState, useCallback, useEffect } from 'react';
 import { useSearchParams, useNavigate, useLocation } from 'react-router-dom';
-import { Menu as MenuIcon, MoreHorizontal, PanelLeft, Search, Settings } from 'lucide-react';
-import { coordinatorProviderFor } from '@/constants/coordinator-defaults';
+import { Menu as MenuIcon, PanelLeft, Search, Settings } from 'lucide-react';
+import { coordinatorProviderFor, furthestAlong } from '@/constants/coordinator-defaults';
 import { Composer, type ComposerRef } from '@/web/chat/components/Composer';
 import { ComposerGoalControl } from '@/web/chat/components/Composer/ComposerGoalControl';
 import { api } from '../../services/api';
@@ -28,8 +29,7 @@ import { canStart, FirstRun } from '../Home/FirstRun';
 import { LaunchFolder } from '../Home/LaunchFolder';
 import { runUndo, usePendingUndo } from '../ConversationHeader/pending-undo';
 import { UndoButton } from '../ConversationHeader/UndoButton';
-import { PlanUsageControl, PlanUsageMenuRow, usePlanUsageAlert } from '../ConversationHeader/PlanUsageControl';
-import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
+import { CompactUsageControl, PlanUsageControl, usePlanUsageAlert } from '../ConversationHeader/PlanUsageControl';
 import { BackTo, SearchButton } from '../../navigation/WayAround';
 import { useCommandPalette } from '../CommandPalette/CommandPalette';
 import { Contained } from '../ErrorBoundary';
@@ -40,6 +40,8 @@ import { type SignInProvider, useProviderSignIn } from '../../hooks/useProviderS
 import { useInklingStatus } from '../../hooks/useInklingStatus';
 import { ProviderSignInStatus } from './ProviderSignInStatus';
 import { PausedList } from './PausedList';
+import { useFirstWorld } from '../Home/first-world';
+import { chooseView, defaultView } from '../../views/choice';
 import { StartStrip } from '../Landscape/strips/StartStrip';
 import { startKindSearch } from './start-screen';
 import { reportMilestone } from '../../utils/timeline-reporter';
@@ -50,7 +52,7 @@ import { sessionOriginFrom } from './session-origin-state';
 import { effortsFor, launchModelRequest, pickerSelectedModel, settingsDefaultProvider, useLaunchModelOptions } from '../Composer/launch-models';
 
 interface NewSessionViewProps {
-  /** Home on a new install: always a project, over the landscape (FirstRun). */
+  /** Home on a new install: a session, started by answering one question (FirstRun). */
   firstRun?: boolean;
   sidebarOpen?: boolean;
   onToggleSidebar?: () => void;
@@ -83,13 +85,13 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar, firstRun = false 
   const { data: inkling } = useInklingStatus();
   const openSettings = useOpenSettings();
   useResumePlanSignIn();
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [usageOpen, setUsageOpen] = useState(false);
   const usageAlert = usePlanUsageAlert();
   const palette = useCommandPalette();
   const workspaceId = 'main';
 
   const [isCreating, setIsCreating] = useState(false);
+  const [sending, setSending] = useState<string | null>(null);
+  const firstWorld = useFirstWorld();
   // What a plugin started this from (`web.startSession`). Kept in state so the
   // Project/Session toggle, which rewrites the search, does not drop it.
   const locationOrigin = sessionOriginFrom(navState);
@@ -114,17 +116,20 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar, firstRun = false 
   // "New project" (?coordinator=1) starts a coordinator on any model a new
   // session can use, on the configured model unless one is picked; the server prepends the `front` preamble when the create
   // call says so.
-  const coordinator = firstRun || searchParams.get('coordinator') === '1';
+  const coordinator = !firstRun && searchParams.get('coordinator') === '1';
   const coordinatorSettings = {
     coordinator: coordinatorConfig ?? undefined,
     server: serverConfig ?? undefined,
   };
+  const settingsDefault = settingsDefaultProvider(serverConfig?.defaultProvider, inkling?.installed === true);
+  // Nobody has chosen anything on a new install, so it is whichever agent they are signed in to.
+  const standaloneDefault = firstRun && (settingsDefault === 'claude' || settingsDefault === 'codex' || settingsDefault === 'antigravity') ? furthestAlong(settingsDefault, signIn) : settingsDefault;
   const searchParamProvider: Provider = _paramProvider === 'codex' ? 'codex'
     : _paramProvider === 'claude' ? 'claude'
     : _paramProvider === 'antigravity' ? 'antigravity'
     : _paramProvider === 'inkling' && !coordinator ? 'inkling'
     : coordinator ? coordinatorProviderFor(coordinatorSettings, signIn)
-    : settingsDefaultProvider(serverConfig?.defaultProvider, inkling?.installed === true);
+    : standaloneDefault;
   const [provider, setProvider] = useState<Provider>(searchParamProvider);
   const [goalObjective, setGoalObjective] = useState('');
   const [selectedModel, setSelectedModel] = useState<string | null>(null);
@@ -146,8 +151,8 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar, firstRun = false 
     setProvider(searchParamProvider);
   }, [searchParamProvider]);
 
-  // On provider switch, both model and effort selections are provider-specific,
-  // so drop them back to their respective defaults.
+  // On provider or Project/Session kind switch, model and effort selections
+  // belong to the previous default context, so drop them back to defaults.
   // A pick in the model picker sets its own model, so it skips this reset.
   const keepPickedModelRef = React.useRef(false);
   useEffect(() => {
@@ -157,7 +162,7 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar, firstRun = false 
     }
     setSelectedModel(null);
     setSelectedEffort(null);
-  }, [provider, endpointModel]);
+  }, [provider, endpointModel, coordinator]);
 
   const launchOptions = useLaunchModelOptions({ coordinator });
   const { models: pickerModels, effortsByGroup: availableEffortsByGroup, defaults: launchDefaults } = launchOptions;
@@ -174,7 +179,7 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar, firstRun = false 
   const pickerSelected = pickerSelectedModel({ provider, model: selectedModel, endpointModel: endpoint?.model ?? null }, launchDefaults);
 
   const permissionMode = resolveInitialLaunchPermissionMode({
-    explicit: paramMode ?? (firstRun ? 'bypassPermissions' : undefined),
+    explicit: paramMode ?? undefined,
     fallback: serverConfig?.defaultPermissionMode,
     provider: searchParamProvider,
   });
@@ -293,6 +298,7 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar, firstRun = false 
     if (firstRun && provider !== 'opencode' && provider !== 'inkling' && !endpoint && !canStart(signIn?.[provider])) { setSigningIn(provider); return false; }
 
     setIsCreating(true);
+    setSending(message);
 
     const launch = launchModelRequest({
       provider,
@@ -364,7 +370,9 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar, firstRun = false 
 
       if (stillHere()) {
         reportMilestone(response.conversationId, 'client.navigate_to_conversation');
-        void navigate(`/c/${response.conversationId}`);
+        // The first one goes on in the camp the question was asked in.
+        if (firstRun && firstWorld && defaultView().view !== 'pixel-art') chooseView(response.conversationId, { view: 'pixel-art', variant: firstWorld });
+        void navigate(`/c/${response.conversationId}`, firstRun ? { state: { begun: response.conversationId } } : undefined);
       }
 
       // Refresh sidebar in background
@@ -376,10 +384,12 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar, firstRun = false 
     } finally {
       removePendingLaunch(pendingLaunchId);
       setIsCreating(false);
+      setSending(null);
     }
     return accepted; // If not, the composer puts the draft back.
   }, [
     firstRun,
+    firstWorld,
     signIn,
     isCreating,
     preferencesLoading,
@@ -426,7 +436,6 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar, firstRun = false 
     );
   }, [firstRun, goalObjective, isCreating, provider]);
 
-  const phoneMenuItem = 'flex items-center gap-3 w-full px-3 py-2 rounded-sm text-sm text-fg-2 hover:text-fg hover:bg-surface-2 transition-colors cursor-pointer';
 
   const composer = (
     <Composer
@@ -435,7 +444,7 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar, firstRun = false 
                 onSubmit: handleSubmit,
                 isLoading: isCreating,
                 disabled: isCreating || preferencesLoading,
-                placeholder: origin ? 'Add a message, or send as is' : firstRun ? 'Fix a bug, plan a feature, tidy up a repo' : coordinator ? 'What are we working on?' : 'Start a session',
+                placeholder: origin ? 'Add a message, or send as is' : firstRun ? 'In your own words' : coordinator ? 'What are we working on?' : 'Start a session',
                 allowEmptySubmit: origin !== null,
               }}
               features={{
@@ -466,7 +475,7 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar, firstRun = false 
     return (
       <TooltipProvider>
         <FirstRun
-          signIn={signIn} looking={lookingForAgents} signingIn={signingIn} composer={composer} sidebarOpen={sidebarOpen === true} onToggleSidebar={() => onToggleSidebar?.()}
+          signIn={signIn} looking={lookingForAgents} signingIn={signingIn} sending={sending} composer={composer} sidebarOpen={sidebarOpen === true} onToggleSidebar={() => onToggleSidebar?.()}
           onSignIn={setSigningIn} onSignedIn={(signedIn) => { _handleProviderChange(signedIn); setSigningIn(null); }} onOpenSettings={() => openSettings('models')}
         />
       </TooltipProvider>
@@ -476,13 +485,13 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar, firstRun = false 
   return (
     <TooltipProvider>
       <div className={`flex-1 min-w-0 flex flex-col h-full relative overflow-hidden ${sidebarOpen ? 'hidden md:flex' : ''}`}>
-      {/* Phone: the same quiet band as a conversation — sidebar, title, Search,
-          and a menu holding usage and Settings. */}
+      {/* Phone: the same quiet band as a conversation — sidebar, title, Search. */}
       <div className="sm:hidden flex items-center gap-1 h-[52px] px-1.5 bg-bg border-b border-line flex-shrink-0">
         <button type="button" onClick={onToggleSidebar} aria-label="Open sessions sidebar" className="flex items-center justify-center w-10 h-10 ui-icon-btn touch-manipulation">
-          <MenuIcon size={20} />
+          <OpenerIcon><MenuIcon size={20} data-usage-alert={usageAlert ?? undefined} className={usageAlert === 'rose' ? 'text-rose-300' : usageAlert === 'amber' ? 'text-amber-400' : ''} /></OpenerIcon>
         </button>
         <h1 data-testid="new-session-title" className="min-w-0 flex-1 truncate text-[14.5px] font-medium leading-[1.25] text-fg">New</h1>
+        <Contained name="CompactUsage"><CompactUsageControl /></Contained>
         {pendingArchive && (
           <UndoButton
             pending={pendingArchive}
@@ -498,38 +507,6 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar, firstRun = false 
         >
           <Search size={19} />
         </button>
-        <Popover open={menuOpen} onOpenChange={(next) => { setMenuOpen(next); if (!next) setUsageOpen(false); }}>
-          <PopoverTrigger asChild>
-            <button
-              type="button"
-              aria-label={usageAlert ? `More, usage ${usageAlert === 'rose' ? 'used up or nearly' : 'runs out before the reset'}` : 'More'}
-              className={`relative flex items-center justify-center w-10 h-10 ui-icon-btn touch-manipulation ${menuOpen ? 'text-fg bg-surface' : ''}`}
-            >
-              <MoreHorizontal data-usage-alert={usageAlert ?? undefined} className={`size-5 ${usageAlert === 'rose' ? 'text-rose-300' : usageAlert === 'amber' ? 'text-amber-400' : ''}`} />
-            </button>
-          </PopoverTrigger>
-          <PopoverContent
-            align="end"
-            sideOffset={8}
-            onOpenAutoFocus={(event) => event.preventDefault()}
-            onCloseAutoFocus={(event) => event.preventDefault()}
-            className="w-72 max-w-[calc(100vw-24px)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-1.5 bg-surface border border-line rounded-lg shadow-none z-[100]"
-          >
-            <div className="flex flex-col gap-px">
-              <Contained name="PlanUsage"><PlanUsageMenuRow open={usageOpen} onToggle={() => setUsageOpen((v) => !v)} className={`${phoneMenuItem} py-0`} /></Contained>
-              <div className="border-t border-line my-1" />
-              <button
-                type="button"
-                onClick={() => { setMenuOpen(false); openSettings(); }}
-                data-testid="new-session-settings-phone"
-                className={phoneMenuItem}
-              >
-                <Settings size={16} />
-                <span>Settings</span>
-              </button>
-            </div>
-          </PopoverContent>
-        </Popover>
       </div>
 
       {/* Desktop: sidebar toggle and brand on the left, usage and Settings on the right. */}
@@ -542,7 +519,7 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar, firstRun = false 
                 aria-label="Open sessions sidebar"
                 className="p-1.5 ui-icon-btn"
               >
-                <PanelLeft size={18} />
+                <OpenerIcon><PanelLeft size={18} /></OpenerIcon>
               </button>
               <span className="hidden items-center gap-2 @min-[1040px]/header:flex" aria-label="Lattice">
                 <LatticeLogo size={24} interactive={true} colorScheme="gradient" />
@@ -584,7 +561,7 @@ export function NewSessionView({ sidebarOpen, onToggleSidebar, firstRun = false 
           the bottom, in thumb reach, and Paused scrolls above it; on desktop
           they all stack, centred. */}
       <div className="flex-1 min-h-0 flex justify-center md:overflow-y-auto">
-        <div className="flex w-full max-w-[640px] min-h-0 flex-col px-4 pt-4 md:self-start md:pt-[18vh] md:pb-10">
+        <div className="flex w-full max-w-[640px] min-h-0 flex-col px-4 pt-4 md:self-start md:pt-[18vh] md:pb-10 md:[@media(max-height:559px)]:pt-1 md:[@media(max-height:559px)]:pb-3">
           <div className="mb-3 flex shrink-0 justify-center">
             <div className="flex gap-0.5 rounded-lg border border-line p-0.5" role="radiogroup" aria-label="Start a project or a session">
               {(['project', 'session'] as const).map((kind) => {

@@ -11,8 +11,10 @@ import { SessionStateIcon } from '@/web/chat/components/shared/session-state-ico
  * answered, so the card stays the one place to answer or change an answer.
  * The × dismisses the question without answering, as the card's own does.
  */
-export function OpenQuestionStrip({ question, onJump, onDismiss }: {
+export function OpenQuestionStrip({ question, others = 0, onJump, onDismiss }: {
   question: string;
+  /** How many more are open besides this one. */
+  others?: number;
   onJump: () => void;
   onDismiss: () => Promise<void>;
 }): JSX.Element {
@@ -40,7 +42,10 @@ export function OpenQuestionStrip({ question, onJump, onDismiss }: {
           <span className="flex h-7 w-7 shrink-0 items-center justify-center">
             <SessionStateIcon state={{ kind: 'needs-you' }} variant="session" />
           </span>
-          <span className="min-w-0 flex-1 text-[13px] font-medium leading-[1.45] text-fg break-words">{question}</span>
+          <span className="min-w-0 flex-1 text-[13px] font-medium leading-[1.45] text-fg break-words">
+            {question}
+            {others > 0 && <span className="block font-normal text-fg-3">{others === 1 ? '1 more question is open' : `${others} more questions are open`}</span>}
+          </span>
           <span className="flex shrink-0 items-center gap-1 text-[12px] font-medium text-accent transition-opacity group-hover/jump:opacity-80">
             <ArrowUp size={13} strokeWidth={2} aria-hidden />
             Answer

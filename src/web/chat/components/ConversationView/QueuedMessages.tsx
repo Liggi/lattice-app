@@ -1,4 +1,4 @@
-import React, { type JSX, type RefObject, useLayoutEffect, useRef } from 'react';
+import React, { type JSX, type RefObject, useLayoutEffect, useRef, useState } from 'react';
 import type { PendingInput } from '../../hooks/useHarnessSession';
 import { AgentMessage } from '../MessageList/AgentMessage';
 import { UserMessageBody, attachmentMedia, isAttachmentBlock } from '../MessageList/MessageItem';
@@ -52,7 +52,8 @@ function QueuedList({ messages, queue }: { messages: PendingInput[]; queue: RefO
               </div>
             )}
           </div>
-          {/* Only a message that could not be handed over says anything. */}
+          {pm.unsettled && <UnsettledCommand sessionId={pm.inputEvent.sessionId} inboxId={pm.unsettled} />}
+          {/* Otherwise only a message that could not be handed over says anything. */}
           {pm.undeliverable && (
             <div
               data-testid="pending-message-delivery"
@@ -64,6 +65,41 @@ function QueuedList({ messages, queue }: { messages: PendingInput[]; queue: RefO
         </div>
         );
       })}
+    </div>
+  );
+}
+
+const CHOICE = 'rounded px-1.5 py-0.5 text-accent hover:bg-surface-2 disabled:text-fg-3';
+
+/**
+ * Under a command that may already have run: Lattice could not tell, so it
+ * asks rather than run it twice. The session's own events take the line, or
+ * the message, away once the user has chosen.
+ */
+function UnsettledCommand({ sessionId, inboxId }: { sessionId: string; inboxId: string }): JSX.Element {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const decide = async (as: 'send' | 'remove'): Promise<void> => {
+    setBusy(true);
+    setError(null);
+    try {
+      const response = await fetch(`/api/harness/${encodeURIComponent(sessionId)}/unsettled/${encodeURIComponent(inboxId)}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ as }),
+      });
+      if (!response.ok) throw new Error((await response.json().catch(() => null) as { error?: string } | null)?.error ?? `the server answered ${response.status}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setBusy(false);
+    }
+  };
+  return (
+    <div data-testid="unsettled-command" className="mb-1 flex flex-wrap items-center justify-end gap-x-1 text-[11px] leading-[1.4] text-fg-2">
+      <span className="mr-1">This may already have run, so it was not sent again</span>
+      <button type="button" className={CHOICE} disabled={busy} onClick={() => void decide('send')}>Send again</button>
+      <button type="button" className={CHOICE} disabled={busy} onClick={() => void decide('remove')}>Remove</button>
+      {error && <span className="w-full text-right text-rose-400">{error}</span>}
     </div>
   );
 }

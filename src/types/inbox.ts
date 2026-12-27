@@ -21,6 +21,9 @@
  *                                                 appended right after the
  *                                                 `input:sent` that carried them
  *   `input:withdrawn { ids }`                     taken back unread; never delivered
+ *   `input:unsettled { ids, again? }`             a command that may already have run,
+ *                                                 so nothing sends it again until the
+ *                                                 user says so (`again`)
  *
  * A user item is shown as the user's bubble, "queued" until it is read, then
  * at the point the turn took it. Worker items are not shown at all: the
@@ -41,7 +44,8 @@ import { INPUT_DELIVERED_EVENT, type InputDeliveredData } from './immediate-deli
  * `session send --from` (or with no declaration at all). `worker-report` and
  * `worker-question`: a dispatched worker's turn-ending message, delivered by
  * the server. `coordination-review`: the server's own orientation review of
- * a coordinator's project (see `coordination-review.ts`). `reaction`: the user put an emoji on (or
+ * a coordinator's project. `coordination-check`: a private question after a quiet turn left work unassigned.
+ * `reaction`: the user put an emoji on (or
  * took one off) one of the session's messages, as one attributed line
  * (see `message-reactions.ts`); the thread shows it as the reaction, not as
  * a message. `worker-stopped`: the user pressed Stop on one of the
@@ -65,7 +69,17 @@ import { INPUT_DELIVERED_EVENT, type InputDeliveredData } from './immediate-deli
  * Logs from before 2026-09-26 may also hold `quick-answer` items from a
  * removed feature; the thread skips them like any source it does not show.
  */
-export type InboxSource = 'user' | 'agent' | 'worker-report' | 'worker-question' | 'coordination-review' | 'reaction' | 'worker-stopped' | 'worker-failed' | 'worker-permission' | 'decision' | 'explain' | 'dismissal' | 'side-question';
+export type InboxSource = 'user' | 'agent' | 'worker-report' | 'worker-question' | 'coordination-review' | 'coordination-check' | 'reaction' | 'worker-stopped' | 'worker-failed' | 'worker-permission' | 'decision' | 'explain' | 'dismissal' | 'side-question';
+
+/** The sender on an `agent` item the server wrote itself. */
+export const SERVER_SENDER = 'the server';
+
+/**
+ * Sources that carry what the user or another agent wrote to this session, and
+ * so can ask it to use a skill. The rest are lines the server writes and what
+ * workers report, ask or want permission for.
+ */
+export const WRITTEN_TO_SESSION_SOURCES: readonly InboxSource[] = ['user', 'agent', 'decision', 'explain'];
 
 /** Sources that wait for the next delivery rather than starting a turn. */
 export const RIDE_ALONG_SOURCES: readonly InboxSource[] = ['side-question'];
@@ -76,6 +90,9 @@ export const INBOX_READ_EVENT = 'input:read';
 export const INBOX_UNDELIVERABLE_EVENT = 'input:undeliverable';
 /** Items taken back before any turn read them (a reaction removed in time); they were never delivered. */
 export const INBOX_WITHDRAWN_EVENT = 'input:withdrawn';
+
+/** Commands nothing can say ran or did not. They wait for the user, who sends them again or removes them. */
+export const INBOX_UNSETTLED_EVENT = 'input:unsettled';
 
 export interface InboxQueuedData {
   id: string;
@@ -120,6 +137,12 @@ export interface InboxWithdrawnData {
   ids: string[];
 }
 
+export interface InboxUnsettledData {
+  ids: string[];
+  /** The user chose to send them again, so they wait for a turn like any other item. */
+  again?: true;
+}
+
 export interface InboxUndeliverableData {
   ids: string[];
   error: string;
@@ -140,6 +163,8 @@ export interface InboxItem {
   readBySeq: number | null;
   /** Set by the latest failed drain since it was queued. */
   undeliverable: string | null;
+  /** A command that may already have run, waiting for the user to say whether to send it again. */
+  unsettled: boolean;
   /** The `input:read` event: where the session took this item in. Null while it waits. */
   readEvent: SessionEvent | null;
   /** From a pre-inbox log: shown by its own `input:sent`, not by the queued event. */
@@ -183,6 +208,7 @@ export function foldInbox(events: readonly SessionEvent[]): InboxFold {
             event,
             readBySeq: null,
             undeliverable: null,
+            unsettled: false,
             readEvent: null,
             legacy: false,
           });
@@ -200,6 +226,7 @@ export function foldInbox(events: readonly SessionEvent[]): InboxFold {
           event: unpairedInput,
           readBySeq: null,
           undeliverable: null,
+          unsettled: false,
           readEvent: null,
           legacy: true,
         });
@@ -248,6 +275,16 @@ export function foldInbox(events: readonly SessionEvent[]): InboxFold {
         for (const id of ids) {
           const item = items.get(id);
           if (item && item.readBySeq === null) item.undeliverable = error ?? 'not delivered';
+        }
+        break;
+      }
+      case INBOX_UNSETTLED_EVENT: {
+        const { ids, again } = event.data as Partial<InboxUnsettledData>;
+        for (const id of ids ?? []) {
+          const item = items.get(id);
+          if (!item || item.readBySeq !== null) continue;
+          item.unsettled = again !== true;
+          item.undeliverable = null;
         }
         break;
       }

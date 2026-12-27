@@ -1,22 +1,24 @@
 /**
  * The cross-project Inbox (`GET /api/inbox`, `types/inbox-feed.ts`): what is
- * waiting on the user, or has gone wrong, across every open session.
+ * waiting on the user across every open session.
  *
- * - an open question card (`lattice ask`), until answered, dismissed or
- *   settled. It is the only way an agent's question reaches the Inbox: a
+ * - each open question card (`lattice ask`), until answered, put away or
+ *   settled. The page lists these from `decisions`, with the ones only for
+ *   consideration, set aside or being revised; `items` keeps the waiting ones
+ *   for its other readers. It is the only way an agent's question reaches the Inbox: a
  *   thread handed to the user without a card is not listed, because only a
  *   card has passed the cold-read checks (2026-11-28: a plain-text thread ask
  *   dropped its mockups and showed as one button labelled "C"). A fresh card
  *   (under a day) or one holding up an active worker is priority;
- * - a session whose own last run failed, or whose retry circuit is open
- *   (`retry-circuit-breaker.ts`): no agent is awake to send a card about it;
- * - a pull request with failing checks, from the shipping watcher's last read
- *   only: the Inbox never waits on gh. A pull request two projects mention is
- *   listed once, under the first project read. One referenced only by parked
- *   or closed threads drops out of Priority so old PRs do not crowd active work.
+ * - what plugins hand over.
  *
- * A stalled job is not listed: the agent that started it looks into it and
- * asks with a card only when it needs the user's call.
+ * A pull request with failing checks is not listed: its agent fixes it, and
+ * the project's panel shows the stage it has reached.
+ *
+ * A failed or stalled job is not listed, nor a session Lattice has stopped
+ * retrying (`retry-circuit-breaker.ts`): recovery is the agents' work, and the
+ * session's own row and chat show that it failed. Only an agent that asks, with
+ * a card saying what it needs, reaches the user.
  *
  * Everything here reads local state the server already keeps, so the feed
  * answers without network I/O.
@@ -27,12 +29,13 @@ import type { ProjectOpenThread, ProjectState } from '../../types/project-state.
 import { withoutThreadRefs } from '../../types/project-state.js';
 import { threadOfWorker } from '../../types/state-of-play.js';
 import type { WorkerState } from '../../types/worker-events.js';
-import type { ProjectShipping } from './project-shipping.js';
 import type { OpenDecision } from './open-decision.js';
-import type { RunFailure } from '../../harness/derive-session-status.js';
+import type { SessionDecision } from './decision-collection.js';
+import type { DecisionRecord } from '../../types/decision-collection.js';
 import { alertSignature } from './inbox-dismissals.js';
 import { projectContextOf } from './job-orientation.js';
 import type { ProjectContext, ProjectRef } from '../../types/project-context.js';
+import type { DecisionAskedData } from '../../types/decisions.js';
 import { createLogger } from '../infrastructure/logger.js';
 
 const logger = createLogger('InboxFeed');
@@ -53,18 +56,17 @@ export interface InboxSources {
   now: number;
   /** The open (non-archived) conversations. */
   conversations: InboxConversation[];
-  openDecision(conversationId: string): OpenDecision | null;
+  /** The session's questions waiting on the user. */
+  openDecisions(conversationId: string): OpenDecision[];
+  /** The session's questions as the Decisions list shows them, without the ones done with. */
+  currentDecisions?(conversationId: string): SessionDecision[];
   /** A coordinator's project record. */
   project(conversationId: string): ProjectState | null;
   /** A coordinator's workers. */
   workers(conversationId: string): WorkerState[];
-  /** A session's own last run failure, or its open retry circuit. */
-  failure(conversationId: string): RunFailure | null;
-  /** A coordinator's last shipping read, without starting one. */
-  shipping(conversationId: string): ProjectShipping | null;
   /** Optional fallback context excerpt from the asking turn when a legacy card carries none. */
   decisionContext?(conversationId: string, decisionSeq: number): string | null;
-  /** Optional filter for locally dismissed alert items (`failing-pr`, `failed-run`). */
+  /** Optional filter for locally dismissed alert items (`failed-run`). */
   isDismissed?(itemId: string, signature: string): boolean;
   /** Optional Inbox cards contributed by loaded plugins. */
   pluginItems?: InboxItem[];
@@ -84,7 +86,7 @@ export function buildInboxFeed(sources: InboxSources): InboxFeedResponse {
   };
   const href = (conversationId: string) => `/c/${conversationId}`;
   const items: InboxItem[] = [];
-  const listedPulls = new Set<string>();
+  const decisions: DecisionRecord[] = [];
   const live = new Set(conversations.map((candidate) => candidate.conversationId));
   const projects = new Map<string, ProjectState | null>();
   const projectOf = (conversationId: string) => {
@@ -130,18 +132,26 @@ export function buildInboxFeed(sources: InboxSources): InboxFeedResponse {
       }
     }
 
-    // 1. The open question card.
-    const decision = safely(() => sources.openDecision(conversationId), null);
-    const cardThread = decision?.asked.thread;
-    if (decision) {
-      const thread = cardThread !== undefined ? open.find((candidate) => candidate.seq === cardThread) : undefined;
-      const holdingWorkers = thread ? (carrying.get(thread.seq) ?? 0) : 0;
-      const holdingReason = holdingWorkers > 0 ? `Holding up ${holdingWorkers === 1 ? 'a worker' : `${holdingWorkers} workers`}` : null;
-      const hasContext = Boolean(decision.asked.context?.length || decision.asked.detail?.trim());
-      // The thread's own summary rides in `projectContext`; the card falls back to the asking turn's words.
-      const fallbackDetail = !hasContext
-        ? safely(() => sources.decisionContext?.(conversationId, decision.seq) ?? null, null)
-        : null;
+    // 1. The questions agents ask on cards.
+    const threadOf = (asked: DecisionAskedData) => (asked.thread !== undefined ? open.find((candidate) => candidate.seq === asked.thread) : undefined);
+    const holdingOf = (asked: DecisionAskedData) => {
+      const count = asked.thread !== undefined ? carrying.get(asked.thread) ?? 0 : 0;
+      return count > 0 ? `Holding up ${count === 1 ? 'a worker' : `${count} workers`}` : null;
+    };
+    // The thread's own summary rides in `projectContext`; a card without context falls back to the asking turn's words.
+    const backgroundOf = (asked: DecisionAskedData, seq: number) => (asked.context?.length || asked.detail?.trim()
+      ? null
+      : safely(() => sources.decisionContext?.(conversationId, seq) ?? null, null));
+    for (const { seq, ...row } of safely(() => sources.currentDecisions?.(conversationId) ?? [], [] as SessionDecision[])) {
+      decisions.push({
+        ...row, conversationId, background: seq === null ? null : backgroundOf(row.asked, seq), project: owner, title: decisionTitle(row.asked, threadOf(row.asked)),
+        holding: row.asked.optional ? null : row.asked.priorityReason ?? holdingOf(row.asked),
+      });
+    }
+    for (const decision of safely(() => sources.openDecisions(conversationId), [] as OpenDecision[])) {
+      const cardThread = decision.asked.thread;
+      const thread = threadOf(decision.asked);
+      const holdingReason = holdingOf(decision.asked);
       items.push({
         ...base,
         projectContext: contextOf(owner, cardThread),
@@ -149,15 +159,15 @@ export function buildInboxFeed(sources: InboxSources): InboxFeedResponse {
         kind: 'decision',
         ...(decision.asked.requestKind ? { requestKind: decision.asked.requestKind } : {}),
         glyph: 'decision',
-        priority: now - decision.shownAt < DAY_MS || holdingWorkers > 0,
+        priority: now - decision.shownAt < DAY_MS || holdingReason !== null,
         ...(decision.asked.priorityReason
           ? { priorityReason: decision.asked.priorityReason }
           : holdingReason
             ? { priorityReason: holdingReason }
             : {}),
-        title: (thread && threadName(thread)) || decision.asked.question,
+        title: decisionTitle(decision.asked, thread),
         reason: holdingReason ?? 'Asks you to decide',
-        detail: decision.asked.detail ?? fallbackDetail,
+        detail: decision.asked.detail ?? backgroundOf(decision.asked, decision.seq),
         ...(decision.asked.context?.length ? { context: decision.asked.context } : {}),
         ...(decision.asked.metrics?.length ? { metrics: decision.asked.metrics } : {}),
         ...(decision.asked.artifact ? { artifact: decision.asked.artifact } : {}),
@@ -177,52 +187,9 @@ export function buildInboxFeed(sources: InboxSources): InboxFeedResponse {
         },
       });
     }
-
-    // 2. A failed run, or one that stopped retrying.
-    const failure = safely(() => sources.failure(conversationId), null);
-    if (failure) {
-      items.push({
-        ...base,
-        projectContext: contextOf(owner),
-        id: `failed-run:${conversationId}`,
-        kind: 'failed-run',
-        glyph: 'failed',
-        priority: true,
-        title: conversation.title,
-        reason: failure.circuitBroken ? 'Stopped retrying after repeated failures' : 'Its last run failed',
-        detail: failure.message,
-        since: failure.at,
-        action: { kind: 'retry', errorMessage: failure.message, ...(failure.circuitBroken ? { circuitBroken: true } : {}) },
-      });
-    }
-
-    // 3. Pull requests with failing checks, from the last read only.
-    if (conversation.coordinator) {
-      const shipping = safely(() => sources.shipping(conversationId), null);
-      for (const item of shipping?.items ?? []) {
-        if (item.stage !== 'checks-failing' || listedPulls.has(item.key)) continue;
-        listedPulls.add(item.key);
-        const pr = pullRef(item.key, item.failedChecks);
-        const parkedOnly = pr ? isPrOnlyOnInactiveThreads(project, pr.number) : false;
-        items.push({
-          ...base,
-          projectContext: contextOf(owner),
-          id: `failing-pr:${conversationId}:${item.key}`,
-          kind: 'failing-pr',
-          glyph: 'failed',
-          priority: !parkedOnly,
-          title: item.title,
-          reason: item.stageLabel,
-          since: item.at ?? now,
-          href: item.href ?? base.href,
-          ...(pr ? { pr } : {}),
-          action: { kind: 'open', label: 'Open PR' },
-        });
-      }
-    }
   }
 
-  // 4. Plugin-provided gentle nudges and check-ins.
+  // 2. Plugin-provided gentle nudges and check-ins.
   for (const pluginItem of sources.pluginItems ?? []) {
     items.push(pluginItem);
   }
@@ -235,36 +202,19 @@ export function buildInboxFeed(sources: InboxSources): InboxFeedResponse {
     : items;
 
   visible.sort((a, b) => Number(b.priority) - Number(a.priority) || b.since - a.since);
+  decisions.sort((a, b) => b.since - a.since);
   return {
     items: visible,
+    decisions,
     priorityCount: visible.filter((item) => item.priority).length,
     totalCount: visible.length,
     generatedAt: now,
   };
 }
 
-/** True when a PR number appears only on parked or closed threads, never on an active open thread. */
-function isPrOnlyOnInactiveThreads(project: ProjectState | null, prNumber: number): boolean {
-  if (!project) return false;
-  const pattern = new RegExp(`(?:#|\\bPR\\s+|pull\\/)${prNumber}\\b`, 'i');
-  const threadMentions = (thread: Pick<ProjectOpenThread, 'text' | 'name' | 'label' | 'summary' | 'nextAction' | 'evidence'> | ProjectState['closed'][number]): boolean => {
-    const parts: string[] = [thread.text, thread.name ?? '', ...(thread.evidence ?? [])];
-    if ('label' in thread && thread.label) parts.push(thread.label);
-    if ('summary' in thread && thread.summary) parts.push(thread.summary);
-    if ('nextAction' in thread && thread.nextAction) parts.push(thread.nextAction);
-    return parts.some((part) => pattern.test(part));
-  };
-  const open = project.open ?? [];
-  const closed = project.closed ?? [];
-  if (open.some((thread) => !thread.parked && threadMentions(thread))) return false;
-  return open.some((thread) => Boolean(thread.parked) && threadMentions(thread))
-    || closed.some((thread) => threadMentions(thread));
-}
-
-/** "owner/repo#12" as the Inbox names a pull request; a key of another shape gives none. */
-function pullRef(key: string, failedChecks: string[] | undefined): InboxItem['pr'] | null {
-  const match = /^[^/#]+\/([^/#]+)#(\d+)$/.exec(key);
-  return match ? { repo: match[1], number: Number(match[2]), failedChecks: failedChecks ?? [] } : null;
+/** What a question is called in a list: its own name, its thread's, or itself. */
+export function decisionTitle(asked: DecisionAskedData, thread: ProjectOpenThread | undefined): string {
+  return asked.title ?? ((thread && threadName(thread)) || asked.question);
 }
 
 function threadName(thread: ProjectOpenThread): string | null {

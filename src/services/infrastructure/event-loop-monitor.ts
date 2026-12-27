@@ -10,6 +10,7 @@
  */
 
 import { createLogger } from './logger.js';
+import { takeRequestWork } from './request-work.js';
 
 const logger = createLogger('EventLoopMonitor');
 
@@ -21,6 +22,14 @@ let interval: NodeJS.Timeout | null = null;
 let lastCheck = 0;
 let lagCount = 0;
 let maxLagMs = 0;
+let stalls = { freezes: 0, frozenMs: 0, longestMs: 0 };
+
+/** How long the server was held up since this was last called, counting only what is worth a warning. */
+export function takeStalls(): typeof stalls {
+  const taken = stalls;
+  stalls = { freezes: 0, frozenMs: 0, longestMs: 0 };
+  return taken;
+}
 
 export function startEventLoopMonitor(): void {
   if (interval) return;
@@ -34,6 +43,8 @@ export function startEventLoopMonitor(): void {
     const elapsed = now - lastCheck;
     const lag = elapsed - CHECK_INTERVAL_MS;
     lastCheck = now;
+    const requests = takeRequestWork();
+    if (lag > WARN_THRESHOLD_MS) stalls = { freezes: stalls.freezes + 1, frozenMs: stalls.frozenMs + lag, longestMs: Math.max(stalls.longestMs, lag) };
 
     if (lag > ERROR_THRESHOLD_MS) {
       lagCount++;
@@ -43,6 +54,7 @@ export function startEventLoopMonitor(): void {
         elapsedMs: elapsed,
         lagCount,
         maxLagMs,
+        requests,
       });
     } else if (lag > WARN_THRESHOLD_MS) {
       lagCount++;
@@ -52,6 +64,7 @@ export function startEventLoopMonitor(): void {
         elapsedMs: elapsed,
         lagCount,
         maxLagMs,
+        requests,
       });
     }
   }, CHECK_INTERVAL_MS);

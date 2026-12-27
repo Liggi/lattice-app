@@ -51,6 +51,6 @@ export function tortoiseFace(p: Pen, ox: number, oy: number, k: number, b = 0, o
 export const TORTOISE: Kind = {
   look: tortoiseLook, box: [-46, -58, 212, 134], slow: 8, stirs: 3,
   forms: (b, s) => tortoise(b, Math.sin(s * Math.PI * .5)), face: (p, x, y, k, b, s) => tortoiseFace(p, x, y, k, b, Math.sin(s * Math.PI * .5)),
-  parts: [[18, 66, 1.1], [83, 24, 0.58], [42, 60, 0.85]],
+  parts: [[36, 33, 0.75], [83, 24, 0.58], [60, 38, 0.66]],
   seats: { harbour: { phone: { x: 30, y: 22, k: 0.64 }, desktop: { x: 72, y: -34, k: 1.14 } }, moon: { phone: { x: 30, y: 37, k: 0.64 }, desktop: { x: 72, y: -28, k: 1.14 } } },
 }

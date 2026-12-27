@@ -28,10 +28,12 @@ export interface Place extends Given {
   near?: Near;
   /** It was somebody's camp before it was a project, and their tent is still there. Absent for every other place. */
   camp?: true;
+  /** Seen on a short, narrow screen, which has little sky over the people. What lives there is drawn small enough to be whole in it. */
+  low?: boolean;
 }
 
 /** The same place always has the same key, whatever order its parts came in. */
-export const keyOf = (place?: Place): string => (place ? JSON.stringify([place.country, place.dweller, place.crew, place.near && [place.near.look, place.near.view, place.near.kit, place.near.alone], ...(place.camp ? ['camp'] : [])]) : '');
+export const keyOf = (place?: Place): string => (place ? JSON.stringify([place.country, place.dweller, place.crew, place.near && [place.near.look, place.near.view, place.near.kit, place.near.alone], ...(place.camp ? ['camp'] : []), ...(place.low ? ['low'] : [])]) : '');
 
 /** Which of the thirteen somebody here looks like. `who` is 0 for whoever the conversation is with, and a worker's look for the others. */
 export const personIn = ({ crew, near }: Place, who: number): number => ((near && who === 0 ? near.look : who) + crew) % 13;

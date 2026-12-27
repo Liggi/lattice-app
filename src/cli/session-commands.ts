@@ -13,7 +13,7 @@ import fs from 'fs';
 import path from 'path';
 import { DatabaseProvider } from '../services/infrastructure/database-provider.js';
 import { CONFIG_DIR } from '../utils/constants.js';
-import { compactSession, reactToUsersMessage, sendSessionMessage } from './session-send.js';
+import { compactSession, leaveHint, reactToUsersMessage, sendSessionMessage } from './session-send.js';
 import { serverAuthHeaders } from './server-auth.js';
 import { latticeCli } from '../services/sessions/pickup-prompts.js';
 
@@ -32,9 +32,10 @@ import { parseJson } from '../utils/json.js';
 import { modelProviderMismatch, providerForModel } from '../constants/model-provider.js';
 import { claudeEndpoints } from '../constants/claude-endpoint.js';
 import { deriveSessionStatusFromEvents } from '../harness/derive-session-status.js';
-import { workerResumedAfterReport, workerRuntimeWord, workerWaitingOn, type ProjectStateResponse, type WorkersResponse } from '../types/worker-events.js';
+import { compactWorkerList, settledWorkersNote, workerResumedAfterReport, workerRuntimeWord, workerWaitingOn, type ProjectStateResponse, type WorkersResponse } from '../types/worker-events.js';
 import type { UnreadInboxSummary } from '../types/inbox.js';
 import { ITEM_KINDS, type CharacterItem, type ItemKind, type ItemMaterial } from '../types/character.js';
+import { renderDecisionListing } from '../types/decisions.js';
 import {
   conversationExists,
   getEvent,
@@ -312,7 +313,7 @@ function cmdShow(cmd: ParsedCommand): void {
   const summary = getSessionSummary(conv);
   const eventCount = getEventCount(conv);
   const eventTypeCounts = getEventTypeCounts(conv);
-  const usage = projectUsage(getEvents(conv, { types: ['turn:end'] }));
+  const usage = projectUsage(getEvents(conv, { types: ['turn:end'] }), metadata?.latestProvider);
   const contextTokens = contextTokensOf(getEvents(conv, { types: ['turn:end', 'content'] }), metadata?.latestProvider ?? null);
   const status = displayStatusFor(conv);
   const categories = getSessionCategories(conv);
@@ -633,6 +634,8 @@ async function projectRequest(cmd: ParsedCommand, conv: string, path: string, in
 async function projectRequestWithArchived(cmd: ParsedCommand, conv: string, path: string, init?: RequestInit): Promise<{
   state: ProjectStateResponse;
   archivedWorkers: Array<{ worker: string; reason: string }>;
+  /** What the note did to the coordinator's question cards. */
+  cards: string[];
 }> {
   const address = readServerAddress();
   const host = str(cmd, 'host') ?? address.host;
@@ -643,9 +646,9 @@ async function projectRequestWithArchived(cmd: ParsedCommand, conv: string, path
   });
   const text = await response.text();
   if (!response.ok) throw new Error(`server rejected the request (HTTP ${response.status}): ${text}`);
-  const result = parseJson(text) as { state?: ProjectStateResponse; archivedWorkers?: Array<{ worker: string; reason: string }> } | ProjectStateResponse;
-  if ('state' in result && result.state) return { state: result.state, archivedWorkers: result.archivedWorkers ?? [] };
-  return { state: result as ProjectStateResponse, archivedWorkers: [] };
+  const result = parseJson(text) as { state?: ProjectStateResponse; archivedWorkers?: Array<{ worker: string; reason: string }>; cards?: string[] } | ProjectStateResponse;
+  if ('state' in result && result.state) return { state: result.state, archivedWorkers: result.archivedWorkers ?? [], cards: result.cards ?? [] };
+  return { state: result as ProjectStateResponse, archivedWorkers: [], cards: [] };
 }
 
 /** `--owner`: `you`/`front` is the coordinator, `user` is the user, a conv id is that worker, anything else is a name. */
@@ -877,6 +880,7 @@ async function cmdNote(cmd: ParsedCommand): Promise<void> {
 
   let state: ProjectState | undefined;
   const archived: Array<{ worker: string; reason: string }> = [];
+  const cards: string[] = [];
   for (const note of notes) {
     const result = await projectRequestWithArchived(cmd, conv, '/note', {
       method: 'POST',
@@ -885,10 +889,12 @@ async function cmdNote(cmd: ParsedCommand): Promise<void> {
     });
     state = result.state;
     archived.push(...result.archivedWorkers);
+    cards.push(...result.cards);
   }
   if (isJson(cmd)) emitJson(state);
   else {
     process.stdout.write(`Noted. Project state for ${conv}:\n${renderProjectState(state!, { userName: userName(), now: Date.now() })}\n`);
+    if (cards.length > 0) process.stdout.write(`\n${cards.join('\n')}\n`);
     // Said so the coordinator does not archive them again by hand, and knows
     // a send brings any of them back.
     if (archived.length > 0) {
@@ -904,7 +910,7 @@ async function cmdState(cmd: ParsedCommand): Promise<void> {
   if (isJson(cmd)) emitJson(state);
   // The default is the active record, the same text the server puts in front
   // of a project turn. --history adds what is no longer in force.
-  else process.stdout.write(`${renderProjectState(state, { history: bool(cmd, 'history'), cli: latticeCli(), conversationId: conv, userName: userName(), now: Date.now() })}${renderUnreadSection(state.unread)}\n`);
+  else process.stdout.write(`${renderProjectState(state, { history: bool(cmd, 'history'), cli: latticeCli(), conversationId: conv, userName: userName(), now: Date.now() })}${renderUnreadSection(state.unread)}${state.questions?.length ? `\n\nYour question cards:\n${renderDecisionListing(state.questions)}` : ''}\n`);
 }
 
 /**
@@ -920,6 +926,37 @@ function renderUnreadSection(unread: Record<string, UnreadInboxSummary> | undefi
   return `\nStill waiting to be read (they are queued, not acted on):\n${lines.join('\n')}`;
 }
 
+
+/** One entry per worker: who it is, its task and where it stands, plus what it has not read yet. */
+export function renderWorkers(workers: WorkersResponse['workers'], unread: WorkersResponse['unread']): string {
+  return workers.map((worker) => {
+    const who = [worker.worker, worker.provider, worker.model, worker.thread !== null ? `thread [${worker.thread}]` : null]
+      .filter(Boolean).join(' · ');
+    const waitingOn = workerWaitingOn(worker);
+    const standing = waitingOn
+        ? `waiting on ${waitingOn}${worker.phase !== 'reported' || worker.reportReached ? '' : ' (not read yet)'}`
+      : worker.phase === 'asked'
+        ? 'waiting on an answer'
+        // A reported worker that is running again falls through to the
+        // runtime word below: the report was true when it was written and
+        // nothing in the coordinator's log records the restart, so `reported`
+        // on its own would describe a worker mid-turn as finished.
+        : worker.phase === 'reported' && !workerResumedAfterReport(worker)
+          ? `reported${worker.reportReached ? '' : ' (not read yet)'}`
+          // Was `worker.activity ?? 'working'`, which printed the literal
+          // word for a process that had exited — the endpoint stops serving
+          // an activity phrase once a worker is no longer working, so the
+          // fallback was doing all the work and it was wrong. Same mapping as
+          // the panel, so the roster and the card cannot say different things
+          // about the same worker.
+          : worker.activity ?? workerRuntimeWord(worker).toLowerCase();
+    // An archived worker says only that, unless something about it is still
+    // outstanding: a session created hidden is archived while it runs.
+    const stands = !worker.archived ? standing : worker.settled === false ? `${standing} · archived` : 'archived';
+    const waiting = renderUnread(unread?.[worker.worker]);
+    return `${who}\n  ${worker.task}\n  ${stands}${waiting ? `\n  ${waiting}` : ''}`;
+  }).join('\n');
+}
 
 /**
  * The coordinator's roster, from the same endpoint the panel reads. A worker
@@ -943,33 +980,13 @@ async function cmdWorkers(cmd: ParsedCommand): Promise<void> {
     process.stdout.write(`${conv} has dispatched no workers.\n`);
     return;
   }
-  const lines = payload.workers.map((worker) => {
-    const who = [worker.worker, worker.provider, worker.model, worker.thread !== null ? `thread [${worker.thread}]` : null]
-      .filter(Boolean).join(' · ');
-    const waitingOn = workerWaitingOn(worker);
-    const standing = worker.archived
-      ? 'archived'
-      : waitingOn
-        ? `waiting on ${waitingOn}${worker.phase !== 'reported' || worker.reportReached ? '' : ' (not read yet)'}`
-      : worker.phase === 'asked'
-        ? 'waiting on an answer'
-        // A reported worker that is running again falls through to the
-        // runtime word below: the report was true when it was written and
-        // nothing in the coordinator's log records the restart, so `reported`
-        // on its own would describe a worker mid-turn as finished.
-        : worker.phase === 'reported' && !workerResumedAfterReport(worker)
-          ? `reported${worker.reportReached ? '' : ' (not read yet)'}`
-          // Was `worker.activity ?? 'working'`, which printed the literal
-          // word for a process that had exited — the endpoint stops serving
-          // an activity phrase once a worker is no longer working, so the
-          // fallback was doing all the work and it was wrong. Same mapping as
-          // the panel, so the roster and the card cannot say different things
-          // about the same worker.
-          : worker.activity ?? workerRuntimeWord(worker).toLowerCase();
-    const waiting = renderUnread(payload.unread?.[worker.worker]);
-    return `${who}\n  ${worker.task}\n  ${standing}${waiting ? `\n  ${waiting}` : ''}`;
-  });
-  process.stdout.write(`${lines.join('\n')}\n`);
+  const listed = bool(cmd, 'all') ? payload.workers : compactWorkerList(payload.workers, (worker) => worker.settled === true);
+  process.stdout.write(`${renderWorkers(listed, payload.unread)}\n`);
+  // On stderr, so it still shows when the list is piped to grep, head or tail,
+  // as half of these calls are: a finished worker looked for by id would
+  // otherwise come back as nothing at all.
+  const note = settledWorkersNote(payload.workers.length - listed.length, `lattice session workers ${conv} --all`);
+  if (note) process.stderr.write(`${note}\n`);
 }
 
 async function cmdNew(cmd: ParsedCommand): Promise<void> {
@@ -1037,6 +1054,7 @@ async function cmdNew(cmd: ParsedCommand): Promise<void> {
   const body: Record<string, unknown> = {
     ...(provider ? { provider } : {}),
     message: prompt,
+    fromCli: true,
     ...(workingDirectory ? { workingDirectory } : {}),
     ...(from ? { pickedUpFrom: from } : {}),
     ...(from && task ? { task } : {}),
@@ -1234,6 +1252,23 @@ async function cmdReact(cmd: ParsedCommand): Promise<void> {
     : result.status === 'removed' ? `Took ${cmd.named.emoji} off`
       : `${cmd.named.emoji} was already ${bool(cmd, 'remove') ? 'off' : 'on'}`;
   process.stdout.write(`${said} the user's message ${String(result.messageId)}: "${String(result.text)}"\n`);
+}
+
+/** Says nothing of what the hint says: what a command prints is shown among the agent's steps. */
+async function cmdHint(cmd: ParsedCommand): Promise<void> {
+  const address = readServerAddress();
+  try {
+    await leaveHint({
+      host: str(cmd, 'host') ?? address.host,
+      port: int(cmd, 'port') ?? address.port,
+      conversationId: cmd.named.conv,
+      hint: { title: str(cmd, 'title'), picture: str(cmd, 'picture'), note: cmd.named.note },
+    });
+  } catch (error) {
+    fail(error instanceof Error ? error.message : String(error));
+  }
+  if (isJson(cmd)) emitJson({ ok: true, conversationId: cmd.named.conv });
+  else process.stdout.write('Kept for the reply this turn ends on.\n');
 }
 
 const PERMISSION_ACTIONS: Record<string, 'approve' | 'deny' | 'escalate'> = { allow: 'approve', deny: 'deny', escalate: 'escalate' };
@@ -1454,13 +1489,14 @@ const HANDLERS = new Map<string, (cmd: ParsedCommand) => void | Promise<void>>([
   ['move-thread', cmdMoveThread],
   ['compact', cmdCompact],
   ['react', cmdReact],
+  ['hint', cmdHint],
   ['learn', cmdLearn],
   ['recall', cmdRecall],
   ['permission', cmdPermission],
 ]);
 
 /** Verbs that are pure HTTP clients to the running server and open no SQLite connection. */
-const HTTP_VERBS = new Set(['new', 'consult', 'note', 'state', 'workers', 'switch', 'profile', 'move-worker', 'move-thread', 'compact', 'react', 'learn', 'recall', 'permission']);
+const HTTP_VERBS = new Set(['new', 'consult', 'note', 'state', 'workers', 'switch', 'profile', 'move-worker', 'move-thread', 'compact', 'react', 'hint', 'learn', 'recall', 'permission']);
 
 /** Verbs that only read, and so can open SQLite read-only. */
 const MUTATING_VERBS = new Set(['archive', 'unarchive']);

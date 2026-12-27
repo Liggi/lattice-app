@@ -1,4 +1,4 @@
-/** The kind of work someone is on, as in the bubble over them: its drawing, small, and its name in the drawing's colour. */
+/** What someone is doing: the drawing in the bubble over them, small, and a line on it. */
 
 import { type JSX, useLayoutEffect, useRef } from 'react';
 import type { Activity } from '@/utils/work-activity';
@@ -6,8 +6,6 @@ import { miniature } from '../Crew/miniatures';
 import type { Pen } from '../Quayside/surface';
 import { ACTIVITY_WORDS } from './activity';
 
-/** Each from its own drawing: the red cover, the pencil, what is in the flask, the lens, the brass and the chains. All read on the card. */
-const COLOURS: Record<Activity, string> = { read: '#ff9475', make: '#ffac57', check: '#81ffce', look: '#4db4f7', direct: '#ffda84', weigh: '#b8cce6' };
 /** Room for the largest of them and its outline. */
 const SIZE = 15;
 
@@ -25,21 +23,23 @@ function Miniature({ activity }: { activity: Activity }): JSX.Element {
   return <canvas ref={canvas} width={SIZE} height={SIZE} aria-hidden />;
 }
 
-/** The activity's name, then the worker's own line on it. A line that opens with the name already says both. */
-export function doingWords(activity: Activity, line: string | null): string[] {
-  const name = ACTIVITY_WORDS[activity];
-  return !line ? [name] : line.toLowerCase().startsWith(`${name.toLowerCase()} `) ? [line] : [name, line];
-}
+/** Says no more than the activity's name does, and was written up to two minutes ago: "Investigating", "Starting up". Somebody with an activity has started. */
+const SAYS_NO_MORE = /^\S+$|^(?:starting|beginning|getting (?:started|ready|going))\b/i;
+
+/**
+ * What they are doing, in one line: the worker's own where it says what the
+ * work is on, and otherwise the activity's name. Never both. The name is of
+ * their last few steps and the line is of the task, so that somebody reading a
+ * file to check a page would be "Researching" and "Checking the page". The
+ * drawing beside it is the activity's either way.
+ */
+export const doingWords = (activity: Activity, line: string | null): string => (line && !SAYS_NO_MORE.test(line.trim()) ? line : ACTIVITY_WORDS[activity]);
 
 export function Doing({ activity, line }: { activity: Activity; line: string | null }): JSX.Element {
-  const [first, second] = doingWords(activity, line), { length } = ACTIVITY_WORDS[activity];
   return (
-    <>
-      <span className="scene-doing" data-activity={activity}>
-        <Miniature activity={activity} />
-        <span><b style={{ color: COLOURS[activity] }}>{first.slice(0, length)}</b>{first.slice(length)}</span>
-      </span>
-      {second && <span>{second}</span>}
-    </>
+    <span className="scene-doing" data-activity={activity}>
+      <Miniature activity={activity} />
+      <span>{doingWords(activity, line)}</span>
+    </span>
   );
 }

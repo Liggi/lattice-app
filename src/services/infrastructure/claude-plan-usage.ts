@@ -23,7 +23,8 @@ export type ClaudePlanUsage =
   | { state: 'ok'; limits: ClaudePlanLimit[]; checkedAt: number }
   | { state: 'unavailable'; reason: string; checkedAt: number };
 
-const LIMIT_LINE = /^Current ([^:(]+?)(?:\s*\(([^)]+)\))?:\s*(\d+(?:\.\d+)?)% used(?:\s*·\s*resets\s+(.+))?$/;
+// The CLI may put other notes before the reset, e.g. "20% used · day 3 of 7 · resets Dec 29 at 5pm".
+const LIMIT_LINE = /^Current ([^:(]+?)(?:\s*\(([^)]+)\))?:\s*(\d+(?:\.\d+)?)% used(?:\s*·(?!\s*resets\b)[^·]+)*(?:\s*·\s*resets\s+(.+))?$/;
 
 /** Reads the limit lines out of the text `claude -p /usage` prints. */
 export function parseClaudeUsageText(text: string): ClaudePlanLimit[] {

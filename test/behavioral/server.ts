@@ -11,6 +11,7 @@
  * test/browser starts one of these for each of its workers, with:
  *   TEST_AGENTS=puppets  agents that act only when told to (puppets.ts)
  *   TEST_DIST=<folder>   the client build to serve, instead of dist/web
+ *   TEST_PLUGINS=<folder> plugin packages to load, each a folder of its own in it
  */
 
 import * as fs from 'fs';
@@ -47,9 +48,12 @@ process.env.AGENT_STUB_SCENARIO = path.join(scenariosDir, 'simple-response.json'
 fs.mkdirSync(path.join(TEST_HOME, '.lattice', 'logs'), { recursive: true });
 fs.mkdirSync(path.join(TEST_HOME, '.claude', 'projects'), { recursive: true });
 
+const testPlugins = process.env.TEST_PLUGINS ? fs.readdirSync(process.env.TEST_PLUGINS) : [];
+if (process.env.TEST_PLUGINS) fs.cpSync(process.env.TEST_PLUGINS, path.join(TEST_HOME, '.lattice', 'plugins', 'node_modules'), { recursive: true });
+
 fs.writeFileSync(
   path.join(TEST_HOME, '.lattice', 'config.json'),
-  JSON.stringify({ server: { host: '127.0.0.1', port: TEST_PORT } })
+  JSON.stringify({ server: { host: '127.0.0.1', port: TEST_PORT }, plugins: testPlugins })
 );
 
 // =============================================================================
@@ -107,6 +111,7 @@ const { SessionInfoService } = await import('../../src/services/sessions/session
 const { InsightsEngine } = await import('../../src/services/insights/insights-engine.js');
 const { TurnRepository } = await import('../../src/services/sessions/turn-repository.js');
 const { claudePlanUsage } = await import('../../src/services/infrastructure/claude-plan-usage.js');
+const { codexPlanUsage } = await import('../../src/services/infrastructure/codex-plan-usage.js');
 const { geminiPlanUsage } = await import('../../src/services/infrastructure/gemini-plan-usage.js');
 const { CassetteAdapter } = await import('@liggi/agent-ui-harness/server');
 const { ScenarioProcessAdapter } = await import('./scenario-process-adapter.js');
@@ -157,7 +162,7 @@ distRouter.use(express.default.static(distWebPath));
 app.use(distRouter);
 
 // The header asks for each plan's usage, and reading Claude's runs the real CLI.
-for (const plan of [claudePlanUsage, geminiPlanUsage]) {
+for (const plan of [claudePlanUsage, codexPlanUsage, geminiPlanUsage]) {
   (plan as any).get = async () => ({ state: 'unavailable', reason: 'Not read in tests', checkedAt: Date.now() });
 }
 
@@ -179,6 +184,31 @@ app.post('/api/test/act/:sessionId', (req: any, res: any) => {
     return;
   }
   puppet.act(req.body);
+  res.json({ ok: true });
+});
+
+// What that agent was started with, preamble and all, and what it has been sent since.
+app.get('/api/test/told/:sessionId', (req: any, res: any) => {
+  const puppet = puppets.get(req.params.sessionId);
+  res.json({ told: puppet?.told ?? null, heard: puppet?.heard ?? [], process: puppet?.processId ?? null });
+});
+
+// One of Lattice's own events in a session's log, for what no scripted agent does, such as a retry circuit opening.
+app.post('/api/test/event/:sessionId', (req: any, res: any) => {
+  const { type, data } = req.body as { type: string; data: Record<string, unknown> };
+  const log = (server as any).harnessRuntime?.sessionManager?.getLog(req.params.sessionId);
+  if (!log) {
+    res.status(404).json({ error: `No log for ${req.params.sessionId}` });
+    return;
+  }
+  log.append(type, data, 'test-event', req.params.sessionId);
+  res.json({ ok: true });
+});
+
+// Moves everything a session has done this many minutes back.
+app.post('/api/test/backdate/:sessionId', (req: any, res: any) => {
+  const ms = Number((req.body as { minutes: number }).minutes) * 60_000;
+  (SessionInfoService.getInstance() as any).db.prepare('UPDATE harness_events SET timestamp = timestamp - ? WHERE session_id = ?').run(ms, req.params.sessionId);
   res.json({ ok: true });
 });
 
@@ -224,6 +254,30 @@ app.post('/api/test/describe/:sessionId', async (req: any, res: any) => {
     console.error('[behavioral] Describe error:', error);
     res.status(500).json({ error: String(error) });
   }
+});
+
+// Turns session names on, with these answers in the model's place: the last rule
+// whose words are in what the model would read names the session, and none declines.
+app.post('/api/test/names', async (req: any, res: any) => {
+  const { rules } = req.body as { rules: { when: string; name: string | null; afterMs?: number; topicUnclear?: boolean }[] };
+  const { anthropicService } = await import('../../src/services/insights/anthropic-service.js');
+  const { __setGenerationOverridesForTests } = await import('../../src/services/infrastructure/generation-gates.js');
+  __setGenerationOverridesForTests({ insights: true });
+  anthropicService.isConfigured = () => true;
+  anthropicService.extractSessionInsights = async (text: string) => {
+    const rule = rules.filter(({ when }) => text.includes(when)).at(-1);
+    if (rule?.afterMs) await new Promise((resolve) => { setTimeout(resolve, rule.afterMs); });
+    if (!rule?.name) return { context: null, theme: '', categories: null, tags: null };
+    return { context: { project: 'Coast path', area: null, mission: rule.name, scope: 'feature' }, topicUnclear: rule.topicUnclear, theme: 'mapping', categories: null, tags: null };
+  };
+  res.json({ ok: true });
+});
+
+// And what it writes a long note comes to.
+app.post('/api/test/describe-note/:itemId', (req: any, res: any) => {
+  const { text, limit = null } = req.body as { text: string; limit?: string | null };
+  (SessionInfoService.getInstance() as any).db.prepare('UPDATE character_items SET gist = ? WHERE item_id = ?').run(JSON.stringify({ text, limit }), req.params.itemId);
+  res.json({ ok: true });
 });
 
 // Set cassette for next spawn — replaces the ProcessAdapter with CassetteAdapter

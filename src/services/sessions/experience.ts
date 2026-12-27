@@ -5,7 +5,7 @@
  * how many and when, and nothing that would tell one from another.
  */
 import type Database from 'better-sqlite3';
-import { getEvents, seqsOfTypes } from '../../session-history/repository.js';
+import { seqsOfTypes } from '../../session-history/repository.js';
 import type { CharacterBook, Experience } from '../../types/character.js';
 import { WORKER_REPORT_SUMMARY_EVENT } from '../../types/worker-events.js';
 import { DatabaseProvider } from '../infrastructure/database-provider.js';
@@ -15,14 +15,18 @@ import type { Viewer } from './knowledge.js';
 import { projectOf } from './people.js';
 import { readProjectState } from './project-state.js';
 import { dispatchedTasksOf } from './sender-identity.js';
+import { shownMessages } from './shown-messages.js';
 import { workerReportTimes } from './worker-events.js';
 
 const db = (): Database.Database => DatabaseProvider.getInstance().getDb();
 /** As many as fill a phone's screen a few times over. The rest are asked for. */
 export const PAGE = 20;
 
-/** `note` is what opened a thread. The chat draws no row for it, so it is found by the message it was written after. */
-type Noted = Experience & { note?: number };
+/**
+ * `note` is what opened a thread. The chat draws no row for it, so it is found
+ * by the message it was written after. `by` gave a worker the task.
+ */
+type Noted = Experience & { note?: number; by?: string };
 interface Sitting { id: string; at: number; coordinator: number; promoted: number | null; above: string | null; archived: number; archivedAt: string | null; hidden: number }
 const sittings = (characterId: string): Sitting[] => db().prepare(
   `SELECT s.conversation_id AS id, s.began_at AS at, c.coordinator, c.promoted_at AS promoted, c.picked_up_from AS above, COALESCE(i.archived, 0) AS archived, i.archived_at AS archivedAt, COALESCE(i.created_hidden, 0) AS hidden
@@ -57,26 +61,26 @@ export function experienceOf(characterId: string, viewer: Viewer, offset = 0): {
       ];
     }
     const given = dispatchedTasksOf(id), tasks = given.length ? given : [{ at, task: titles(id, at) }];
-    return tasks.map(({ task, at: from }, i): Experience => {
+    return tasks.map(({ task, at: from }, i): Noted => {
       const until = tasks[i + 1]?.at ?? null;
       const last = once(reports, above, workerReportTimes).get(id)?.filter((report) => report.at >= from && (until === null || report.at < until) && once(written, above, reportTitles).has(report.seq)).pop();
       return {
-        ...own, title: task, role: 'worker', from: i === 0 ? Math.min(at, from) : from, to: until ?? over(each), current: until === null && !each.archived,
+        ...own, by: above, title: task, role: 'worker', from: i === 0 ? Math.min(at, from) : from, to: until ?? over(each), current: until === null && !each.archived,
         result: last ? { text: once(written, above, reportTitles).get(last.seq)!, source: { conversationId: above, seq: last.seq, messageId: `h-${last.seq}`, byUser: false } } : null,
       };
     });
   }).sort((a, b) => b.from - a.from);
 
-  const began = new Map(here.map(({ id, at }) => [id, at])), shown = entries.slice(offset, offset + PAGE), beside = new Map<string, Map<number, string>>();
-  const page = shown.map(({ note, ...entry }): Experience => {
+  const began = new Map(here.map(({ id, at }) => [id, at])), shown = entries.slice(offset, offset + PAGE), beside = new Map<string, Map<number, string>>(), messages = shownMessages();
+  const page = shown.map(({ note, by, ...entry }): Experience => {
     if (note !== undefined) {
       const { conversationId } = entry;
       return { ...entry, messageId: once(beside, conversationId, () => messagesBefore(conversationId, shown.flatMap((each) => (each.conversationId === conversationId && each.note !== undefined ? [each.note] : [])))).get(note) ?? null };
     }
     // A task given to somebody already at work starts at the message that brought it.
-    if (entry.role !== 'worker' || entry.from <= began.get(entry.conversationId)!) return entry;
-    const first = getEvents(entry.conversationId, { types: ['input:sent'] }).find((event) => event.timestamp >= entry.from);
-    return first ? { ...entry, messageId: `h-${first.seq}` } : entry;
+    if (by === undefined || entry.from <= began.get(entry.conversationId)!) return entry;
+    const brought = messages.bringing(entry.conversationId, by, entry.from);
+    return brought === null ? entry : { ...entry, messageId: `h-${brought}` };
   });
   const ends = away.map((each) => (each.archived ? over(each) ?? each.at : null));
   return {

@@ -404,7 +404,7 @@ export function ModelMenu({ config, anchorRef, onClose, className, fitToViewport
             className={cn(
               'composer-model-menu absolute right-0 z-50 flex max-h-[75dvh]',
               anyMatrixGroup
-                ? 'flex-col w-[524px] rounded-[14px] border border-white/[0.11] bg-[#191715] shadow-[0_24px_64px_rgba(0,0,0,0.68),0_0_0_1px_rgba(255,255,255,0.03)]'
+                ? 'flex-col w-[524px] rounded-[14px] border border-white/[0.11] bg-[var(--color-menu-deep,#191715)] shadow-[0_24px_64px_rgba(0,0,0,0.68),0_0_0_1px_rgba(255,255,255,0.03)]'
                 : 'w-[380px] rounded-[10px] border border-white/[0.11] bg-composer-surface shadow-[0_18px_48px_rgba(0,0,0,0.62)]',
               modelMenuFit?.below ? 'top-full mt-2' : 'bottom-full mb-2',
               'overflow-hidden max-sm:left-0 max-sm:w-auto',

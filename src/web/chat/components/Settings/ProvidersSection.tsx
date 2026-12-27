@@ -28,7 +28,11 @@ type ClaudeStatusResponse =
   | { available: false; installed: boolean; error: string }
   | { available: true; installed: true; exitCode: number | null; signal: string | null; status: unknown };
 
-type CodexStatusResponse = { available: boolean; installed: boolean; loggedIn: boolean; detail: string };
+type CodexPlanInfo =
+  | { state: 'ok'; email: string | null; planType: string | null; limits: Array<{ window: 'week' | '5h' | 'other'; percentUsed: number }> }
+  | { state: 'unavailable'; reason: string };
+
+type CodexStatusResponse = { available: boolean; installed: boolean; loggedIn: boolean; detail: string; plan?: CodexPlanInfo | null };
 
 /**
  * In place of Connect when the CLI is not on the server's PATH: there is
@@ -298,7 +302,7 @@ export function ProvidersSection(): JSX.Element {
     : codexStatus.available === false
       ? { tone: 'warn', text: codexStatus.installed ? `Unavailable: ${codexStatus.detail}` : 'Codex not installed' }
       : codexStatus.loggedIn
-        ? { tone: 'ok', text: codexSignedInText(codexStatus.detail) }
+        ? { tone: 'ok', text: codexSignedInText(codexStatus.detail, codexStatus.plan) }
         : { tone: 'off', text: 'Not signed in' };
 
   const claudeActions = claudeSignInOpen ? null : claudeStatus?.available === false && !claudeStatus.installed ? (
@@ -585,7 +589,12 @@ function claudeSignedInText(authMethod: string | null, subscription: string | nu
 }
 
 /** Rewords `codex login status` ("Logged in using ChatGPT") to match Claude's line. */
-function codexSignedInText(detail: string): string {
+function codexSignedInText(detail: string, plan?: CodexPlanInfo | null): string {
+  if (plan?.state === 'ok') {
+    const weekly = plan.limits.find((limit) => limit.window === 'week') ?? plan.limits[0];
+    const base = plan.email ? `ChatGPT plan (${plan.email})` : 'ChatGPT plan';
+    return weekly ? `${base}, ${weekly.percentUsed}% of this week used` : base;
+  }
   if (/chatgpt/i.test(detail)) return 'ChatGPT plan';
   if (/api key/i.test(detail)) return 'API key';
   return detail || 'Signed in';

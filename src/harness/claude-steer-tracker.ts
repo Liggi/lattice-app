@@ -18,7 +18,7 @@
 import type { SteerOutcome, SteerRequest, SteerStage } from '@liggi/agent-ui-harness/server';
 import type { ContentBlockParam } from '@anthropic-ai/sdk/resources/messages/messages';
 import { createLogger } from '../services/infrastructure/logger.js';
-import { buildUserContent, parseAttachmentBlocks } from './attachment-blocks.js';
+import { buildUserContent, commandStartFromExtra, parseAttachmentBlocks } from './attachment-blocks.js';
 
 const logger = createLogger('ClaudeSteerTracker');
 
@@ -253,7 +253,7 @@ export class ClaudeSteerTracker {
     try {
       write({
         type: 'user',
-        message: { role: 'user', content: buildUserContent(text, attachments) },
+        message: { role: 'user', content: buildUserContent(text, attachments, commandStartFromExtra(request.extra)) },
         parent_tool_use_id: null,
         uuid: request.deliveryId,
         priority: 'next',

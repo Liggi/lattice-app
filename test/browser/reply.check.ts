@@ -63,6 +63,7 @@ async function begin(lattice: Lattice, page: Page, world: string, info: TestInfo
   const button = (name: string): Locator => page.getByRole('button', { name, exact: true });
   const press = (it: Locator): Promise<void> => (phone ? it.tap() : it.click());
   return {
+    field: talk.getByRole('textbox', { name: /^Reply to / }),
     id, talk, list, posted, say, button, press,
     box: page.locator('[data-composer-box] [role=textbox]'), send: page.getByTestId('send-button'), quote: page.locator('.reply-quote > span'),
     open: async () => {
@@ -76,7 +77,8 @@ async function begin(lattice: Lattice, page: Page, world: string, info: TestInfo
     },
     putAway: async () => { await talk.getByRole('button', { name: 'Put away' }).click(); await expect(talk).toHaveCount(0); },
     replyTo: async (words) => {
-      await press(talk.getByRole('button', { name: /^(New reply|Reply)$/ }));
+      await press(talk.getByRole('textbox', { name: /^Reply to / }));
+      await press(talk.getByRole('button', { name: 'Quote a sentence' }));
       await expect(talk.getByRole('status')).toContainText('sentence to quote');
       const at = await list.evaluate((it, text) => {
         const walker = document.createTreeWalker(it, NodeFilter.SHOW_TEXT);
@@ -144,7 +146,7 @@ for (const world of worlds) test.describe(world, () => {
   });
 
   test('somebody who has read to the end is still there once a reply has been left', async ({ lattice, page }, info) => {
-    const { say, open, button, press, replyTo, list } = await begin(lattice, page, world, info);
+    const { field, say, open, button, press, replyTo, list } = await begin(lattice, page, world, info);
     await say(LONG);
     await open();
     await list.evaluate((it) => { it.dispatchEvent(new Event('touchmove', { bubbles: true })); it.scrollTop = it.scrollHeight; });
@@ -152,7 +154,7 @@ for (const world of worlds) test.describe(world, () => {
     await replyTo('both timetables');
     await press(button('Cancel reply'));
     // Its own row is back at the foot, which takes some of the room.
-    await expect(button('Reply')).toBeVisible();
+    await expect(field).toBeVisible();
     await page.waitForTimeout(150);
     expect(await list.evaluate((it) => it.scrollHeight - it.scrollTop - it.clientHeight)).toBeLessThanOrEqual(2);
   });
@@ -189,10 +191,11 @@ for (const world of worlds) test.describe(world, () => {
   });
 
   test('one short message is quoted at once, and a second tap on Send does not send the draft that came back', async ({ lattice, page, isMobile }, info) => {
-    const { open, box, press, button, quote, posted, send } = await begin(lattice, page, world, info);
+    const { field, open, box, press, button, quote, posted, send } = await begin(lattice, page, world, info);
     await open();
     await box.fill(DRAFT);
-    await press(button('Reply'));
+    await press(field);
+    await press(button('Quote a sentence'));
     await expect(quote).toHaveText('“I’ll check the Sunday timetable.”');
     await box.fill(ANSWER);
     const { x, y, width, height } = (await send.boundingBox())!, at = [x + width / 2, y + height / 2] as const;
@@ -227,24 +230,27 @@ for (const world of worlds) test.describe(world, () => {
   });
 
   test('a question takes over from a half-written reply, and Chat has only the draft and its file', async ({ lattice, page }, info) => {
-    const { id, say, open, box, press, button, quote, posted, talk } = await begin(lattice, page, world, info);
+    const { field, id, say, open, box, press, button, quote, posted, talk } = await begin(lattice, page, world, info);
     await open();
     await box.fill(DRAFT);
     const file = button('Remove map.txt');
     await page.locator('[data-composer-box] input[type=file]').setInputFiles({ name: 'map.txt', mimeType: 'text/plain', buffer: Buffer.from('A map') });
     await expect(file).toBeVisible();
-    await press(button('Reply'));
+    await press(field);
+    await press(button('Quote a sentence'));
     await expect(file).toHaveCount(0);
     await box.fill(ANSWER);
     await lattice.call(`/api/test/ask/${id}`, { question: 'Which map should I print?', options: ['Blue', 'Green'] });
     await expect(talk.getByRole('button', { name: 'Blue', exact: true })).toBeVisible();
     await expect(quote).toHaveCount(0);
-    await expect(button('Reply')).toHaveCount(0);
+    await expect(field).toHaveCount(0);
     await expect(box).toHaveText(DRAFT);
     await press(talk.getByRole('button', { name: 'Blue', exact: true }));
     await say('The blue map is ready.');
     await press(button('Resume reply'));
     await expect(box).toHaveText(ANSWER);
+    // Past the time in which it is taken for a second press of Resume reply, which was near there.
+    await page.waitForTimeout(550);
     await press(talk.getByRole('button', { name: 'Open in Chat' }));
     await expect(page.getByTestId('scene')).toHaveCount(0);
     await expect(quote).toHaveCount(0);

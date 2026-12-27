@@ -33,7 +33,7 @@ import { CONFIG_FILE } from '@/utils/constants.js';
 const logger = createLogger('SessionReviewService');
 
 /** Review model. Alias-only ID, latest Opus tier. */
-const REVIEW_MODEL = 'claude-opus-5-5';
+const REVIEW_MODEL = 'claude-opus-5-6';
 
 /**
  * Pinned off. On the 5-family an OMITTED `thinking` means adaptive thinking is

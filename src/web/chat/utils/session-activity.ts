@@ -63,16 +63,17 @@ export type SessionActivity =
 /** Every state the icon can draw. */
 export type SessionActivityKind = SessionActivity['kind'];
 
-/** Running a turn right now. */
+/** Running a turn right now, and not one held open by a wait. */
 export function isRunning(c: UnifiedConversationSummary): boolean {
-  return c.status === 'pending' || c.status === 'ongoing';
+  return (c.status === 'pending' || c.status === 'ongoing') && !c.turnWait;
 }
 
-/** What a worker declared it is waiting on, from its project's status, while it still is. */
+/** What a session's open turn is waiting on, or what a worker's last report declared, from its project's status, while it still is. */
 export function declaredWait(
   c: UnifiedConversationSummary,
   conversations: UnifiedConversationSummary[],
 ): string | undefined {
+  if (c.turnWait) return c.turnWait;
   if (!c.pickedUpFrom) return undefined;
   return conversations.find(p => p.conversationId === c.pickedUpFrom)?.projectWorkerWaits?.[c.conversationId] || undefined;
 }

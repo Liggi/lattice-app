@@ -36,7 +36,7 @@ export const CodeHighlight: React.FC<CodeHighlightProps> = ({
   className = '',
 }) => {
   const [isExpanded, setIsExpanded] = useState(false);
-  const mode = useContext(PageMode);
+  const mode = useContext(PageMode) ?? 'dark';
   const [html, setHtml] = useState<string | null>(null);
 
   const lines = useMemo(() => code.trimEnd().split('\n'), [code]);

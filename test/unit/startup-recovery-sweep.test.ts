@@ -343,6 +343,63 @@ describe('startup recovery sweep — stuck-after-restart bug class', () => {
       ]);
     });
 
+    describe('when what it cut off was a compaction', () => {
+      const started = { type: 'context:compaction', data: { phase: 'started' } };
+      const compact = { type: 'input:sent', data: { text: '/compact', source: 'command' } };
+      const says = { type: 'content', data: { blocks: [{ type: 'text', text: 'x' }] } };
+      const turnEnd = { type: 'turn:end', data: {} };
+      const working = [{ type: 'run:start', data: { config: { prompt: 'go' } } }, { type: 'run:ready', data: { resumeId: 'sess-1' } }, { type: 'input:sent', data: { text: 'go' } }, says];
+      const background = [
+        { type: 'task:started', data: { taskId: 'b1', toolUseId: 'tu1', taskType: 'local_bash', description: 'Batch 3' } },
+        { type: 'result', data: { blocks: [{ type: 'tool_result', tool_use_id: 'tu1', content: 'Command running in background with ID: b1' }] } },
+      ];
+      const compacted = [compact, started, { type: 'context:compaction', data: { phase: 'completed' } }, { type: 'turn:end', data: { compact: true, trigger: 'manual' } }, turnEnd];
+
+      /** Restart with these events added to the log: the notes it queued, and how many compactions it ran again. */
+      async function restart(events: Array<Omit<SeedEvent, 'seq'>>): Promise<{ notes: string[]; retries: number }> {
+        const from = storage.maxSeq('conv-a') + 1;
+        seedSession(db, 'conv-a', events.map((event, i) => ({ ...event, seq: from + i })));
+        enqueued.length = 0;
+        let retries = 0;
+        vi.stubGlobal('fetch', async () => { retries += 1; return new Response('{"ok":true}'); });
+        runStartupRecoverySweep(makeManager(storage), storage);
+        await rerunCutOffCompactions();
+        vi.unstubAllGlobals();
+        return { notes: enqueued.map((e) => String(e.text)), retries };
+      }
+
+      it('says what was lost with a /compact that ran while a background task did, once', async () => {
+        // Two sessions on 2026-09-27 and 2026-09-29 got the retry and no note.
+        const first = await restart([...working, ...background, turnEnd, compact, started]);
+        expect(first).toEqual({ notes: [expect.stringContaining('"Batch 3" (b1)')], retries: 1 });
+        expect(first.notes[0]).toContain('while you were waiting on background tasks');
+
+        // The compaction run again is cut off too; the first note is still in the inbox.
+        const second = await restart([working[0], compact, working[1], started]);
+        expect(second).toEqual({ notes: [], retries: 1 });
+      });
+
+      it('carries on a turn the agent began by itself after an earlier /compact had finished', async () => {
+        const woken = [...working, turnEnd, ...compacted, { type: 'task:notification', data: { taskId: 'b0', status: 'completed' } }];
+        const { notes, retries } = await restart([...woken, says, started]);
+        expect(notes).toEqual([expect.stringContaining('that turn was cut off')]);
+        expect(retries).toBe(1);
+      });
+
+      it.each([
+        ['nothing else was running', [...working, turnEnd, compact, started]],
+        ['a message came while it ran, and Claude reported it again', [...working, turnEnd, compact, started, { type: 'input:sent', data: { text: 'next' } }, started]],
+        ['Claude finished another turn before starting on it', [...working, turnEnd, compact, says, turnEnd, started]],
+        ['the turn before it had been stopped, with a background task still running', [...working, ...background, { type: 'stop:requested' }, turnEnd, compact, started]],
+      ])('only runs a /compact again when %s', async (_, events) => {
+        expect(await restart(events)).toEqual({ notes: [], retries: 1 });
+      });
+
+      it('leaves a compaction somebody stopped alone, with what was lost', async () => {
+        expect(await restart([...working, ...background, turnEnd, compact, started, { type: 'stop:requested' }])).toEqual({ notes: [], retries: 0 });
+      });
+    });
+
     it('wakes a session mid-turn with a background command running, naming the lost task', () => {
       // The shape that was missed live on 2026-09-26: the lost-task pass wrote
       // its run:end first, so the session then read as idle and slept.

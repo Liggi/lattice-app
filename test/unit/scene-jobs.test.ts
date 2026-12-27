@@ -67,7 +67,7 @@ for (const world of ['harbour', 'moon'] as const) {
   const company = () => {
     const cast = createCompany(groundFor(world === 'moon', true, { country: 'maple', dweller: 'fox', crew: 0 }));
     cast.update([{ who: 0, place: 0, bearing: 'waiting', free: true },
-      { who: 1, place: 1, bearing: 'working', activity: 'read' }], 0, true, true);
+      { who: 1, place: 1, bearing: 'working', activity: 'read' }], 0, true);
     return cast;
   };
 
@@ -126,7 +126,7 @@ it('whoever is in the middle of something of their own finishes it before they g
   let waited = 0;
   for (let sec = 5; sec < 100; sec += 5) {
     const cast = createCompany(groundFor(false, true)), them = () => cast.parts(sec).find(({ id }) => id === 1)!;
-    cast.update([{ who: 0, place: 0, bearing: 'waiting', free: true }, { who: 1, place: 1, bearing: 'working', activity: 'read' }], 0, true, true);
+    cast.update([{ who: 0, place: 0, bearing: 'waiting', free: true }, { who: 1, place: 1, bearing: 'working', activity: 'read' }], 0, true);
     for (let t = 0; t < sec; t += 0.5) cast.parts(t);
     const before = them().doing?.kind, lever = leverAt(false, true), at = cast.loadPress(1, lever, 'right', sec);
     if (at === undefined) continue;
@@ -147,7 +147,7 @@ for (const moon of [false, true]) for (const phone of [false, true]) for (const 
     expect(hauntsOf(ground).filter(({ at }) => inIt(...at) || Math.abs(at[0] - x) < 28 && Math.abs(at[1] - y) < 8)).toEqual([]);
     for (let who = 0; who < 13; who++) {
       const cast = createCompany(ground);
-      cast.update([...(who ? [{ who: 0, place: 0, bearing: 'waiting' as const, free: true }] : []), { who, place: who, bearing: 'working', activity: 'read' }], 0, true, true);
+      cast.update([...(who ? [{ who: 0, place: 0, bearing: 'waiting' as const, free: true }] : []), { who, place: who, bearing: 'working', activity: 'read' }], 0, true);
       cast.parts(0.08);
       const at = cast.loadPress(who, lever, 'right', 0.1);
       expect(at, `from place ${who}`).toBeDefined();

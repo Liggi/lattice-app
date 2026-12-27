@@ -123,7 +123,7 @@ function EnabledAnnotationsProvider({ children }: { children: ReactNode }): JSX.
   return (
     <AnnotationsContext.Provider value={value}>
       {children}
-      {active && <AnnotateOverlay targets={targets} capture={captureSpot} onSubmit={submit} onClose={close} />}
+      {active && <AnnotateOverlay targets={targets} capture={captureSpot} onSubmit={submit} onClose={close} onShowAll={() => { close(); void navigate('/inbox?tab=annotations'); }} />}
     </AnnotationsContext.Provider>
   );
 }

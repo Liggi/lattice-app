@@ -30,8 +30,8 @@ describe('nav counts', () => {
     const [inbox, jobs] = screen.getAllByTestId('nav-icon-badge');
     expect(inbox.textContent).toBe('4');
     expect(inbox.style.background).toMatch(/e5484d|229, 72, 77/i);
-    expect(jobs.style.background).toMatch(/143037|20, 48, 55/i);
-    expect(jobs.style.color).toMatch(/67e8f9|103, 232, 249/i);
+    expect(jobs.style.background).toBe('var(--badge-activity-bg)');
+    expect(jobs.style.color).toBe('var(--badge-activity-fg)');
     expect(inbox.style.boxShadow).toContain('var(--nav-ring');
     // Absolutely positioned, so a count appearing or gaining a digit never moves the label.
     expect(inbox.className).toContain('absolute');
@@ -59,7 +59,7 @@ describe('nav counts', () => {
     render(<NavTabCount n={3} tone="activity" icon={Activity} />);
     const pill = screen.getByTestId('nav-tab-count');
     expect(pill.textContent).toBe('3');
-    expect(pill.style.background).toMatch(/143037|20, 48, 55/i);
+    expect(pill.style.background).toBe('var(--badge-activity-bg)');
     expect(pill.querySelector('svg')).not.toBeNull();
   });
 });

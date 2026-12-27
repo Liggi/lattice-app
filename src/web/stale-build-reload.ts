@@ -8,6 +8,8 @@
  */
 
 import { hasUnsentAttachments } from '@liggi/agent-ui-toolkit';
+import { getNetworkHealthMonitor } from './chat/services/network-health';
+
 const MAIN_BUNDLE = /\/assets\/main-[^"'\s]+\.js/;
 
 function loadedBundle(): string | null {
@@ -50,6 +52,17 @@ function countSends(): void {
   };
 }
 
+/**
+ * Reloads onto a build known to be newer, saying so first: it cuts off the
+ * requests in flight, and 18 of the 21 stalls reported on 24 Dec 2026 came as
+ * the same conversation restarted. Not for a reload someone asks for, or one
+ * made because loading something failed: neither excuses a failure.
+ */
+export function reloadForUpdate(): void {
+  getNetworkHealthMonitor().beginUpdateReload();
+  window.location.reload();
+}
+
 export function installStaleBuildReload(): void {
   const loaded = loadedBundle();
   // The dev server loads /src/main.tsx, which has no build to go stale.
@@ -63,7 +76,7 @@ export function installStaleBuildReload(): void {
       .then((response) => (response.ok ? response.text() : ''))
       .then((html) => {
         const current = MAIN_BUNDLE.exec(html)?.[0];
-        if (current && current !== loaded && !somethingTyped() && !hasUnsentAttachments() && sending === 0) window.location.reload();
+        if (current && current !== loaded && !somethingTyped() && !hasUnsentAttachments() && sending === 0) reloadForUpdate();
       }, () => {})
       .finally(() => { checking = false; });
   });

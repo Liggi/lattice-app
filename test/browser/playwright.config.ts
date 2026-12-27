@@ -10,7 +10,7 @@ export default defineConfig({
   testMatch: process.env.CHECK_FILE ?? '**/*.check.ts',
   outputDir: path.join(process.env.CHECK_OUTPUT ?? '/tmp/lattice-check', 'results'),
   fullyParallel: true,
-  reporter: 'list',
+  reporter: [['list'], ['./progress.ts']],
   use: { locale: 'en-GB', screenshot: 'only-on-failure' },
   projects: (['chromium', 'webkit'] as const).flatMap((browserName) => [
     { name: `${browserName}-desktop`, use: { browserName, ...DESKTOP } },

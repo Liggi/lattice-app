@@ -284,23 +284,30 @@ export function renderEvent(event: RawEvent): string {
 // ---------------------------------------------------------------------------
 // Show
 
-export function projectUsage(events: ReadonlyArray<RawEvent>): UsageTotals {
-  const totals: UsageTotals = {
-    inputTokens: 0,
-    cacheCreationInputTokens: 0,
-    cacheReadInputTokens: 0,
-    outputTokens: 0,
-    turnCount: 0,
-  };
+type Tokens = Record<string, unknown>;
+const noUsage = () => ({ inputTokens: 0, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, outputTokens: 0, turnCount: 0 });
+function addUsage(totals: UsageTotals, usage: Tokens, sign = 1): void {
+  totals.inputTokens += sign * Number(usage.input_tokens ?? 0);
+  totals.cacheCreationInputTokens += sign * Number(usage.cache_creation_input_tokens ?? 0);
+  totals.cacheReadInputTokens += sign * Number(usage.cache_read_input_tokens ?? 0);
+  totals.outputTokens += sign * Number(usage.output_tokens ?? 0);
+}
+
+export function projectUsage(events: ReadonlyArray<RawEvent>, provider?: string | null): UsageTotals {
+  const totals: UsageTotals = noUsage();
   for (const event of events) {
     if (event.type !== 'turn:end') continue;
-    const usage = (event.data as { usage?: Record<string, unknown> } | undefined)?.usage;
+    const data = event.data as { usage?: Tokens; turnUsage?: Tokens; usageByModel?: Record<string, Tokens> } | undefined;
+    const usage = data?.turnUsage ?? data?.usage;
     if (!usage) continue;
     totals.turnCount += 1;
-    totals.inputTokens += Number(usage.input_tokens ?? 0);
-    totals.cacheCreationInputTokens += Number(usage.cache_creation_input_tokens ?? 0);
-    totals.cacheReadInputTokens += Number(usage.cache_read_input_tokens ?? 0);
-    totals.outputTokens += Number(usage.output_tokens ?? 0);
+    if (provider === 'codex' && !data?.turnUsage) totals.lastResponseOnlyTurns = (totals.lastResponseOnlyTurns ?? 0) + 1;
+    addUsage(totals, usage);
+    if (!data?.usageByModel) continue;
+    const extra = totals.extra ??= noUsage();
+    extra.turnCount += 1;
+    for (const used of Object.values(data.usageByModel)) addUsage(extra, used);
+    addUsage(extra, usage, -1);
   }
   return totals;
 }
@@ -341,8 +348,13 @@ export function renderShow(opts: ShowOptions): string {
   if (u.turnCount > 0) {
     const totalIn = u.inputTokens + u.cacheCreationInputTokens + u.cacheReadInputTokens;
     lines.push(
-      `usage:       ${u.turnCount} turns, in=${totalIn} (${u.cacheReadInputTokens} cached), out=${u.outputTokens}`,
+      `usage:       ${u.turnCount} turns, in=${totalIn} (${u.cacheReadInputTokens} cached), out=${u.outputTokens}`
+      + (u.lastResponseOnlyTurns ? `; the true totals are higher, because ${u.lastResponseOnlyTurns} of these turns recorded only their last response` : ''),
     );
+    if (u.extra) {
+      const extraIn = u.extra.inputTokens + u.extra.cacheCreationInputTokens + u.extra.cacheReadInputTokens;
+      lines.push(`also used:   in=${extraIn} (${u.extra.cacheReadInputTokens} cached), out=${u.extra.outputTokens} by subagents, compactions and Claude's helper calls (recorded for ${u.extra.turnCount} of ${u.turnCount} turns)`);
+    }
   }
   if (typeof opts.contextTokens === 'number') {
     const threshold = defaultCompactThresholdForModel(m.model, m.latestProvider);

@@ -174,7 +174,7 @@ export function buildHandover(
     `- \`${session} tools ${conversationId} [--name <tool>]\` lists tool calls; \`${session} event ${conversationId} <seq>\` prints one event`,
     '  in full, including a report the record cites by seq.',
     `- \`${session} state ${conversationId} --history\` adds retired decisions, closed threads and older reports to the record.`,
-    `- \`${session} workers ${conversationId}\` lists the workers; \`${session} transcript <worker> --last N\` and`,
+    `- \`${session} workers ${conversationId} --all\` lists every worker; \`${session} transcript <worker> --last N\` and`,
     `  \`${session} grep <worker> <words>\` read a worker's own words.`,
     '',
     recent.text,

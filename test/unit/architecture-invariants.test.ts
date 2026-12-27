@@ -67,12 +67,13 @@ describe('architecture invariants', () => {
   });
 
   // CLAUDE-12: Header and sidebar widget error isolation boundaries
-  it('CLAUDE-12: PlanUsageControl/PlanUsageMenuRow render inside <Contained> and CrossSessionSidebar inside <ErrorBoundary>', () => {
+  it('CLAUDE-12: PlanUsageControl renders inside <Contained> and CrossSessionSidebar inside <ErrorBoundary>', () => {
     const headerFiles = [
       'src/web/chat/components/ConversationHeader/ConversationHeader.tsx',
       'src/web/chat/components/NewSessionView/NewSessionView.tsx',
+      'src/web/chat/components/CrossSessionSidebar/CrossSessionSidebar.tsx',
     ];
-    const widgets = ['PlanUsageControl', 'PlanUsageMenuRow'];
+    const widgets = ['PlanUsageControl'];
     const violations: string[] = [];
 
     for (const relPath of headerFiles) {

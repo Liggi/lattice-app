@@ -1,4 +1,4 @@
-import { PASTES_EXTRA_KEY, parsePastedSpans } from '@liggi/agent-ui-harness/protocol';
+import { PASTES_EXTRA_KEY, parsePastedSpans, SKILL_REQUESTS_EXTRA_KEY } from '@liggi/agent-ui-harness/protocol';
 import type { Router } from 'express';
 import fs from 'fs';
 import { asyncHandler } from '@/middleware/error-handler.js';
@@ -20,6 +20,7 @@ import { ManagedClaudeHooksService } from '@/services/infrastructure/managed-cla
 import { createLogger } from '@/services/infrastructure/logger.js';
 import { normalizeWorkingDirectory } from '@/utils/working-directory.js';
 import { getHarnessSessionManager } from '@/harness/setup.js';
+import { skillsAskedFor } from '@/harness/codex-quoted-skills.js';
 import { DEFAULT_CODEX_MODEL_ID } from '@/constants/codex-models.js';
 import { DEFAULT_OPENCODE_MODEL_ID } from '@/constants/opencode-models.js';
 import { DEFAULT_ANTIGRAVITY_MODEL_ID } from '@/constants/antigravity-models.js';
@@ -35,6 +36,7 @@ import {
   knownCodexReasoningEffort,
   resolveCodexReasoningEffort,
 } from '@/services/sessions/codex-effort.js';
+import { firstConversationGuidance } from '@/services/sessions/first-conversation.js';
 import { keptHere, noteReturn, whoComes } from '@/services/sessions/familiar-faces.js';
 import { arrivesWith, noteOffered } from '@/services/sessions/practice.js';
 import { buildCoordinatorPreamble, buildSessionPreamble, buildWorkerPreamble, latticeCli } from '@/services/sessions/pickup-prompts.js';
@@ -44,6 +46,7 @@ import { appendWorkerEvent } from '@/services/sessions/worker-events.js';
 import { readProjectState } from '@/services/sessions/project-state.js';
 import { buildProjectOrientation } from '@/services/sessions/project-orientation.js';
 import { buildWorkerDriftNote } from '@/services/sessions/worker-drift.js';
+import { buildUnsavedContextNote } from '@/services/sessions/unsaved-context.js';
 import { switchCoordinator, type SwitchResult } from '@/services/sessions/coordinator-switch.js';
 import type { SwitchTarget } from '@/services/sessions/coordinator-switch-state.js';
 import { changeCoordinatorProfile } from '@/services/sessions/coordinator-profile-change.js';
@@ -52,7 +55,7 @@ import { unfinishedSwitchRefusal } from '@/services/sessions/coordinator-switch-
 import type { ProjectOpenThread } from '@/types/project-state.js';
 import { persistCoordinatorImages } from '@/services/sessions/coordinator-attachments.js';
 import { AttachedFileError, saveLargeAttachedFiles } from '@/services/sessions/large-attached-files.js';
-import { parseAttachmentBlocks } from '@/harness/attachment-blocks.js';
+import { commandStartExtra, parseAttachmentBlocks } from '@/harness/attachment-blocks.js';
 import { SERVER_NOTE_PREFIX, type WorkerStartedData } from '@/types/worker-events.js';
 
 /** Save large attached files, turning a missing upload into a request error. */
@@ -195,6 +198,8 @@ export function registerUnifiedConversationLifecycleRoutes(
        * words (types/session-origin.ts). With an origin, `message` may be empty.
        */
       origin?: unknown;
+      /** Set by `lattice session new`, whose message another agent may have written. */
+      fromCli?: boolean;
       /** Have somebody who has not done work like this before (familiar-faces.ts), as a second opinion needs. */
       somebodyNew?: boolean;
       /** The id of something kept from earlier work that this is like, for whoever kept it to come. */
@@ -398,6 +403,9 @@ export function registerUnifiedConversationLifecycleRoutes(
         ensureHooksBeforeSpawn();
       }
 
+      // Asked before this one has a row. One an agent starts from the command line is nobody's first.
+      const first = !parentConversation && !body.fromCli && provider !== 'inkling' && !conversationService.hasStarted();
+
       // Create conversation record FIRST — harness resolvers need it to exist.
       // Segment starts with a pending- placeholder; the real provider session ID
       // arrives via run:ready and is written by the event persistence handler.
@@ -451,7 +459,8 @@ export function registerUnifiedConversationLifecycleRoutes(
               // A local model re-reads every token: one line of orientation, not the full session guide.
               ? withSessionOrigin(INKLING_SESSION_PREAMBLE, origin)
               : withSessionOrigin(buildSessionPreamble(latticeCli(), conversationId, readsImages), origin);
-        const prompt = withLastSection(opening, brings?.text) + (message ?? '');
+        const guided = first ? withLastSection(opening, firstConversationGuidance({ project: body.coordinator === true })) : opening;
+        const prompt = withLastSection(guided, brings?.text) + (message ?? '');
 
         // Prime conversation metadata
         await sessionInfoService.updateSessionInfo(conversationId, {
@@ -497,6 +506,8 @@ export function registerUnifiedConversationLifecycleRoutes(
             provider,
             workspace: workspace || 'main',
             ...(provider === 'codex' ? {
+              // The brief or first message can ask for a skill, not the preamble in front of it.
+              [SKILL_REQUESTS_EXTRA_KEY]: skillsAskedFor([message ?? '']),
               model: model ?? DEFAULT_CODEX_MODEL,
               reasoningEffort,
               goalObjective: body.goalObjective,
@@ -519,6 +530,8 @@ export function registerUnifiedConversationLifecycleRoutes(
             // them. Same array reference, so no payload duplication.
             ...(hasAttachments ? { attachments: initialContent } : {}),
             ...(pastes.length > 0 ? { [PASTES_EXTRA_KEY]: pastes } : {}),
+            // Only the user's own first message runs as a command, as in a send.
+            ...(parentConversation || body.fromCli ? {} : commandStartExtra(message, prompt.length - (message ?? '').length)),
           },
         });
       } catch (error) {
@@ -727,7 +740,8 @@ export function registerUnifiedConversationLifecycleRoutes(
       // gets. Never fatal — the message goes either way.
       let resumeOrientation = '';
       try {
-        resumeOrientation = buildProjectOrientation(conversationId, latticeCli(), { resumed: true })
+        resumeOrientation = buildUnsavedContextNote(conversationId, latticeCli())
+          + buildProjectOrientation(conversationId, latticeCli(), { resumed: true })
           + buildWorkerDriftNote(conversationId, latticeCli());
       } catch (err) {
         logger.warn('[CONV] Project orientation skipped on resume', {
@@ -750,6 +764,7 @@ export function registerUnifiedConversationLifecycleRoutes(
           provider: latestSegment.provider,
           workspace: conversation.workspace,
           ...(latestSegment.provider === 'codex' ? {
+            [SKILL_REQUESTS_EXTRA_KEY]: skillsAskedFor([message ?? '']),
             model: resumeModel,
             ...(knownResumeEffort ? { reasoningEffort: knownResumeEffort } : {}),
           } : {}),
@@ -758,6 +773,7 @@ export function registerUnifiedConversationLifecycleRoutes(
           } : {}),
           initialContent,
           ...(hasAttachments ? { attachments: initialContent } : {}),
+          ...commandStartExtra(message, resumeOrientation.length),
         },
       });
 

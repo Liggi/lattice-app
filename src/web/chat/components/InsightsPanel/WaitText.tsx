@@ -20,7 +20,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/web/chat/components/u
 import type { SessionReference, WorkerCardState } from '@/types/worker-events';
 
 export interface WaitTextContext {
-  workers: Pick<WorkerCardState, 'worker' | 'task' | 'archived'>[];
+  workers: readonly Pick<WorkerCardState, 'worker' | 'task' | 'archived'>[];
   coordinatorId?: string;
   /** Names for the other sessions the waits mention, from `GET /workers`. */
   references?: Record<string, SessionReference>;

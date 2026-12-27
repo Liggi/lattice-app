@@ -145,7 +145,7 @@ export function LatticeLogo({ size = 100, colorScheme = 'gradient', interactive 
       viewBox="0 0 100 100"
       onMouseMove={handleMouseMove}
       onMouseLeave={handleMouseLeave}
-      className={className}
+      className={`lattice-mark ${className ?? ''}`}
     >
       <defs>
         {/* Glow filters for each color */}

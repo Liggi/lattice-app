@@ -6,6 +6,8 @@ import { noteBoxFraction, type AgentImageNote } from '@/utils/gallery-block';
 import { NoteMarks, NotesList, type Mark } from './NoteMarks';
 import type { ImageBox } from '../../utils/annotations-format';
 import { imagePath, useImageNotes } from './image-notes-context';
+import { clampAxis, fitImage, PAD, type Point, type Size, type View } from './viewer-geometry';
+import { Overview, ZoomBar, ZOOM_STEP } from './ViewerControls';
 import {
   ANNOTATION_BUTTON_BASE,
   ANNOTATION_BUTTON_GHOST,
@@ -13,12 +15,16 @@ import {
   ANNOTATION_PANEL,
 } from '../MessageAnnotations/annotation-styles';
 
-const MAX_SCALE = 6;
 const TAP_SLOP = 6;
+/** The longest gap between the taps of a double tap, in ms. */
+const DOUBLE_TAP = 300;
 const SWIPE_MIN = 60;
-const PAD = 12;
-/** Fit to width, and scroll, when fitting the whole image would show it under this share of that width. */
-const TALL_RATIO = 0.6;
+/** The window width up to which the viewer is laid out for a phone. */
+const PHONE_BELOW = 640;
+/** A window this short is a phone on its side, where a whole screenshot would be too small to read. */
+const SHORT_BELOW = 500;
+/** From this window width the zoom controls and the caption both fit in the bar; with the Outputs viewer's extra buttons it takes more. */
+const ZOOM_IN_BAR_FROM = { plain: 1000, withActions: 1280 };
 /** A drawn box smaller than this on screen, in px, is taken as a slip. */
 const MIN_BOX = 10;
 
@@ -47,11 +53,6 @@ function readItem(a: HTMLElement): ViewerImage {
   }
   return item;
 }
-
-type Size = { w: number; h: number };
-type Point = { x: number; y: number };
-/** The image's top-left corner in the stage, and its scale over the fitted size. */
-type View = { s: number; x: number; y: number };
 
 type Series = { items: ViewerImage[]; index: number; messageId?: string };
 
@@ -113,27 +114,13 @@ export function ViewableImage({ src, alt, children, className, notes, size }: {
   );
 }
 
-/** The image's size before zooming: the whole image, or its full width when that would leave it too small to read. */
-function fittedSize(natural: Size, stage: Size): { size: Size; tall: boolean } {
-  const room = { w: Math.max(1, stage.w - 2 * PAD), h: Math.max(1, stage.h - 2 * PAD) };
-  const byWidth = Math.min(1, room.w / natural.w);
-  const whole = Math.min(byWidth, room.h / natural.h);
-  const tall = whole < byWidth * TALL_RATIO;
-  const k = tall ? byWidth : whole;
-  return { size: { w: natural.w * k, h: natural.h * k }, tall };
-}
-
-/** Centres (or, with `top`, top-aligns) an axis the image fits on; otherwise keeps the image's edges from leaving the stage's. */
-function clampAxis(pos: number, length: number, room: number, top = false): number {
-  if (length <= room - 2 * PAD) return top ? PAD : (room - length) / 2;
-  return Math.min(PAD, Math.max(room - PAD - length, pos));
-}
-
 /**
- * Images opened over the whole window, one at a time: fitted to the screen
- * (a tall one to its width, scrolled), zoomed by pinching, Ctrl-wheel or a
- * double tap, panned by dragging. More than one image adds a position, a
- * thumbnail strip, Previous and Next, the arrow keys and a sideways swipe.
+ * Images opened over the whole window, one at a time: whole on a wide screen
+ * (a long one at its full width, scrolled), and on a phone at a size to read,
+ * with an overview to move around a wide one (viewer-geometry.ts). Zoomed with
+ * the slider, by pinching, Ctrl-wheel or a double tap; moved by dragging or
+ * scrolling. More than one image adds a position, a thumbnail strip, Previous
+ * and Next, the arrow keys and a sideways swipe.
  * The app's viewport turns off browser pinch-zoom, so the zoom is done here.
  * Closes on the Close button, Escape, or a tap outside the image.
  *
@@ -156,8 +143,11 @@ export function ImageViewer({ items, start = 0, messageId, onClose, actions }: {
 
   const stage = useRef<HTMLDivElement>(null);
   const [stageSize, setStageSize] = useState<Size | null>(null);
+  const [{ w: windowW, h: windowH }, setWindowSize] = useState<Size>(() => ({ w: window.innerWidth, h: window.innerHeight }));
+  const phone = windowW < PHONE_BELOW;
+  const small = phone || windowH < SHORT_BELOW;
   const [natural, setNatural] = useState<(Size & { src: string }) | null>(null);
-  const fit = natural?.src === item.src && stageSize ? fittedSize(natural, stageSize) : null;
+  const fit = natural?.src === item.src && stageSize ? fitImage(natural, stageSize, { small, phone }) : null;
   const fitRef = useRef(fit);
   fitRef.current = fit;
   const stageRef = useRef(stageSize);
@@ -167,8 +157,7 @@ export function ImageViewer({ items, start = 0, messageId, onClose, actions }: {
     const f = fitRef.current;
     const st = stageRef.current;
     if (!f || !st) return v;
-    // On a phone the image sits under the header, with the notes list below it.
-    return { s: v.s, x: clampAxis(v.x, f.size.w * v.s, st.w), y: clampAxis(v.y, f.size.h * v.s, st.h, st.w < 640) };
+    return { s: v.s, x: clampAxis(v.x, f.size.w * v.s, st.w), y: clampAxis(v.y, f.size.h * v.s, st.h) };
   }, []);
 
   const [view, setView] = useState<View>({ s: 1, x: 0, y: 0 });
@@ -180,6 +169,10 @@ export function ImageViewer({ items, start = 0, messageId, onClose, actions }: {
   const pointers = useRef(new Map<number, Point>());
   const gesture = useRef<{ view: View; mid: Point; dist: number; moved: boolean; onImage: boolean; axis: 'x' | 'y' | null } | null>(null);
   const lastTap = useRef(0);
+  const openedAt = useRef(0);
+  useEffect(() => { openedAt.current = Date.now(); }, []);
+  /** The part of the image the zoom controls keep in the middle: the one last chosen, or what was there when they were first used. */
+  const focus = useRef<Point | null>(null);
 
   const notesApi = useImageNotes();
   const canNote = !!notesApi && !!messageId;
@@ -212,6 +205,7 @@ export function ImageViewer({ items, start = 0, messageId, onClose, actions }: {
         return;
       }
       if (e.key === 'Escape') onClose();
+      else if (e.target instanceof HTMLInputElement) return; // the zoom slider's own keys
       else if (e.key === 'ArrowLeft') go(-1);
       else if (e.key === 'ArrowRight') go(1);
     };
@@ -226,18 +220,17 @@ export function ImageViewer({ items, start = 0, messageId, onClose, actions }: {
 
   useLayoutEffect(() => {
     const el = stage.current!;
-    // A resize keeps the zoom but places the image again: the notes list arriving under it shrinks the stage.
     const measure = () => {
       const size = { w: el.clientWidth, h: el.clientHeight };
-      stageRef.current = size;
-      setStageSize(size);
-      setView((v) => clampView(v));
+      setStageSize((was) => (was?.w === size.w && was.h === size.h ? was : size));
+      setWindowSize((was) => (was.w === window.innerWidth && was.h === window.innerHeight ? was : { w: window.innerWidth, h: window.innerHeight }));
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [clampView]);
+    // The overview takes its space from the stage, measured again before the image is first painted.
+  }, [fit?.wide]);
 
   // Neighbours load ahead so paging is instant; a half-written note belongs to the image it was on.
   useEffect(() => {
@@ -248,12 +241,35 @@ export function ImageViewer({ items, start = 0, messageId, onClose, actions }: {
     }
   }, [index, items]);
 
-  // Back to fitted, at the top, whenever the image or the stage changes.
-  const fitKey = fit ? `${item.src}@${fit.size.w}x${fit.size.h}` : '';
+  /** Puts a point of the image, as fractions of it, in the middle of the stage, as far as its edges allow. */
+  const centredOn = useCallback((at: Point, s: number): View => {
+    const f = fitRef.current!;
+    const st = stageRef.current!;
+    return clampView({ s, x: st.w / 2 - at.x * f.size.w * s, y: st.h / 2 - at.y * f.size.h * s });
+  }, [clampView]);
+
+  // An image opens from its top. When the stage changes size under it (the notes list arriving, a turned phone),
+  // one that has been moved or zoomed keeps its size and what was in the middle.
+  const placed = useRef<{ src: string; fit: Size; stage: Size; opened: View } | null>(null);
+  const placeKey = fit && stageSize ? `${item.src}@${fit.size.w}x${fit.size.h}@${stageSize.w}x${stageSize.h}` : '';
   useLayoutEffect(() => {
-    if (!fitKey) return;
-    setView(clampView({ s: 1, x: 0, y: PAD }));
-  }, [fitKey, clampView]);
+    const f = fitRef.current;
+    const st = stageRef.current;
+    if (!placeKey || !f || !st) return;
+    const was = placed.current;
+    const v = viewRef.current;
+    let next: View;
+    if (was?.src === item.src && v !== was.opened) {
+      const middle = { x: (was.stage.w / 2 - v.x) / (was.fit.w * v.s), y: (was.stage.h / 2 - v.y) / (was.fit.h * v.s) };
+      next = centredOn(middle, v.s === 1 ? 1 : Math.min(f.max, Math.max(1, (v.s * was.fit.w) / f.size.w)));
+      placed.current = { ...was, fit: f.size, stage: st };
+    } else {
+      focus.current = null;
+      next = clampView({ s: f.open, x: (st.w - f.size.w * f.open) / 2, y: PAD });
+      placed.current = { src: item.src, fit: f.size, stage: st, opened: next };
+    }
+    setView(next);
+  }, [placeKey, item.src, clampView, centredOn]);
 
   const thumbs = useRef<(HTMLButtonElement | null)[]>([]);
   useEffect(() => {
@@ -276,16 +292,34 @@ export function ImageViewer({ items, start = 0, messageId, onClose, actions }: {
 
   /** Scale to `s`, keeping the content under `from` (at view `v`) under `to`. */
   const zoomed = useCallback((v: View, s: number, from: Point, to: Point): View => {
-    const next = Math.min(MAX_SCALE, Math.max(1, s));
+    const next = Math.min(fitRef.current?.max ?? 1, Math.max(1, s));
     const k = next / v.s;
     return clampView({ s: next <= 1.01 ? 1 : next, x: to.x - k * (from.x - v.x), y: to.y - k * (from.y - v.y) });
   }, [clampView]);
 
-  /** Whether a drag moves the image: it is zoomed, or taller than the stage. */
-  const pans = (v: View) => {
+  /** Whether the image runs past the stage's sides, and past its top or bottom. */
+  const past = (v: View) => {
     const f = fitRef.current;
     const st = stageRef.current;
-    return !!f && !!st && (v.s > 1 || f.size.h > st.h - 2 * PAD);
+    if (!f || !st) return { x: false, y: false };
+    return { x: f.size.w * v.s > st.w + 0.5, y: f.size.h * v.s > st.h + 0.5 };
+  };
+  const pans = (v: View) => past(v).x || past(v).y;
+
+  /** The zoom controls: scales around what is in the middle, and stays on it from one press or drag to the next. */
+  const scaleTo = (s: number) => {
+    const f = fitRef.current;
+    const st = stageRef.current;
+    if (!f || !st) return;
+    const v = viewRef.current;
+    focus.current ??= { x: (st.w / 2 - v.x) / (f.size.w * v.s), y: (st.h / 2 - v.y) / (f.size.h * v.s) };
+    const next = Math.min(f.max, Math.max(1, s));
+    setView(centredOn(focus.current, next <= 1.01 ? 1 : next));
+  };
+  const fitWhole = () => {
+    if (!fitRef.current) return;
+    focus.current = null;
+    setView(clampView({ s: 1, x: 0, y: PAD }));
   };
 
   const startGesture = (onImage: boolean) => {
@@ -320,6 +354,7 @@ export function ImageViewer({ items, start = 0, messageId, onClose, actions }: {
       const mid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
       const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
       g.moved = true;
+      focus.current = null;
       setSwipe(0);
       setView(zoomed(g.view, g.view.s * (dist / g.dist), g.mid, mid));
       return;
@@ -332,8 +367,11 @@ export function ImageViewer({ items, start = 0, messageId, onClose, actions }: {
     }
     if (!g.moved) return;
     if (drawingRef.current) { setDrawing({ from: drawingRef.current.from, to: toImage(pts[0]) }); return; }
-    if (count > 1 && g.view.s === 1 && g.axis === 'x') setSwipe(dx);
-    else if (pans(g.view)) setView(clampView({ ...g.view, x: g.view.x + dx, y: g.view.y + dy }));
+    if (count > 1 && !past(g.view).x && g.axis === 'x') setSwipe(dx);
+    else if (pans(g.view)) {
+      focus.current = null;
+      setView(clampView({ ...g.view, x: g.view.x + dx, y: g.view.y + dy }));
+    }
   };
 
   const onPointerUp = (e: React.PointerEvent) => {
@@ -363,27 +401,67 @@ export function ImageViewer({ items, start = 0, messageId, onClose, actions }: {
     if (tapped) { setPinned((p) => (p === tapped ? null : tapped)); return; }
     if (pinned) { setPinned(null); return; }
     const now = Date.now();
-    if (g.onImage && now - lastTap.current < 300) {
+    if (g.onImage && now - lastTap.current < DOUBLE_TAP) {
       lastTap.current = 0;
+      const f = fitRef.current;
+      if (!f) return;
+      // Closer on the first, back to how it opened on the next.
+      const s = viewRef.current.s > f.open * 1.01 ? f.open : f.near;
       const at = local(e);
-      setView((v) => (v.s > 1 ? zoomed(v, 1, at, at) : zoomed(v, 2.5, at, at)));
+      // Where a screen is small, the part tapped comes to the middle of it; a mouse keeps it under the pointer.
+      focus.current = small ? toImage(at) : null;
+      setView((v) => (focus.current ? centredOn(focus.current, s) : zoomed(v, s, at, at)));
       return;
     }
     lastTap.current = now;
-    if (!g.onImage && viewRef.current.s === 1 && !draftRef.current) onClose();
+    // The second of two quick taps on a picture in the chat lands here, and is not one to close it.
+    if (now - openedAt.current < DOUBLE_TAP) return;
+    if (!g.onImage && viewRef.current.s <= (fitRef.current?.open ?? 1) && !draftRef.current) onClose();
   };
 
-  const onWheel = (e: React.WheelEvent) => {
-    if (fitRef.current?.tall && !e.ctrlKey) {
-      setView((v) => clampView({ ...v, x: v.x - e.deltaX, y: v.y - e.deltaY }));
-      return;
-    }
-    const at = local(e);
-    setView((v) => zoomed(v, v.s * Math.exp(-e.deltaY * 0.002), at, at));
-  };
+  // Scrolling moves the image; Ctrl or Cmd with the wheel, or a trackpad pinch, zooms it. Chrome sends a trackpad pinch
+  // as a Ctrl-wheel and Safari as gesture events. They are listened for here because React's own wheel listener
+  // cannot stop the browser from zooming the whole page as well.
+  useEffect(() => {
+    const el = stage.current!;
+    const at = (e: MouseEvent): Point => {
+      const r = el.getBoundingClientRect();
+      return { x: e.clientX - r.left, y: e.clientY - r.top };
+    };
+    const onWheel = (e: WheelEvent) => {
+      if ((e.target as HTMLElement).closest('[data-image-note-editor]')) return;
+      e.preventDefault();
+      focus.current = null;
+      if (!e.ctrlKey && !e.metaKey) {
+        setView((v) => clampView({ ...v, x: v.x - e.deltaX, y: v.y - e.deltaY }));
+        return;
+      }
+      // Follows the fingers on a trackpad; one notch of a mouse wheel is no more than a press of Zoom in.
+      const step = Math.min(ZOOM_STEP, Math.max(1 / ZOOM_STEP, Math.exp(-e.deltaY / 100)));
+      const p = at(e);
+      setView((v) => zoomed(v, v.s * step, p, p));
+    };
+    let pinch: { view: View; at: Point } | null = null;
+    const onGesture = (event: Event) => {
+      event.preventDefault();
+      // On an iPhone the same pinch arrives as two pointers, which are followed already.
+      if (pointers.current.size > 0) { pinch = null; return; }
+      const e = event as MouseEvent & { scale: number };
+      if (e.type === 'gesturestart') { pinch = { view: viewRef.current, at: at(e) }; focus.current = null; return; }
+      if (pinch) setView(zoomed(pinch.view, pinch.view.s * e.scale, pinch.at, pinch.at));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    el.addEventListener('gesturestart', onGesture);
+    el.addEventListener('gesturechange', onGesture);
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('gesturestart', onGesture);
+      el.removeEventListener('gesturechange', onGesture);
+    };
+  }, [clampView, zoomed]);
 
   /** Whether the image runs on past the top or bottom of the stage, shown as a fade on that edge. */
-  const more = fit && stageSize
+  const more = fit && stageSize && !fit.wide
     ? { up: view.y < 0, down: view.y + fit.size.h * view.s > stageSize.h }
     : { up: false, down: false };
 
@@ -411,16 +489,11 @@ export function ImageViewer({ items, start = 0, messageId, onClose, actions }: {
     right: view.x + (b.x + b.w) * fit.size.w * view.s,
     bottom: view.y + (b.y + b.h) * fit.size.h * view.s,
   };
-  const narrow = (stageSize?.w ?? 0) < 640;
-  // On a phone the stage is no taller than the image fitted to its width, so the notes follow straight under it.
-  const phoneStageH = narrow && stageSize && natural?.src === item.src
-    ? natural.h * Math.min(1, (stageSize.w - 2 * PAD) / natural.w) + 2 * PAD
-    : undefined;
   const EDITOR_W = 300;
   const EDITOR_H = 150;
   const editorAt = (() => {
     const r = draft && onStage(draft.box);
-    if (!r || !stageSize || narrow) return null;
+    if (!r || !stageSize || phone) return null;
     const below = r.bottom + 8 + EDITOR_H <= stageSize.h - PAD;
     return {
       left: Math.min(Math.max(PAD, r.left), stageSize.w - EDITOR_W - PAD),
@@ -452,10 +525,11 @@ export function ImageViewer({ items, start = 0, messageId, onClose, actions }: {
     const mine = boxes.find((n) => n.id === key);
     if (mine?.image && canNote) { setDraft({ box: mine.image.box, noteId: mine.id, text: mine.note }); return; }
     setPinned((p) => (p === key ? null : key));
-    // A picked note's box comes into view when it is off the stage, as on a tall page.
+    // A picked note's box comes into view when it is off the stage, as on a long page or an enlarged image.
     const r = marks.find((m) => m.key === key)?.rect;
-    if (r && stageSize && (r.top < 0 || r.bottom > stageSize.h)) {
-      setView((v) => clampView({ ...v, y: v.y + stageSize.h / 2 - (r.top + r.bottom) / 2 }));
+    if (r && stageSize && (r.top < 0 || r.bottom > stageSize.h || r.left < 0 || r.right > stageSize.w)) {
+      focus.current = toImage({ x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 });
+      setView(centredOn(focus.current, view.s));
     }
   };
   // A tapped box brings its entry into view in the list.
@@ -465,6 +539,13 @@ export function ImageViewer({ items, start = 0, messageId, onClose, actions }: {
   const shownBox = drawing ? boxOf(drawing.from, drawing.to) : draft && !draft.noteId ? draft.box : null;
 
   const navButton = 'grid h-11 w-11 shrink-0 place-items-center rounded-full text-fg hover:bg-white/10 disabled:opacity-30 disabled:hover:bg-transparent';
+
+  const zoomInBar = windowW >= (actions ? ZOOM_IN_BAR_FROM.withActions : ZOOM_IN_BAR_FROM.plain);
+  // A phone has no height to spare, so with two images Previous and Next join the zoom controls and there is no strip.
+  const pagingInZoom = phone && count === 2;
+  const zoomBar = (
+    <ZoomBar scale={view.s} max={fit?.max ?? 1} onScale={scaleTo} onFit={fitWhole} paging={pagingInZoom ? { index, count, go } : undefined} />
+  );
 
   return createPortal(
     <div
@@ -483,73 +564,78 @@ export function ImageViewer({ items, start = 0, messageId, onClose, actions }: {
             {index + 1} of {count}
           </span>
         )}
-        <p data-image-viewer-caption className={`min-w-0 flex-1 py-[11px] text-[14px] font-medium sm:text-[15px] leading-snug text-fg ${count > 1 ? '' : 'pl-2'} ${actions ? 'max-sm:order-2 max-sm:pt-0 max-sm:pl-2' : ''}`}>
+        <p data-image-viewer-caption className={`min-w-0 flex-1 text-balance py-[11px] text-[14px] font-medium sm:text-[15px] leading-snug text-fg ${count > 1 ? '' : 'pl-2'} ${actions ? 'max-sm:order-2 max-sm:pt-0 max-sm:pl-2' : ''}`}>
           {item.alt}
         </p>
-        {anyNotes && (
+        {zoomInBar && zoomBar}
+        {/* As wide as the caption's side, which keeps the zoom controls in the middle. On a phone the buttons are the bar's own. */}
+        <div className="contents sm:flex sm:flex-1 sm:basis-0 sm:items-start sm:justify-end sm:gap-3 sm:whitespace-nowrap">
+          {anyNotes && (
+            <button
+              type="button"
+              data-image-viewer-notes-toggle
+              aria-pressed={shown}
+              aria-label={shown ? 'Hide notes' : 'Show notes'}
+              title={shown ? 'Hide notes' : 'Show notes'}
+              onClick={() => { setShown(!shown); setPinned(null); if (shown) { setMarking(false); setDraft(null); } }}
+              className="flex h-11 shrink-0 items-center gap-1.5 rounded-md px-3 text-[15px] font-medium text-fg hover:bg-white/10"
+            >
+              {shown ? <Eye size={18} aria-hidden /> : <EyeOff size={18} aria-hidden />}
+              <span className="hidden sm:inline">{shown ? 'Hide notes' : 'Show notes'}</span>
+            </button>
+          )}
+          {canNote && (
+            <button
+              type="button"
+              data-image-viewer-mark
+              aria-pressed={marking}
+              aria-label="Add note"
+              onClick={() => { setMarking((m) => !m); setDraft(null); setShown(true); }}
+              className={`flex h-11 shrink-0 items-center gap-1.5 rounded-md px-3 text-[15px] font-medium hover:bg-white/10 ${marking ? 'bg-white/10 text-accent' : 'text-fg'}`}
+            >
+              <MessageSquarePlus size={18} aria-hidden />
+              <span className="hidden sm:inline">Add note</span>
+            </button>
+          )}
+          {actions?.(index)}
           <button
             type="button"
-            data-image-viewer-notes-toggle
-            aria-pressed={shown}
-            aria-label={shown ? 'Hide notes' : 'Show notes'}
-            title={shown ? 'Hide notes' : 'Show notes'}
-            onClick={() => { setShown(!shown); setPinned(null); if (shown) { setMarking(false); setDraft(null); } }}
+            data-image-viewer-close
+            aria-label="Close"
+            onClick={onClose}
             className="flex h-11 shrink-0 items-center gap-1.5 rounded-md px-3 text-[15px] font-medium text-fg hover:bg-white/10"
           >
-            {shown ? <Eye size={18} aria-hidden /> : <EyeOff size={18} aria-hidden />}
-            <span className="hidden sm:inline">{shown ? 'Hide notes' : 'Show notes'}</span>
+            <X size={18} aria-hidden />
+            <span className="hidden sm:inline">Close</span>
           </button>
-        )}
-        {canNote && (
-          <button
-            type="button"
-            data-image-viewer-mark
-            aria-pressed={marking}
-            aria-label="Add note"
-            onClick={() => { setMarking((m) => !m); setDraft(null); setShown(true); }}
-            className={`flex h-11 shrink-0 items-center gap-1.5 rounded-md px-3 text-[15px] font-medium hover:bg-white/10 ${marking ? 'bg-white/10 text-accent' : 'text-fg'}`}
-          >
-            <MessageSquarePlus size={18} aria-hidden />
-            <span className="hidden sm:inline">Add note</span>
-          </button>
-        )}
-        {actions?.(index)}
-        <button
-          type="button"
-          data-image-viewer-close
-          aria-label="Close"
-          onClick={onClose}
-          className="flex h-11 shrink-0 items-center gap-1.5 rounded-md px-3 text-[15px] font-medium text-fg hover:bg-white/10"
-        >
-          <X size={18} aria-hidden />
-          <span className="hidden sm:inline">Close</span>
-        </button>
+        </div>
       </div>
       {/* The stage, and on a wide screen the notes beside it. */}
-      <div className="flex min-h-0 flex-1" style={{ maxHeight: phoneStageH }}>
+      <div className="flex min-h-0 flex-1">
         <div
           ref={stage}
+          data-image-viewer-stage
           className="relative min-w-0 flex-1 overflow-hidden"
           style={{ touchAction: 'none' }}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
           onPointerCancel={onPointerUp}
-          onWheel={onWheel}
         >
           <div
             className="absolute left-0 top-0"
             style={{
-              width: fit?.size.w,
-              height: fit?.size.h,
+              // Sized rather than scaled, so enlarged text is drawn sharp.
+              width: fit ? fit.size.w * view.s : undefined,
+              height: fit ? fit.size.h * view.s : undefined,
               visibility: fit ? 'visible' : 'hidden',
-              transformOrigin: '0 0',
-              transform: `translate(${view.x + swipe}px, ${view.y}px) scale(${view.s})`,
+              transform: `translate(${view.x + swipe}px, ${view.y}px)`,
               cursor: marking ? 'crosshair' : pans(view) ? 'grab' : 'zoom-in',
             }}
           >
             <img
               key={item.src}
+              data-shown
               src={item.src}
               alt={item.alt}
               draggable={false}
@@ -558,7 +644,7 @@ export function ImageViewer({ items, start = 0, messageId, onClose, actions }: {
             />
           </div>
           {stageSize && (
-            <NoteMarks marks={marks} narrow={narrow} offsetX={swipe} onHover={setHovered} />
+            <NoteMarks marks={marks} narrow={phone} offsetX={swipe} onHover={setHovered} />
           )}
           {fit && shownBox && (() => {
             const r = onStage(shownBox)!;
@@ -579,7 +665,7 @@ export function ImageViewer({ items, start = 0, messageId, onClose, actions }: {
             <form
               data-image-note-editor
               onSubmit={(e) => { e.preventDefault(); saveDraft(); }}
-              className={`absolute z-10 flex flex-col ${ANNOTATION_PANEL} ${narrow ? 'inset-x-2 bottom-2' : ''}`}
+              className={`absolute z-10 flex flex-col ${ANNOTATION_PANEL} ${phone ? 'inset-x-2 bottom-2' : ''}`}
               style={editorAt ? { left: editorAt.left, top: editorAt.top, width: EDITOR_W } : undefined}
             >
               <textarea
@@ -606,15 +692,19 @@ export function ImageViewer({ items, start = 0, messageId, onClose, actions }: {
           {more.up && <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-8 bg-gradient-to-b from-black/70 to-transparent" />}
           {more.down && <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-black/70 to-transparent" />}
         </div>
-        {!narrow && listNotes.length > 0 && (
+        {!phone && listNotes.length > 0 && (
           <NotesList notes={listNotes} narrow={false} activeKey={lit} onHover={setHovered} onPick={pick} />
         )}
       </div>
-      {narrow && listNotes.length > 0 && (
+      {phone && listNotes.length > 0 && (
         <NotesList notes={listNotes} narrow activeKey={lit} onHover={setHovered} onPick={pick} />
       )}
-      {count > 1 && (
-        <div data-image-viewer-strip className="mt-auto flex justify-center px-1 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-2">
+      {fit?.wide && stageSize && (
+        <Overview src={item.src} image={fit.size} view={view} stage={stageSize} onMove={(to) => { focus.current = to; setView(centredOn(to, view.s)); }} />
+      )}
+      {!zoomInBar && <div className={`pt-1 ${count > 1 && !pagingInZoom ? '' : 'pb-[max(0.5rem,env(safe-area-inset-bottom))]'}`}>{zoomBar}</div>}
+      {count > 1 && !pagingInZoom && (
+        <div data-image-viewer-strip className="flex justify-center px-1 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-2">
           <div className="flex min-w-0 max-w-full items-center gap-1 sm:gap-2">
             <button type="button" aria-label="Previous image" data-image-viewer-prev className={navButton} disabled={index === 0} onClick={() => go(-1)}>
               <ChevronLeft size={22} aria-hidden />

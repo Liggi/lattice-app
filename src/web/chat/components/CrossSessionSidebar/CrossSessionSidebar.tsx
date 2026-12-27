@@ -2,16 +2,16 @@
 import React, { type JSX, useCallback, useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { ErrorBoundary } from '../ErrorBoundary';
+import { Contained, ErrorBoundary } from '../ErrorBoundary';
 import {
   Activity,
   PanelLeft,
   Plus,
   ChevronDown, ChevronRight,
   Crosshair,
+  Bell,
   Ellipsis,
   House,
-  Inbox,
   Moon,
   Search,
   Settings,
@@ -20,12 +20,11 @@ import {
 import { useCommandPalette } from '../CommandPalette/CommandPalette';
 import { useAnnotate } from '../Annotations/AnnotationsProvider';
 import { isApplePlatform, Kbd } from '../shared/StateGlyph';
-import { useFeedbackInboxUnread, useFeedbackStatus } from '../../hooks/useFeedback';
-import { useInboxFeed } from '../../hooks/useInboxFeed';
-import { useJobsFeed } from '../../hooks/useJobsFeed';
+import { useNotifications, type TrayName } from '../Notifications/NotificationsProvider';
+import { PlanUsageControl } from '../ConversationHeader/PlanUsageControl';
 import { SessionCard } from '../shared/SessionCard';
-import { PluginBadgeWatcher, PluginSidebarLinks } from '../../plugins/PluginSidebarLinks';
-import { NavIcon, navRingClass, NavTabCount, type NavBadgeTone } from '../shared/NavCount';
+import { PluginSidebarLinks } from '../../plugins/PluginSidebarLinks';
+import { NavIcon, navRingClass, type NavBadgeTone } from '../shared/NavCount';
 import { pluginPagePath, usePlugins } from '../../plugins/PluginsContext';
 import { partitionPluginLinks } from '../../plugins/plugin-sidebar-placement';
 import { LatticeLogo } from '../shared/LatticeLogo';
@@ -132,7 +131,7 @@ function SleepingGroup({
       <button
         onClick={onToggle}
         aria-expanded={!isCollapsed}
-        className="nav-row flex w-full items-center gap-2.5 px-2 py-1 rounded-sm text-[11.5px] text-fg-3/70 hover:text-fg-2 hover:bg-surface-2 cursor-pointer"
+        className="nav-row sleeping-row flex w-full items-center gap-2.5 px-2 py-1 rounded-sm text-[11.5px] text-fg-3/70 hover:text-fg-2 hover:bg-surface-2 cursor-pointer"
       >
         <span className="flex w-7 shrink-0 justify-center"><Moon size={13} strokeWidth={1.75} /></span>
         <span>Sleeping</span>
@@ -158,12 +157,25 @@ function NavRow({ icon: Icon, label, count = 0, tone = 'activity', active = fals
     >
       <span className="flex w-7 shrink-0 justify-center">
         <NavIcon n={count} tone={tone}>
-          <Icon size={16} className={waiting ? 'text-[#d6d3d1]' : active ? 'text-fg-2' : 'nav-row-dim text-fg-3'} />
+          <Icon size={16} className={waiting ? 'text-[var(--color-fg-strong)]' : active ? 'text-fg-2' : 'nav-row-dim text-fg-3'} />
         </NavIcon>
       </span>
       <span className={`flex-1 text-left ${waiting ? 'text-fg font-medium' : ''}`}>{label}</span>
       {trailing}
     </button>
+  );
+}
+
+/** One of the two buttons beside the wordmark; each opens over the page rather than leaving it. */
+function TrayOpener({ name, label, children }: { name: TrayName; label: string; children: React.ReactNode }): JSX.Element {
+  const { open, show, close } = useNotifications();
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button type="button" aria-label={label} aria-pressed={open === name} data-testid={`open-${name}`} onClick={() => (open === name ? close() : show(name))}>{children}</button>
+      </TooltipTrigger>
+      <TooltipContent>{name === 'jobs' ? 'All jobs' : 'Notifications'}</TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -193,31 +205,17 @@ function CrossSessionSidebarContent({
   const location = useLocation();
   const { links: pluginLinks } = usePlugins();
   const pluginSections = useMemo(() => partitionPluginLinks(pluginLinks), [pluginLinks]);
-  const [inboxPluginCounts, setInboxPluginCounts] = useState<Record<string, number>>({});
-  const handleInboxPluginCount = useCallback((id: string, count: number) => {
-    setInboxPluginCounts((prev) => (prev[id] === count ? prev : { ...prev, [id]: count }));
-  }, []);
-  const onInboxPage = location.pathname === '/inbox'
-    || location.pathname === '/feedback'
-    || pluginSections.inbox.some((link) => location.pathname === pluginPagePath(link.pluginId, link.path));
+  // What used to sit under Inbox: the notifications list what each has, so its row carries no count.
+  const underMore = useMemo(
+    () => [...pluginSections.inbox.map((link) => ({ ...link, useBadge: undefined })), ...pluginSections.more],
+    [pluginSections]
+  );
   const onHomePage = location.pathname === '/';
   const pixels = usePixels();
-  const onRunningPage = location.pathname === '/running' || location.pathname === '/lab/running';
-  const onMorePage = onRunningPage || pluginSections.more.some((link) => location.pathname === pluginPagePath(link.pluginId, link.path));
+  const onMorePage = underMore.some((link) => location.pathname === pluginPagePath(link.pluginId, link.path));
   const onSettingsPage = location.pathname.startsWith('/settings');
   const openSettings = useOpenSettings();
-  const { data: inboxFeed } = useInboxFeed();
-  const { data: jobsFeed } = useJobsFeed({ active: false });
-  // How many jobs run now, plainly: a stall or failure is its agent's to deal with, not an alarm here.
-  const runningActive = jobsFeed?.activeCount ?? 0;
-  const inboxPriority = inboxFeed?.priorityCount ?? 0;
-  const feedbackInbox = useFeedbackStatus()?.inbox === true;
-  const feedbackUnread = useFeedbackInboxUnread(feedbackInbox);
-  const inboxPluginTotal = useMemo(
-    () => Object.values(inboxPluginCounts).reduce((sum, n) => sum + n, 0),
-    [inboxPluginCounts]
-  );
-  const inboxTotal = inboxPriority + (feedbackUnread ?? 0) + inboxPluginTotal;
+  const notifications = useNotifications();
   const queryClient = useQueryClient();
   const palette = useCommandPalette();
   const annotate = useAnnotate();
@@ -258,7 +256,6 @@ function CrossSessionSidebarContent({
   const experimentalCollapsed = collapsed.experimental ?? true;
   const moreOpen = !(collapsed.more ?? true);
   const MoreChevron = moreOpen ? ChevronDown : ChevronRight;
-  const runningInMore = !moreOpen && runningActive ? `${runningActive} ${runningActive === 1 ? 'job' : 'jobs'} running` : undefined;
   const archivedCollapsed = collapsed.archived ?? true;
   const { archivedSessions, isLoading: archivedLoading } = useArchivedSidebarSessions({
     enabled: isOpen && !archivedCollapsed,
@@ -296,11 +293,9 @@ function CrossSessionSidebarContent({
     }
     if (conversationId !== currentSessionId) {
       void navigate(`/c/${conversationId}`);
-      // Auto-close sidebar on narrow screens after selecting a session
-      if (window.innerWidth < 768) {
-        onClose();
-      }
     }
+    // On a phone the sidebar covers the page, so choosing any row, the open one too, gives the page back.
+    if (window.innerWidth < 768) onClose();
   }, [currentSessionId, navigate, onClose]);
 
   const markSessionNameAction = useCallback((conversationId: string, action?: SessionNameAction) => {
@@ -347,6 +342,7 @@ function CrossSessionSidebarContent({
       userSentAt={userSendMarks[conversation.conversationId] ?? null}
       teamStatus={withTeamStatus ? getTeamStatusForSession(conversation.teamName) : undefined}
       isCurrent={conversation.conversationId === currentSessionId}
+      isAsking={notifications.isAsking(conversation.conversationId)}
       onClick={() => handleSessionClick(conversation.conversationId)}
       recentActions={recentActions[conversation.conversationId]}
       recentlyCompleted={recentlyCompletedSessions.has(conversation.conversationId)}
@@ -378,6 +374,15 @@ function CrossSessionSidebarContent({
           <LatticeLogo size={28} interactive={true} colorScheme="gradient" />
           <span className="wordmark text-[15px] text-white">lattice</span>
         </span>
+        <span className="flex items-center gap-1">
+        <span className="tray-openers">
+          <TrayOpener name="notifications" label={notifications.waiting ? `Notifications, ${notifications.waiting} waiting` : 'Notifications'}>
+            <NavIcon n={notifications.waiting} tone="attention"><Bell size={17} /></NavIcon>
+          </TrayOpener>
+          <TrayOpener name="jobs" label={notifications.running ? `All jobs, ${notifications.running} running` : 'All jobs'}>
+            <Activity size={18} />
+          </TrayOpener>
+        </span>
         <Tooltip>
           <TooltipTrigger asChild>
             <button
@@ -392,15 +397,14 @@ function CrossSessionSidebarContent({
             Close sidebar
           </TooltipContent>
         </Tooltip>
+        </span>
       </div>
 
       {/* Session list */}
       <div ref={setListEl} className="nav-join-host relative flex-1 overflow-y-auto px-3 pt-2 pb-3 flex flex-col gap-5">
         <NavJoin host={listEl} selector="[data-current], [aria-current='page']" name="sidebar" />
-        {/* Home, Search and Inbox sit at the top rail, then plugins that ask to, then the pages visited less often under
-            More. Messages and Feedback consolidate inside Inbox. */}
+        {/* Home and Search sit at the top rail, then plugins that ask to, then the pages visited less often under More. */}
         <div className="flex flex-col gap-px pb-1">
-          <PluginBadgeWatcher links={pluginSections.inbox} onCount={handleInboxPluginCount} />
           {pixels && <NavRow
             icon={House} label="Home" active={onHomePage} data-testid="sidebar-home"
             aria-current={onHomePage ? 'page' : undefined} onClick={() => goTo('/')}
@@ -414,33 +418,16 @@ function CrossSessionSidebarContent({
               </span>
             )}
           />
-          <NavRow
-            icon={Inbox} label="Inbox" count={inboxTotal} tone="attention" active={onInboxPage} data-testid="sidebar-inbox"
-            aria-label={inboxTotal ? `Inbox, ${inboxTotal} waiting` : 'Inbox'}
-            aria-current={onInboxPage ? 'page' : undefined} onClick={() => goTo('/inbox')}
-          />
           <PluginSidebarLinks links={pluginSections.top} onNavigate={closeOnPhone} />
-          {/* Closed, More stands for what is inside it: it says how many jobs are running, and is marked when its page is open. */}
-          <NavRow
+          {underMore.length > 0 && <NavRow
             icon={Ellipsis} label="More" active={!moreOpen && onMorePage} data-testid="sidebar-more"
             data-current={!moreOpen && onMorePage ? '' : undefined}
-            aria-label={runningInMore ? `More, ${runningInMore}` : 'More'} title={runningInMore}
             aria-expanded={moreOpen} aria-controls="sidebar-more" onClick={() => toggleCollapse('more', true)}
-            trailing={(
-              <>
-                {!moreOpen && <NavTabCount n={runningActive} tone="activity" icon={Activity} />}
-                <MoreChevron size={12} className="opacity-60" />
-              </>
-            )}
-          />
+            trailing={<MoreChevron size={12} className="opacity-60" />}
+          />}
           {moreOpen && (
             <div id="sidebar-more" role="group" aria-label="More" className="flex flex-col gap-px pl-3">
-              <NavRow
-                icon={Activity} label="Jobs" count={runningActive} active={onRunningPage} data-testid="sidebar-running"
-                aria-label={runningActive ? `Jobs, ${runningActive} running` : 'Jobs'}
-                aria-current={onRunningPage ? 'page' : undefined} onClick={() => goTo('/running')}
-              />
-              <PluginSidebarLinks links={pluginSections.more} onNavigate={closeOnPhone} />
+              <PluginSidebarLinks links={underMore} onNavigate={closeOnPhone} />
             </div>
           )}
         </div>
@@ -489,7 +476,7 @@ function CrossSessionSidebarContent({
               <TooltipTrigger asChild>
                 <button
                   onClick={() => {
-                    void navigate('/new?provider=claude&mode=bypassPermissions');
+                    void navigate('/new?mode=bypassPermissions');
                     if (window.innerWidth < 768) onClose();
                   }}
                   className="p-0.5 rounded-[4px] text-fg-3 hover:text-fg hover:bg-surface-2 cursor-pointer"
@@ -602,6 +589,8 @@ function CrossSessionSidebarContent({
       {/* Pinned footer: the update notice when there is one, then Settings on the rows' icon column, with Annotate as an icon at the right when screen annotations are on. */}
       <div className="shrink-0 flex flex-col gap-px border-t border-line/70 px-3 pt-2" style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 0.5rem)' }}>
         <UpdateNotice />
+        {/* A phone's header has room for the journal's spending only, and some pages have no header, so all of it is here. */}
+        <div className="px-3 md:hidden"><Contained name="PlanUsage"><PlanUsageControl align="start" /></Contained></div>
         <div className="flex items-center gap-1">
           <button
             type="button"

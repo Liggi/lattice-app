@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Page } from '@playwright/test';
 import type { CharacterItem, PersonBrief } from '@/types/character';
-import { test, expect, type Lattice, type Project, worlds } from './lattice';
+import { goToView, test, expect, type Lattice, type Project, worlds } from './lattice';
 
 const sheet = (page: Page) => page.getByTestId('character-sheet');
 const people = async (lattice: Lattice, project: Project): Promise<Record<string, PersonBrief>> => (await lattice.call<{ people: Record<string, PersonBrief> }>(`/api/conv/${project.coordinator}/workers`, undefined, 'GET')).people;
@@ -56,8 +56,8 @@ for (const world of worlds) {
     await box.click();
     await page.keyboard.type('Half a thou');
     await openSheet(page, 'Place names', drawer);
-    await expect(sheet(page).getByText('First day today')).toBeVisible();
-    await expect(sheet(page).locator('.sheet-work')).toHaveText(['Place names for the mapNow']);
+    await expect(sheet(page).getByText('First met today')).toBeVisible();
+    await expect(sheet(page).locator('.journal-now')).toHaveText(/^Current assignmentPlace names for the mapNow: /);
     await page.keyboard.press('Escape');
     await expect(sheet(page)).toHaveCount(0);
     await expect(box).toHaveText('Half a thou');
@@ -69,7 +69,7 @@ for (const world of worlds) {
     await expect.poll(() => letter.evaluate((it) => it.scrollTop)).toBe(150);
     await page.getByRole('button', { name: `About ${lead}` }).click();
     await expect(sheet(page).getByRole('heading', { name: lead, level: 2 })).toBeVisible();
-    await expect(sheet(page).locator('.sheet-work')).toContainText(['Coast path pocket map']);
+    await expect(sheet(page).locator('.journal-now')).toContainText('Current projectCoast path pocket map');
     // What was being read waits behind it.
     await expect(talk).toBeHidden();
     await page.keyboard.press('Escape');
@@ -90,7 +90,32 @@ for (const world of worlds) {
     await expect(page).toHaveURL(new RegExp(project.workers[0]));
   });
 
-  test(`${world}: work a coordinator did long ago opens where it began`, async ({ page, lattice, project, openProject, isMobile }) => {
+  test(`${world}: Chat on somebody's card is their chat, and the world picked for it is kept`, async ({ page, project, openProject, isMobile }) => {
+    const [worker] = project.workers, saved = (): Promise<string | null> => page.evaluate((id) => localStorage.getItem(`lattice.scene.${id}`), worker);
+    await openProject(project, { world });
+    await page.evaluate((id) => { localStorage.setItem(`lattice.scene.${id}`, '"moon"'); }, worker);
+    const spot = page.locator('.scene-spot[aria-label^="Place names"]'), card = page.locator('.scene-card');
+    if (isMobile) await spot.tap();
+    else {
+      // Pointed at, what they are on is over what they are doing, and Chat can be got to without choosing them.
+      await spot.hover();
+      await expect(card.locator('.person-on > b')).toHaveText('Place names for the map');
+      await expect(card).not.toHaveAttribute('data-pinned');
+      // Choosing them keeps the card that is up, as it is and where it is.
+      const seen = (): Promise<unknown> => card.evaluate((it) => [it.innerHTML, JSON.stringify(it.getBoundingClientRect())]), pointedAt = await seen(), was = await card.elementHandle();
+      await spot.click();
+      await expect(card).toHaveAttribute('data-pinned');
+      expect(await seen()).toEqual(pointedAt);
+      expect(await card.evaluate((it, before) => it === before, was)).toBe(true);
+    }
+    await card.getByRole('button', { name: 'Chat' }).click();
+    await expect(page).toHaveURL(new RegExp(worker));
+    await expect(page.getByTestId('transcript-switch')).toHaveAccessibleName('Back to Moon');
+    await expect(page.getByTestId('scene')).toHaveCount(0);
+    expect(await saved()).toBe('"moon"');
+  });
+
+  test(`${world}: work a coordinator did long ago opens where it began`, async ({ page, lattice, project, openProject }) => {
     test.setTimeout(90_000);
     const say = async (words: string, answer: string): Promise<void> => {
       await lattice.call(`/api/harness/${project.coordinator}/send`, { input: words });
@@ -104,16 +129,54 @@ for (const world of worlds) {
     const lead = (await people(lattice, project))[project.coordinator].name;
     const follow = async (): Promise<void> => {
       await page.getByRole('button', { name: `About ${lead}` }).click();
+      // Still open, so it isn't among what is over.
+      await expect(sheet(page).locator('section').filter({ has: page.getByRole('heading', { name: 'In progress' }) })).toContainText('Ferry times');
       await sheet(page).getByRole('button', { name: 'Ferry times' }).click();
+      await sheet(page).getByRole('button', { name: 'Where it began' }).click();
       await expect(page.getByTestId('message-list').getByText('I will find out why the ferry times disagree.')).toBeInViewport();
     };
     await page.locator('.scene-spot[data-who="0"]').click();
     await follow();
     // And from part-way through what has been read, with the letter as it was left.
     await page.getByText('Is sheet 9 in?').scrollIntoViewIfNeeded();
-    if (isMobile) await page.getByTestId('look-switch-phone').click();
-    else await page.getByTestId('look-switch').getByRole('button', { name: world === 'moon' ? 'Moon' : 'Harbour' }).click();
+    await goToView(page, world === 'moon' ? 'Moon' : 'Harbour');
     await follow();
+  });
+
+  test(`${world}: each assignment has a page of its own, with links to the message that gave it and to the report`, async ({ page, lattice, project, openProject }) => {
+    const [drawer] = project.workers, name = (await people(lattice, project))[drawer].name;
+    const give = (task: string): Promise<unknown> => project.send(drawer, `${task}. The harbour office has the list.`, { task });
+    await project.act(drawer, { say: 'Every name is placed.', end: true });
+    await give('Check the names against the harbour’s list');
+    const found = await learn(lattice, drawer, { kind: 'finding', text: 'The harbour revises its list every March' });
+    await project.act(drawer, { say: `All but two of them match.\n\n${'The harbour’s own signs were read one by one. '.repeat(120)}`, end: true });
+    await give('Choose lettering for the night edition');
+    await project.act(drawer, { say: 'Plain lettering it is.', end: true });
+    await openProject(project, { world });
+    await openSheet(page, 'Choose lettering', name);
+    // Nothing learned from this one yet, so the latest says where it is from.
+    await expect(sheet(page).getByRole('button', { name: /^The harbour revises/ })).toContainText('From Check the names against the harbour’s list');
+    await expect(sheet(page).locator('.journal-job')).toHaveText(['Check the names against the harbour’s list1 finding', 'Place names for the map']);
+    const job = sheet(page).getByRole('button', { name: /^Check the names/ });
+    await job.click();
+    await expect(sheet(page).getByText('Assigned today')).toBeVisible();
+    await sheet(page).getByRole('button', { name: found.text }).click();
+    await expect(sheet(page).getByRole('link', { name: 'View source' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await expect(job).toBeFocused();
+    await job.click();
+    const original = sheet(page).getByRole('link', { name: 'Original assignment' });
+    // Chat removes the target from the address on arrival.
+    const message = new URL((await original.getAttribute('href'))!, page.url()).searchParams.get('message');
+    expect(message).toBeTruthy();
+    await original.click();
+    await expect(page).toHaveURL(new RegExp(drawer));
+    // The message itself, which is above what the chat opens on otherwise.
+    const brief = page.locator(`[data-message-id="${message}"]`);
+    await expect(brief).toBeInViewport();
+    await brief.getByRole('button', { name: /^From/ }).click();
+    await expect(brief).toContainText('Check the names against the harbour’s list. The harbour office has the list.');
   });
 
   test(`${world}: something learned opens with what was said, and is put right, shared, forgotten and put back`, async ({ page, lattice, project, openProject }, info) => {
@@ -121,34 +184,88 @@ for (const world of worlds) {
     expect(names).toMatchObject({ said: SAID, lasting: false, scope: 'project' });
     await openProject(project, { world });
     await openSheet(page, 'Place names', (await people(lattice, project))[drawer].name);
-    await sheet(page).getByRole('button', { name: /^Evening cover/ }).click();
+    // The rest of what the work taught them is on its own page, and back is a page at a time.
+    const more = sheet(page).getByRole('button', { name: '1 more from this work' }), cover = sheet(page).getByRole('button', { name: /^Evening cover/ });
+    await more.click();
+    await cover.click();
     await expect(sheet(page).locator('.sheet-material img')).toBeVisible();
-    // Back is to the sheet, and only then to the picture.
+    await page.keyboard.press('Escape');
+    await expect(cover).toBeFocused();
     await page.keyboard.press('Escape');
     const row = sheet(page).getByRole('button', { name: /^On the first proof/ });
     await row.click();
     await expect(sheet(page).locator('blockquote')).toContainText(SAID);
     // How long it holds and who can read it are apart.
-    const holds = sheet(page).getByLabel('Applies to'), read = sheet(page).getByLabel('Can be read in');
+    const holds = sheet(page).getByLabel('Applies to'), read = sheet(page).getByLabel('Visible in');
     await holds.selectOption('on');
     await expect(sheet(page).getByText('You changed this')).toBeVisible();
     await expect(read).toHaveValue('project');
     await read.selectOption('repo');
-    await expect(sheet(page).getByText('Others read the words at the top')).toBeVisible();
+    await expect(sheet(page).getByText('Other projects can read the note text')).toBeVisible();
     await expect(holds).toHaveValue('on');
-    await sheet(page).getByRole('button', { name: 'Correct' }).click();
+    await sheet(page).getByRole('button', { name: 'Correct note' }).click();
     const field = sheet(page).getByLabel('What it should say');
     await field.fill('Place names have to be readable in dim light');
     await field.press('ControlOrMeta+Enter');
-    await expect(sheet(page).getByRole('heading', { name: 'Place names have to be readable in dim light' })).toBeVisible();
+    await expect(sheet(page).getByText('Place names have to be readable in dim light', { exact: true })).toBeVisible();
     await sheet(page).getByRole('button', { name: 'Forget' }).click();
     await expect(sheet(page).getByText('ForgottenThe conversation it came from still has it')).toBeVisible();
     await sheet(page).getByRole('button', { name: 'Undo' }).click();
     await expect(sheet(page).getByRole('button', { name: /^Place names have to be/ })).toBeVisible();
+    // Nobody else on the server can have it, and the other scene's run may be on the same one.
+    const called = world === 'moon' ? 'Celandine' : 'Marigold';
     await sheet(page).getByRole('button', { name: 'Change name' }).click();
-    await sheet(page).getByLabel('Name').fill('Marigold');
+    await sheet(page).getByLabel('Name').fill(called);
     await sheet(page).getByRole('button', { name: 'Save' }).click();
-    await expect(sheet(page).getByRole('heading', { name: 'Marigold' })).toBeVisible();
+    await expect(sheet(page).getByRole('heading', { name: called, exact: true })).toBeVisible();
+  });
+
+  test(`${world}: a long note leads with what was found, and the whole of it is a tap away`, async ({ page, lattice, project, openProject }, info) => {
+    const [drawer] = project.workers;
+    const long = 'Ferry timetables compared (26 Dec 2026, ~/atlas/ferries/compare/winter-timetables): the operator’s table agreed with the harbour’s on 58 of 78 sailings, and 19 of the 20 that differed were winter Sundays (one reader’s count). Median lookup 165 ms. Not tried on the printed map.';
+    const plain = 'Routes on the second sheet (26 Dec 2026, ~/atlas/routes/sheet-2): dashes of 3 mm with 2 mm between them ran together where two paths met, and a white edge of 1 mm kept them apart at all 14 junctions. Two of the 14 were drawn by hand.';
+    const noted = await learn(lattice, drawer, { kind: 'finding', text: long, because: 'Both tables were read side by side.' });
+    await learn(lattice, drawer, { kind: 'finding', text: plain });
+    await learn(lattice, drawer, { kind: 'finding', text: 'The coated paper cracks along the fold' });
+    await lattice.call(`/api/test/describe-note/${noted.id}`, { text: 'The operator’s ferry table goes wrong on winter Sundays', limit: 'One reader’s count, not tried on the printed map' });
+    await openProject(project, { world });
+    await openSheet(page, 'Place names', (await people(lattice, project))[drawer].name);
+    await sheet(page).locator('.journal-page').click();
+    const row = sheet(page).getByRole('button', { name: /^The operator’s ferry table/ });
+    await expect(row).toHaveText('The operator’s ferry table goes wrong on winter SundaysCaveat: One reader’s count, not tried on the printed map');
+    // One nobody has summed up shows how it starts, and opens whole.
+    const whole = sheet(page).getByRole('button', { name: plain });
+    await expect(whole).toContainText('Read the whole note');
+    await whole.click();
+    await expect(sheet(page).getByText(plain, { exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(whole).toBeFocused();
+    await row.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath('list.png') });
+    // The work, where it stands and what it taught them are read down one edge, which is the page's own.
+    const starts = await sheet(page).locator('.journal-reader').locator('p, h2, h3, .sheet-now, .journal-links > *, .journal-row > span').evaluateAll((its) => its.map((it) => { const words = document.createRange(); words.selectNodeContents(it); return Math.round(words.getBoundingClientRect().left); }));
+    expect(starts.length).toBeGreaterThan(6);
+    expect(new Set(starts).size).toBe(1);
+    const at = await sheet(page).locator('.sheet-page').evaluate((it) => it.scrollTop);
+    await row.click();
+    await expect(sheet(page).getByText('The operator’s ferry table goes wrong on winter Sundays')).toHaveCount(0);
+    await expect(sheet(page).getByText('One reader’s count, not tried on the printed map')).toBeVisible();
+    for (const words of [long, 'Both tables were read side by side.', 'View source']) await expect(sheet(page).getByText(words, { exact: true })).toBeVisible();
+    expect(await sheet(page).locator('.sheet-page').evaluate((it) => it.scrollWidth - it.clientWidth)).toBe(0);
+    await page.screenshot({ path: info.outputPath('note.png') });
+    // All of it is what is put right, and what it came to goes with the old words.
+    await sheet(page).getByRole('button', { name: 'Correct note' }).click();
+    await expect(sheet(page).getByLabel('What it should say')).toHaveValue(long);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await expect(row).toBeFocused();
+    expect(await sheet(page).locator('.sheet-page').evaluate((it) => it.scrollTop)).toBe(at);
+    await row.click();
+    await sheet(page).getByRole('button', { name: 'Correct note' }).click();
+    await sheet(page).getByLabel('What it should say').fill('The winter Sundays have been put right');
+    await sheet(page).getByRole('button', { name: 'Save' }).click();
+    await expect(sheet(page).getByText('The winter Sundays have been put right', { exact: true })).toBeVisible();
+    await expect(sheet(page).getByText('The whole note')).toHaveCount(0);
   });
 
   test(`${world}: somebody met before comes back as themselves, in a new session`, async ({ page, lattice, project, openProject }, info) => {
@@ -164,8 +281,9 @@ for (const world of worlds) {
     await expect(page.locator('.scene-spot[data-place]')).toHaveCount(3, { timeout: 15_000 });
     await expect(page.locator('.scene-spot[data-walking]')).toHaveCount(0, { timeout: 30_000 });
     await openSheet(page, 'Letter the new sheet', name);
-    await expect(sheet(page).getByText('Back in a new session')).toBeVisible();
-    await expect(sheet(page).locator('.sheet-work')).toContainText(['Letter the new sheet', 'Place names for the map']);
+    await expect(sheet(page).getByText('Only saved notes carry over')).toBeVisible();
+    await expect(sheet(page).locator('.journal-now')).toContainText('Current assignmentLetter the new sheet');
+    await expect(sheet(page).locator('.journal-job')).toHaveText(['Place names for the map2 notes']);
     await expect(sheet(page).getByRole('button', { name: /^On the first proof/ })).toBeVisible();
   });
 }

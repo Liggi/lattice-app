@@ -57,6 +57,7 @@ describe('a waiting worker nothing will wake', () => {
     expect(unarmedWaitReason(COORD, waiting('CI'), [], deps({ 'conv-waiter000': { pendingWork: true, processAlive: true } }))).toBeNull();
     expect(unarmedWaitReason(COORD, waiting('CI'), [], deps({ 'conv-waiter000': { queued: true } }))).toBeNull();
     expect(unarmedWaitReason(COORD, waiting('CI'), [], deps({ 'conv-waiter000': { runtime: 'working' } }))).toBeNull();
+    expect(unarmedWaitReason(COORD, waiting('the browser checks'), [], { ...deps(), backgroundJob: (id) => id === 'conv-waiter000' })).toBeNull();
   });
   it('leaves exempt and restart waits, reports without a wait, and an unknown runtime alone', () => {
     expect(unarmedWaitReason(COORD, waiting('the user to pick one'), [], deps())).toBeNull();

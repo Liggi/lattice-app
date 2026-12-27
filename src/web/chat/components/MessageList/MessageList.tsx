@@ -84,6 +84,8 @@ export interface MessageListProps {
   /** Told when the reader gets to the live end or leaves it. */
   onFollowing?: (following: boolean) => void;
   inlinePermissionPrompt?: React.ReactNode;
+  /** Under the last message, once the agent has finished. */
+  replies?: React.ReactNode;
   onPlanApprove?: () => void | Promise<void>;
   onPlanReject?: () => void | Promise<void>;
   /** Per-plan historical outcomes derived from the event stream. */
@@ -194,6 +196,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   sends,
   onFollowing,
   inlinePermissionPrompt,
+  replies,
   onPlanApprove,
   onPlanReject,
   planOutcomes = {},
@@ -662,6 +665,12 @@ export const MessageList: React.FC<MessageListProps> = ({
               <div className="w-full max-w-3xl px-4 py-2">
                 {inlinePermissionPrompt}
               </div>
+            </div>
+          )}
+
+          {replies && (
+            <div className="w-full flex justify-center relative z-10">
+              <div className="w-full max-w-3xl px-4 pb-1">{replies}</div>
             </div>
           )}
 

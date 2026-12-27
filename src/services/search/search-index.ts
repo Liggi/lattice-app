@@ -510,21 +510,6 @@ export function messagesBeforeNotes(db: Database.Database, conversationId: strin
   return found;
 }
 
-/** The same without an index, by going back through the stored conversation from each note to the first row it draws. */
-export function messagesBeforeNotesUnindexed(db: Database.Database, conversationId: string, seqs: readonly number[]): Map<number, string> {
-  const back = db.prepare(`SELECT seq, timestamp, type, data FROM harness_events WHERE session_id = ? AND seq <= ? ORDER BY seq DESC`);
-  const found = new Map<number, string>();
-  for (const seq of new Set(seqs)) {
-    for (const event of back.iterate(conversationId, seq) as IterableIterator<{ seq: number; timestamp: number; type: string; data: string }>) {
-      const drawn = event.type === PROJECT_NOTED_EVENT ? undefined : piecesOf(event).find((piece) => piece.text !== '');
-      if (!drawn) continue;
-      found.set(seq, drawn.messageId);
-      break;
-    }
-  }
-  return found;
-}
-
 export interface SearchNote {
   conversationId: string;
   seq: number;

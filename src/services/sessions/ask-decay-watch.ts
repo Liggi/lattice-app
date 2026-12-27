@@ -10,7 +10,7 @@
  * backlog, where the user can restore it. The coordinator gets one line,
  * queued for its next input rather than waking it: a turn spent only on
  * reading that line would cost more than the line is worth. The coordinator
- * brings it back by unparking it and asking again with a `lattice ask` card.
+ * brings it back by revising its `lattice ask` card, which unparks it.
  *
  * Left alone: a thread a live worker is on (a call that holds work up never
  * drops off, as in `types/your-calls.ts`), one other work waits on (`waitedOn`),
@@ -22,23 +22,24 @@
 import { waitedThread, withoutThreadRefs, type ProjectOpenThread, type ProjectState } from '../../types/project-state.js';
 import { isNeedsYou, threadOfWorker } from '../../types/state-of-play.js';
 import type { WorkerState } from '../../types/worker-events.js';
-import { DECISION_DISMISSED_EVENT } from '../../types/decisions.js';
+import { DECISION_LATER_EVENT, type DecisionAsideData } from '../../types/decisions.js';
 import { getHarnessSessionManager } from '../../harness/setup.js';
 import { appendCustomHarnessEvent } from '../../harness/harness-custom-events.js';
 import { createLogger } from '../infrastructure/logger.js';
 import { repliesOf } from './held-replies.js';
-import { openDecision, type OpenDecision } from './open-decision.js';
+import { openDecisions, type OpenDecision } from './open-decision.js';
 import { appendProjectNote, readProjectState } from './project-state.js';
 import { enqueueInboxItem } from './session-inbox.js';
 import { ACTIVE_WINDOW_MS, activeCoordinators, alreadyQueued, isArchived } from './wait-watch.js';
 import { readWorkerStates } from './worker-events.js';
+import { SERVER_SENDER } from '../../types/inbox.js';
 
 const logger = createLogger('AskDecayWatch');
 
 /** How long an ask can go unanswered before it moves to the backlog (Priority for 24h, All until 72h). */
 export const ASK_DECAY_MS = 72 * 60 * 60 * 1000;
 
-const SENDER = 'the server';
+const SENDER = SERVER_SENDER;
 
 export interface DecayingAsk {
   thread: ProjectOpenThread;
@@ -51,11 +52,12 @@ export function decayingAsks(input: {
   state: ProjectState;
   /** Workers not archived: the panel's live workers. */
   liveWorkers: ReadonlyArray<Pick<WorkerState, 'worker' | 'thread' | 'movedOn'> & Partial<Pick<WorkerState, 'phase' | 'waitingOn' | 'workedSinceReport'>>>;
-  card: OpenDecision | null;
+  /** The coordinator's open cards. */
+  cards: readonly OpenDecision[];
   repliedAt: ReadonlyMap<string, number>;
   now: number;
 }): DecayingAsk[] {
-  const { state, liveWorkers, card, repliedAt, now } = input;
+  const { state, liveWorkers, cards, repliedAt, now } = input;
   // A worker that already reported and stayed idle is no longer actively held up on the thread
   // (if it explicitly reported waiting on the thread, `waitedOn` below still keeps the ask alive).
   const worked = new Set(
@@ -65,9 +67,10 @@ export function decayingAsks(input: {
   );
   return state.open.flatMap((thread) => {
     if (!isNeedsYou(thread) || worked.has(thread.seq) || waitedOn(thread, state.open, liveWorkers)) return [];
-    const since = Math.max(thread.waitingSince, card?.asked.thread === thread.seq ? card.shownAt : 0);
+    const about = cards.filter((card) => card.asked.thread === thread.seq);
+    const since = Math.max(thread.waitingSince, ...about.map((card) => card.shownAt));
     if (now - since < ASK_DECAY_MS) return [];
-    if ((repliedAt.get(`t:${thread.seq}`) ?? -Infinity) >= since) return [];
+    if ((repliedAt.get(`${about.length > 0 ? 'm' : 't'}:${thread.seq}`) ?? -Infinity) >= since) return [];
     if (state.answeredBefore !== null && since <= state.answeredBefore) return [];
     return [{ thread, since }];
   });
@@ -101,7 +104,7 @@ export function decayedLine(thread: ProjectOpenThread, waited: number): string {
   const name = withoutThreadRefs(thread.label ?? thread.name ?? thread.text);
   return `You left thread [${thread.seq}] "${name}" unanswered for ${Math.floor(waited / 3_600_000)} hours,`
     + ' so it has moved to the project\'s backlog. You can restore it from there.'
-    + ` Only if the work is truly blocked on you, unpark it (\`--unpark ${thread.seq}\`) and post a new \`lattice ask --thread ${thread.seq}\` card; otherwise leave it parked.`;
+    + ` Only if the work is truly blocked on you, ask again: revise its question with \`lattice ask --revises <id>\` (\`lattice ask --list\` shows the id), or, if it has none, unpark it (\`--unpark ${thread.seq}\`) and post a \`lattice ask --thread ${thread.seq}\` card. Otherwise leave it parked.`;
 }
 
 /** Park each of one coordinator's asks that has decayed and queue its line. Returns the threads parked. Never throws. */
@@ -110,11 +113,11 @@ export function checkAskDecay(coordinator: string, now: number = Date.now()): nu
   try {
     const state = readProjectState(coordinator);
     if (!state.open.some(isNeedsYou)) return parked;
-    const card = openDecision(coordinator);
+    const cards = openDecisions(coordinator);
     const due = decayingAsks({
       state,
       liveWorkers: readWorkerStates(coordinator).filter((worker) => !isArchived(worker.worker)),
-      card,
+      cards,
       repliedAt: repliesOf(coordinator),
       now,
     });
@@ -128,10 +131,11 @@ export function checkAskDecay(coordinator: string, now: number = Date.now()): nu
       });
       if (seq === null) continue;
       parked.push(thread.seq);
-      // Its card would otherwise stand in the panel on its own, as a card about a parked thread.
-      if (card?.asked.thread === thread.seq) {
-        const manager = getHarnessSessionManager();
-        if (manager) appendCustomHarnessEvent(manager, coordinator, DECISION_DISMISSED_EVENT, { id: card.asked.id });
+      // Its card would otherwise go on asking about a parked thread. It is kept for later, as nobody dismissed it.
+      const manager = getHarnessSessionManager();
+      for (const card of cards) {
+        if (card.asked.thread !== thread.seq || !manager) continue;
+        appendCustomHarnessEvent(manager, coordinator, DECISION_LATER_EVENT, { id: card.asked.id, withThread: true, byAgent: true } satisfies DecisionAsideData);
       }
       const deliveryId = `ask-decay:${thread.seq}:${since}`;
       if (!alreadyQueued(coordinator, deliveryId)) {

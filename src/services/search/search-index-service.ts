@@ -13,10 +13,9 @@ import { Worker } from 'node:worker_threads';
 import type Database from 'better-sqlite3';
 import { createLogger } from '../infrastructure/logger.js';
 import { configDirNow } from '@/utils/constants.js';
-import { DatabaseProvider } from '../infrastructure/database-provider.js';
 import { ConfigService } from '../infrastructure/config-service.js';
 import { isFeatureOn } from '../infrastructure/features.js';
-import { messagesBeforeNotes, messagesBeforeNotesUnindexed, readCoverage, readSearchNote, searchIndex, type SearchCoverage, type SearchHit, type SearchNote } from './search-index.js';
+import { messagesBeforeNotes, readCoverage, readSearchNote, searchIndex, type SearchCoverage, type SearchHit, type SearchNote } from './search-index.js';
 import type { SearchIndexWorkerData, SearchIndexWorkerMessage, SearchIndexWorkerReport } from './search-index-worker.js';
 import { openSearchReader } from './search-store.js';
 
@@ -134,11 +133,9 @@ export interface SearchResult {
   enabled: boolean;
 }
 
-/** Where in the chat each note was written, as the page names it. One with nothing before it is left out. */
+/** Where in the chat each note was written, as the page names it. One with nothing before it is left out, and all are with no index to look in. */
 export function messagesBefore(conversationId: string, seqs: readonly number[]): Map<number, string> {
-  if (seqs.length === 0) return new Map<number, string>();
-  if (!historySearchOn()) return messagesBeforeNotesUnindexed(DatabaseProvider.getInstance().getDb(), conversationId, seqs);
-  return withReader(new Map<number, string>(), (db) => messagesBeforeNotes(db, conversationId, seqs));
+  return seqs.length === 0 ? new Map<number, string>() : withReader(new Map<number, string>(), (db) => messagesBeforeNotes(db, conversationId, seqs));
 }
 
 /** A note, null once it is hidden or gone, or 'unavailable' while the index cannot be read. */

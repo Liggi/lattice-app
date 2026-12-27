@@ -28,6 +28,11 @@
  * - One assessment per worker at a time. Evidence arriving during a run
  *   schedules exactly one more; it does not queue a run per event.
  * - `MIN_GAP_MS` between a worker's assessments.
+ * - Nothing is asked until the worker has taken a step in this turn. What it
+ *   says first is no sign of one: Codex's opening text arrives a letter at a time.
+ *   Asked at once, the model could only answer "Starting up" or guess from the
+ *   task, and the gap kept that up for two minutes into the work: 631 of the
+ *   2,757 phrases kept by 2026-12-26 were written from no work at all.
  * - Unchanged evidence is never re-assessed: the stored row carries the seq
  *   of the last event that gave it anything to say, and a worker that has
  *   only thought or only accumulated tool results since is served from the
@@ -56,6 +61,7 @@ import { getCostTracker } from '../infrastructure/cost-tracker.js';
 import { createLogger } from '../infrastructure/logger.js';
 import { DEFAULT_MODELS } from '../insights/anthropic-service.js';
 import { eventsToUnifiedMessages, getEventStorage } from '../../harness/event-message-reader.js';
+import { getEvents } from '../../session-history/repository.js';
 import type { UnifiedMessage } from '../../types/unified-messages.js';
 import { ConversationService } from './conversation-service.js';
 import { readWorkerStates } from './worker-events.js';
@@ -70,6 +76,13 @@ const logger = createLogger('WorkerActivity');
  * plan on 2026-10-01.
  */
 export const MIN_GAP_MS = 120_000;
+/**
+ * Least time between looks at a worker that has taken no step yet. Codex logs
+ * an event for each token it says before one, and each look reads the turn
+ * back. Its first step comes about 3s after its first word (the median of 161
+ * turns on 2026-12-26).
+ */
+const EARLY_GAP_MS = 2_000;
 
 /** How often an open panel tells the server it is still open. */
 export const WATCH_HEARTBEAT_MS = 60_000;
@@ -175,6 +188,8 @@ export interface ActivityEvidence {
   work: string[];
   turnSeq: number;
   evidenceSeq: number;
+  /** Whether it has used a tool yet. */
+  begun: boolean;
 }
 
 /** A whole value, or a note that it was left out. Never a clipped half-sentence. */
@@ -224,13 +239,14 @@ export function readActivityEvidence(events: readonly SessionEvent[]): ActivityE
   // event in the log. A worker that has only thought, or whose log grew by
   // tool results and run/permission records, is saying the same thing it was
   // saying before; assessing it again would buy the same phrase twice.
-  let evidenceSeq = turnSeq;
+  let evidenceSeq = turnSeq, begun = false;
   for (const event of since) {
     if (event.type !== 'content') continue;
     const blocks = (event.data as { blocks?: Array<Record<string, unknown>> })?.blocks ?? [];
     const contributes = blocks.some((block) => block.type === 'tool_use'
       || (block.type === 'text' && String(block.text ?? '').trim()));
     if (contributes) evidenceSeq = event.seq;
+    begun ||= blocks.some((block) => block.type === 'tool_use');
   }
 
   const messages: UnifiedMessage[] = eventsToUnifiedMessages(since);
@@ -249,7 +265,7 @@ export function readActivityEvidence(events: readonly SessionEvent[]): ActivityE
       }
     }
   }
-  return { instruction, work, turnSeq, evidenceSeq };
+  return { instruction, work, turnSeq, evidenceSeq, begun };
 }
 
 // ---------------------------------------------------------------------------
@@ -358,7 +374,9 @@ class WorkerActivityService extends EventEmitter {
     this.running.add(worker);
     this.lastRunAt.set(worker, Date.now());
     try {
-      await assessWorker(worker, (coordinator) => this.emit('changed', { coordinator, worker }));
+      const begun = await assessWorker(worker, (coordinator) => this.emit('changed', { coordinator, worker }));
+      // The gap is between phrases. A look that came too early for one doesn't hold up the first.
+      if (!begun) this.lastRunAt.set(worker, Date.now() - MIN_GAP_MS + EARLY_GAP_MS);
     } catch (err) {
       logger.debug('Activity assessment failed', { worker, error: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -446,31 +464,33 @@ export function noteWorkerActivity(conversationId: string): void {
   }
 }
 
-async function assessWorker(worker: string, onChanged: (coordinator: string) => void): Promise<void> {
-  if (!allowGeneration('workerActivity')) return;
+/** False when the worker has taken no step yet in this turn for a phrase to be about. */
+async function assessWorker(worker: string, onChanged: (coordinator: string) => void): Promise<boolean> {
+  if (!allowGeneration('workerActivity')) return true;
   const conversationService = ConversationService.getInstance();
   const conversation = conversationService.getConversation(worker);
   const coordinator = conversation?.pickedUpFrom;
-  if (!coordinator) return;
+  if (!coordinator) return true;
   // Scheduled while the panel was open, due after it closed.
-  if (!getWorkerActivityService().isWatched(coordinator)) return;
+  if (!getWorkerActivityService().isWatched(coordinator)) return true;
 
   const events = getEventStorage().readTail(worker, TAIL_EVENTS);
   const evidence = readActivityEvidence(events);
-  if (!evidence) return;
+  if (!evidence) return true;
+  if (!evidence.begun) return false;
 
   const stored = readRow(worker);
-  if (stored && stored.evidence_seq >= evidence.evidenceSeq) return;
+  if (stored && stored.evidence_seq >= evidence.evidenceSeq) return true;
 
   const card = workerCard(coordinator, worker);
   // A worker that has asked or reported is not doing anything present tense;
   // its question or report is what the card shows.
-  if (!card || card.phase !== 'working') return;
+  if (!card || card.phase !== 'working') return true;
 
   const client = backgroundTextClient.getClient('workerActivity');
   if (!client) {
     logger.debug('No Anthropic client; worker cards keep their lifecycle line', { worker });
-    return;
+    return true;
   }
   const prompt = buildActivityPrompt(card.task, evidence);
   const model = activityModel();
@@ -504,14 +524,14 @@ async function assessWorker(worker: string, onChanged: (coordinator: string) => 
   );
   if (!phrase) {
     logger.debug('No usable activity phrase; the card keeps its lifecycle line', { worker, model });
-    return;
+    return true;
   }
 
   // The call took time. If the worker has been answered again, asked, reported
   // or stopped meanwhile, this phrase is about work that is over.
   if (!stillCurrent(worker, evidence.turnSeq)) {
     logger.debug('Activity result arrived after the turn it describes; dropped', { worker, turnSeq: evidence.turnSeq });
-    return;
+    return true;
   }
 
   writeRow({
@@ -525,7 +545,10 @@ async function assessWorker(worker: string, onChanged: (coordinator: string) => 
   });
   logger.info('Worker activity written', { worker, model, ms: durationMs, text: phrase });
   onChanged(coordinator);
+  return true;
 }
+
+const ENDS_A_TURN = ['input:sent', 'stop:requested', 'turn:end'];
 
 /**
  * The worker is still inside the turn the phrase was written from.
@@ -542,13 +565,14 @@ export function turnStillOpen(events: readonly SessionEvent[], turnSeq: number):
     const event = events[i];
     if (event.seq <= turnSeq) break;
     if (event.type === 'turn:end' && (event.data as { compact?: boolean } | undefined)?.compact === true) continue;
-    if (event.type === 'input:sent' || event.type === 'stop:requested' || event.type === 'turn:end') return false;
+    if (ENDS_A_TURN.includes(event.type)) return false;
   }
   return true;
 }
 
+/** Only what can end a turn is read: this is asked for every working worker each time a page reads statuses, and reading the log's tail whole took a quarter of the server's busy time (27 Dec 2026). */
 function stillCurrent(worker: string, turnSeq: number): boolean {
-  return turnStillOpen(getEventStorage().readTail(worker, TAIL_EVENTS), turnSeq);
+  return turnStillOpen(getEvents(worker, { fromSeq: turnSeq + 1, types: ENDS_A_TURN }) as unknown as SessionEvent[], turnSeq);
 }
 
 /** The task the coordinator wrote for this worker at dispatch, and its phase now. */

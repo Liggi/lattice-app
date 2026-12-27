@@ -42,22 +42,23 @@ export type ProviderSignIn = 'signed-in' | 'signed-out' | 'not-installed' | 'una
 
 const SIGN_IN_RANK: Record<ProviderSignIn, number> = { 'signed-in': 2, 'signed-out': 1, unavailable: 1, checking: 1, 'not-installed': 0 };
 
+type SignIns = Record<'claude' | 'codex', ProviderSignIn> & { antigravity?: ProviderSignIn };
+
+/** `preferred`, unless another is further along: signed in where it is not, or installed where it is not. */
+export function furthestAlong(preferred: 'claude' | 'codex' | 'antigravity', signIn: SignIns | undefined): 'claude' | 'codex' | 'antigravity' {
+  if (!signIn) return preferred;
+  const rank = (provider: typeof preferred): number => SIGN_IN_RANK[signIn[provider] ?? 'not-installed'];
+  return (['claude', 'codex', 'antigravity'] as const).reduce((best, each) => (rank(each) > rank(best) ? each : best), preferred);
+}
+
 /**
  * The provider a coordinator starts on when nobody picks one: the configured
- * one, unless the other is further along (signed in where the configured one
- * is not, or installed where it is not). With neither signed in it stays on
+ * one, unless another is further along. With neither signed in it stays on
  * the configured one, whose sign-in error then says what to do. Antigravity is
  * the default only when it is further along than both.
  */
-export function coordinatorProviderFor(
-  settings: CoordinatorSettings | undefined,
-  signIn: (Record<'claude' | 'codex', ProviderSignIn> & { antigravity?: ProviderSignIn }) | undefined,
-): 'claude' | 'codex' | 'antigravity' {
-  const preferred = coordinatorProviderFrom(settings);
-  if (!signIn) return preferred;
-  const other = preferred === 'claude' ? 'codex' : 'claude';
-  const best = SIGN_IN_RANK[signIn[other]] > SIGN_IN_RANK[signIn[preferred]] ? other : preferred;
-  return signIn.antigravity && SIGN_IN_RANK[signIn.antigravity] > SIGN_IN_RANK[signIn[best]] ? 'antigravity' : best;
+export function coordinatorProviderFor(settings: CoordinatorSettings | undefined, signIn: SignIns | undefined): 'claude' | 'codex' | 'antigravity' {
+  return furthestAlong(coordinatorProviderFrom(settings), signIn);
 }
 
 /**

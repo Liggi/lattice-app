@@ -8,6 +8,7 @@ import { BRANDS, actionName, notionColor } from './brand.js';
 import { BrandCard, ShowMore } from './BrandCard.js';
 import { unwrapResult } from './unwrapResult.js';
 import { MarkdownView, McpResultBody } from './McpResultBody.js';
+import { ink } from '../../../utils/ink.js';
 
 /**
  * Notion cards.
@@ -174,7 +175,7 @@ function RichTextView({ rich }: { rich: RichText[] }): React.JSX.Element {
         const a = t.annotations ?? {};
         const color = notionColor(a.color);
         const style: React.CSSProperties = {};
-        if (color && a.color !== 'default') style.color = color;
+        if (color && a.color !== 'default') style.color = ink(color);
         if (a.color?.endsWith('_background') && color) {
           style.backgroundColor = `${color}26`;
           style.color = undefined;
@@ -183,7 +184,7 @@ function RichTextView({ rich }: { rich: RichText[] }): React.JSX.Element {
         let node: React.ReactNode = t.plain_text ?? '';
         if (a.code) {
           node = (
-            <code className={cn('px-1 py-0.5 rounded text-[12px]', tk.codeBgSubtle)} style={{ color: '#EB5757' }}>
+            <code className={cn('px-1 py-0.5 rounded text-[12px]', tk.codeBgSubtle)} style={{ color: ink('#EB5757') }}>
               {node}
             </code>
           );
@@ -194,7 +195,7 @@ function RichTextView({ rich }: { rich: RichText[] }): React.JSX.Element {
         if (a.underline) node = <u>{node}</u>;
         if (t.href) {
           node = (
-            <a href={t.href} target="_blank" rel="noopener noreferrer" className="no-underline hover:underline" style={{ color: '#337EA9' }}>
+            <a href={t.href} target="_blank" rel="noopener noreferrer" className="no-underline hover:underline" style={{ color: ink('#337EA9') }}>
               {node}
             </a>
           );
@@ -229,7 +230,7 @@ function HitRow({ h }: { h: SearchHit }): React.JSX.Element {
             target="_blank"
             rel="noopener noreferrer"
             className="text-[10px] no-underline hover:underline flex-shrink-0"
-            style={{ color: '#337EA9' }}
+            style={{ color: ink('#337EA9') }}
           >
             open
           </a>
@@ -472,7 +473,7 @@ export function NotionCard({ toolName, input, result, isError }: NotionCardProps
             target="_blank"
             rel="noopener noreferrer"
             className="text-[11px] no-underline hover:underline flex-shrink-0"
-            style={{ color: '#337EA9' }}
+            style={{ color: ink('#337EA9') }}
           >
             open in Notion
           </a>

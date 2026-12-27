@@ -173,10 +173,21 @@ describe('acceptance is not incorporation', () => {
     expect(events('input:incorporated')[0]?.data).toMatchObject({ where: 'next-turn' });
   });
 
-  it('still pairs the receipt when the provider incorporates inside the call, as Codex does', async () => {
+  it('makes the batch unread again, and as new, when the turn ends without taking it', async () => {
     const id = inbox.enqueueInboxItem({ sessionId: 'conv-c', source: 'user', text: 'use PEACH' });
-    // Codex answers `turn/steer` having already merged the input, so all
-    // three stages fire before the harness has said which send carried it.
+    const fake = manager({ outcome: { status: 'accepted' }, duringCall: [HANDED, ACCEPTED], sentSeq: 42 });
+    await deliver(fake.manager, 'conv-c', id);
+
+    fake.emitLate({ kind: 'not-taken', evidence: 'the turn was stopped' });
+
+    expect(events('input:read')).toHaveLength(0);
+    expect(inbox.unreadInboxItems('conv-c')).toMatchObject([{ id, attempts: 0, reserved_by: null }]);
+  });
+
+  it('still pairs the receipt when the provider incorporates inside the call', async () => {
+    const id = inbox.enqueueInboxItem({ sessionId: 'conv-c', source: 'user', text: 'use PEACH' });
+    // A provider can take the input before it answers, so all three stages
+    // fire before the harness has said which send carried it.
     const fake = manager({
       outcome: { status: 'accepted' },
       duringCall: [HANDED, ACCEPTED, INCORPORATED],

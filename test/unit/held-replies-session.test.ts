@@ -36,6 +36,7 @@ const delivered = vi.hoisted(() => ({ answerDecision: vi.fn(async () => ({ deliv
 vi.mock('../../src/services/sessions/decisions.js', () => ({
   answerDecision: delivered.answerDecision,
   dismissDecision: delivered.dismissDecision,
+  followMissedNotes: async () => {},
 }));
 
 const { registerUnifiedConversationQueryRoutes } = await import('../../src/routes/conversation/unified-conversation.query-routes.js');

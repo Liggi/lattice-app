@@ -11,6 +11,7 @@ import {
   History,
   type LucideIcon,
   Play,
+  Server,
   Square,
   Timer,
   XCircle,
@@ -18,11 +19,14 @@ import {
 import { isActiveJobState, type JobLifecycleState, type JobRecord } from '@/types/jobs';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { CountBar, type CountTone } from '../shared/CountBar';
-import { JobCubeMark } from '../shared/JobCubeMark';
+import { JobSheets } from '../shared/JobSheets';
+import { isCheckCommand } from '../shared/browser-checks';
+import { jobName, recordNote, wholeReason } from '../shared/job-summary';
 import { ProjectPositionHeader } from '../shared/ProjectPositionHeader';
 import { StageBar } from '../shared/StageBar';
 import { TONE_TEXT, type StateTone } from '../shared/StateWord';
 import { usePlugins } from '../../plugins/PluginsContext';
+import { PullRequestChecks } from './PullRequestChecks';
 
 export function JobStateMark({
   state,
@@ -118,12 +122,6 @@ function logLineTone(line: string): string {
 }
 
 
-/** A plain reading of a script's exit, for the line beside Failed. */
-export function failureReason(job: JobRecord): string | null {
-  if (job.exitCode === 124) return 'Timed out';
-  return job.stateReason ?? null;
-}
-
 function scriptName(command: string | null | undefined): string | null {
   if (!command) return null;
   const script = command.split(/[\s"';]+/).find((tok) => /\.(py|ts|js|mjs|sh|bash)$/.test(tok));
@@ -132,13 +130,14 @@ function scriptName(command: string | null | undefined): string | null {
 
 /** A job's state as a coloured word: what the card leads with, beside its cube. */
 export function jobStateWord(job: JobRecord): { tone: StateTone; word: string } {
+  if (job.service && isActiveJobState(job.state)) return { tone: 'muted', word: 'Service' };
   switch (job.state) {
     case 'starting': return { tone: 'sky', word: 'Starting' };
-    case 'working': return { tone: 'sky', word: 'Running' };
-    case 'waiting': return { tone: 'muted', word: job.stateReason ? `Waiting for ${job.stateReason}` : 'Waiting' };
-    case 'stalled': return { tone: 'amber', word: 'Stalled' };
+    case 'working': return { tone: 'sky', word: (!job.stages?.length && recordNote(job)?.text) || 'Running' };
+    case 'waiting': return { tone: 'muted', word: recordNote(job)!.text };
+    case 'stalled': return { tone: 'amber', word: recordNote(job)!.text };
     case 'completed': return { tone: 'emerald', word: 'Done' };
-    case 'failed': return { tone: 'rose', word: failureReason(job) ?? 'Failed' };
+    case 'failed': return { tone: 'rose', word: recordNote(job)!.text };
     case 'cancelled': return { tone: 'muted', word: 'Stopped' };
   }
 }
@@ -147,15 +146,15 @@ export function jobStateWord(job: JobRecord): { tone: StateTone; word: string } 
 export function countTone(state: JobLifecycleState): CountTone {
   if (state === 'completed') return 'emerald';
   if (state === 'failed') return 'rose';
-  if (state === 'cancelled') return 'muted';
+  if (state === 'cancelled' || state === 'waiting') return 'muted';
   if (state === 'stalled') return 'amber';
   return 'sky';
 }
 
-/** `118 / 128 snapshots`: the one way a count is written, in the list and the detail alike. */
+/** `118 of 128 snapshots`: the one way a count is written, in the list and the detail alike. */
 export function countText(done: number, total: number | null, unit?: string): string {
   const u = unit && unit !== 'items' ? ` ${unit}` : '';
-  return total && total > 0 ? `${formatCount(done)} / ${formatCount(total)}${u}` : `${formatCount(done)}${u}`;
+  return total && total > 0 ? `${formatCount(done)} of ${formatCount(total)}${u}` : `${formatCount(done)}${u}`;
 }
 
 /** An expected finish, marked as an estimate so it never reads as a start time. */
@@ -169,8 +168,7 @@ export function etaText(etaAt: number, now: number): string {
  * already shows elsewhere, so that tail is dropped and the name kept whole.
  */
 export function jobTitle(job: Pick<JobRecord, 'label' | 'provider'> & { title?: string | null }): string {
-  if (job.title?.trim()) return job.title.trim();
-  if (job.provider === 'local') return job.label;
+  if (job.title?.trim() || job.provider === 'local') return jobName(job);
   return unslug(job.label.replace(/\s+[—–]\s+[^—–]*\bstarted\s+\d{1,2}:\d{2}\s*$/i, '').trim() || job.label);
 }
 
@@ -322,7 +320,7 @@ function FooterFacts({ job, now, watchedBy = [], onOpen }: {
   return <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-5 gap-y-2">{facts}</div>;
 }
 
-function InlineConfirm({ verb, question, onConfirm }: { verb: string; question: string; onConfirm: () => Promise<void> }): JSX.Element {
+export function InlineConfirm({ verb, question, onConfirm }: { verb: string; question: string; onConfirm: () => Promise<void> }): JSX.Element {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -389,8 +387,12 @@ export function RunningDetail({ job, now, onStop, watchedRows, watchedBy, onOpen
   const active = isActiveJobState(job.state);
   const PluginDetail = job.detailView ? jobDetailViews.get(`${job.detailView.pluginId}:${job.detailView.view}`) : undefined;
   const rawWhy = job.why?.trim() && job.why.trim() !== job.label.trim() ? withoutTrailingId(job.why.trim()) : null;
+  // Which file and checkout a browser check is of goes with its command, not under its name.
+  const checkRun = rawWhy !== null && isCheckCommand(rawWhy);
+  const renamed = job.provider === 'local' && jobName(job) !== job.label;
   // A run no session started has no reason recorded; what it is doing is the next best description.
-  const why = (rawWhy && rawWhy !== jobTitle(job) ? rawWhy : null) ?? (job.provider !== 'local' && !job.project && !job.session ? jobActivity(job) : null);
+  const why = (rawWhy && !checkRun && rawWhy !== jobTitle(job) ? rawWhy : null) ?? (job.provider !== 'local' && !job.project && !job.session ? jobActivity(job) : null);
+  const said = jobStateWord(job), stateWord = said.word === why ? { ...said, word: stateLabel(job) } : said;
   const workerId = job.worker
     ?? (job.session && job.project && job.session !== job.project.id && job.session.startsWith('conv-') ? job.session : null);
   const context = job.projectContext;
@@ -399,13 +401,14 @@ export function RunningDetail({ job, now, onStop, watchedRows, watchedBy, onOpen
       id: context?.id ?? job.project.id,
       title: context?.title ?? job.project.name,
       kind: job.project.kind,
-      track: context?.track,
+      // With no phase known to be the job's, the bar would name whichever one the project is on now.
+      track: context?.thread ? context.track : undefined,
       outcome: context?.outcome ?? null,
     }
     : null;
-  const stateWord = jobStateWord(job);
   const remote = job.provider !== 'local';
   const progress = progressBlock(job);
+  const whole = wholeReason(job);
 
   const handleCopyCommand = () => {
     if (!job.command || typeof navigator === 'undefined' || !navigator.clipboard) return;
@@ -419,7 +422,7 @@ export function RunningDetail({ job, now, onStop, watchedRows, watchedBy, onOpen
   const failure: Array<{ label: string; value: string }> = [];
   if (job.state === 'failed' && job.exitCode !== 124) {
     if (job.exitCode !== null && job.exitCode !== undefined) failure.push({ label: 'Exit code', value: String(job.exitCode) });
-    if (job.stateReason && job.stateReason !== failureReason(job) && !/^exited with code \d+$/i.test(job.stateReason)) failure.push({ label: 'Reason', value: job.stateReason });
+    if (job.stateReason && job.stateReason.toLowerCase() !== stateWord.word.toLowerCase() && !/^exited with code \d+$/i.test(job.stateReason)) failure.push({ label: 'Reason', value: job.stateReason });
   }
 
   const liveWatchers = onStop ? (job.watchers ?? []).filter((w) => isActiveJobState(w.state) && w.canStop) : [];
@@ -432,7 +435,9 @@ export function RunningDetail({ job, now, onStop, watchedRows, watchedBy, onOpen
           <span className={`inline-flex min-w-0 items-center gap-2.5 text-[13.5px] font-medium ${TONE_TEXT[stateWord.tone]}`} data-testid="job-card-state">
             {job.watches
               ? <span className="flex h-[26px] w-[26px] items-center justify-center"><Eye size={17} strokeWidth={1.8} className="text-fg-3" aria-hidden="true" /></span>
-              : <JobCubeMark state={job.state} size={26} />}
+              : job.service
+              ? <span className="flex h-[26px] w-[26px] items-center justify-center"><Server size={16} strokeWidth={1.8} className="text-fg-3" aria-hidden="true" /></span>
+              : <span className="flex h-[26px] w-[30px] items-center justify-center"><JobSheets done={job.done} total={job.total} state={job.state} width={30} /></span>}
             <span className="min-w-0 break-words">{stateWord.word}</span>
           </span>
           {remote && (job.externalUrl
@@ -459,6 +464,7 @@ export function RunningDetail({ job, now, onStop, watchedRows, watchedBy, onOpen
         </div>
         <h2 className="mt-2.5 text-[19px] font-medium leading-[26px] text-fg break-words">{jobTitle(job)}</h2>
         {why && <p className="mt-1.5 text-[13.5px] leading-[1.55] text-fg-2 break-words" data-job-why>{why}</p>}
+        {job.service && job.message && (active || job.message === 'Service expired') && <p className="mt-1.5 text-[13px] text-fg-3">{job.message}</p>}
         {progress && <div className="mt-5">{progress}</div>}
         <div className="mt-5 flex flex-col gap-3 border-t border-line/60 pt-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-5" data-testid="job-card-footer">
           <FooterFacts job={job} now={now} watchedBy={watchedBy} onOpen={onOpen} />
@@ -466,6 +472,8 @@ export function RunningDetail({ job, now, onStop, watchedRows, watchedBy, onOpen
             <div className="flex shrink-0 flex-wrap items-center gap-2" data-testid="job-stop-controls">
               {canStop && (job.watches
                 ? <InlineConfirm verb="Stop watching" question={`Stop ${jobTitle(job)}? Its linked jobs keep running`} onConfirm={() => onStop(job.id)} />
+                : job.service
+                ? <InlineConfirm verb="Stop service" question="Stop this service?" onConfirm={() => onStop(job.id)} />
                 : <InlineConfirm verb="Stop job" question="Stop this job?" onConfirm={() => onStop(job.id)} />)}
               {liveWatchers.map((w) => (
                 <InlineConfirm
@@ -482,6 +490,8 @@ export function RunningDetail({ job, now, onStop, watchedRows, watchedBy, onOpen
         </div>
       </section>
 
+      {job.pullRequest && <PullRequestChecks pull={job.pullRequest} now={now} frozen={Boolean(job.pullRequestFrozen) || !active} />}
+
       {watchedRows && <div data-testid="watched-jobs">{watchedRows}</div>}
 
       {position && (
@@ -490,6 +500,24 @@ export function RunningDetail({ job, now, onStop, watchedRows, watchedBy, onOpen
           workerId={workerId}
           highlightSeq={context?.thread?.seq}
         />
+      )}
+
+      {whole && (
+        <div data-testid="job-whole-reason">
+          <BlockHeading>{whole.heading}</BlockHeading>
+          {whole.checks
+            ? (
+              <ul className="flex flex-col gap-1.5 text-[13px] leading-[1.5]">
+                {whole.checks.map((check, at) => (
+                  <li key={at} className="flex flex-wrap gap-x-3 text-fg-2">
+                    <span>{check.name}</span>
+                    <span className="text-fg-3 [overflow-wrap:anywhere]">{check.checkout}</span>
+                  </li>
+                ))}
+              </ul>
+            )
+            : <p className="text-[13px] leading-[1.55] text-fg-2 [overflow-wrap:anywhere]">{whole.text}</p>}
+        </div>
       )}
 
       {failure.length > 0 && (
@@ -503,6 +531,14 @@ export function RunningDetail({ job, now, onStop, watchedRows, watchedBy, onOpen
               </div>
             ))}
           </dl>
+        </div>
+      )}
+
+      {(checkRun || renamed) && (
+        <div data-testid="job-started-as">
+          <BlockHeading>Started as</BlockHeading>
+          {renamed && <p className="text-[13px] leading-[1.55] text-fg-2 [overflow-wrap:anywhere]">{job.label}</p>}
+          {checkRun && <p className="text-[13px] leading-[1.55] text-fg-3 [overflow-wrap:anywhere]">{rawWhy}</p>}
         </div>
       )}
 
@@ -523,7 +559,7 @@ export function RunningDetail({ job, now, onStop, watchedRows, watchedBy, onOpen
           >
             Command
           </BlockHeading>
-          <pre className="w-full overflow-x-auto whitespace-pre rounded-[8px] border border-line/70 bg-bg/70 px-3.5 py-2 font-mono text-[12px] leading-[1.6] text-fg-2">
+          <pre className="w-full whitespace-pre-wrap [overflow-wrap:anywhere] rounded-[8px] border border-line/70 bg-bg/70 px-3.5 py-2 font-mono text-[12px] leading-[1.6] text-fg-2">
             <code>{job.command}</code>
           </pre>
         </div>

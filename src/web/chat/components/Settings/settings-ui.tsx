@@ -6,9 +6,9 @@ import { AlertTriangle, Check, CheckCircle2, ChevronDown, CircleDashed, Loader2,
 /** Shared look for every Settings section: titled cards of rows, three button roles, one menu. */
 
 /** Secondary: the everyday button. */
-export const BTN = 'settings-btn inline-flex h-7 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line-2 bg-surface-2 px-2.5 text-[13px] font-medium text-fg hover:border-white/20 hover:bg-[#34302e] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-surface-2';
+export const BTN = 'settings-btn inline-flex h-7 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line-2 bg-surface-2 px-2.5 text-[13px] font-medium text-fg hover:border-white/20 hover:bg-[var(--color-raised-soft)] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-surface-2';
 /** Primary: at most one per page, only when an action is needed now. */
-export const BTN_PRIMARY = 'inline-flex h-7 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-[#ece9e6] px-3 text-[13px] font-medium text-[#1c1917] hover:bg-white transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
+export const BTN_PRIMARY = 'inline-flex h-7 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-[var(--color-solid)] px-3 text-[13px] font-medium text-[var(--color-on-solid)] hover:bg-white transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
 /** Destructive, for a confirmation the user has already asked for. */
 export const BTN_DANGER = 'settings-btn inline-flex h-7 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line-2 bg-surface-2 px-2.5 text-[13px] font-medium text-rose-300 hover:bg-rose-500/10 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
 /** A 28px square icon button: copy, more. */
@@ -89,7 +89,7 @@ export function SettingsRow({ label, description, control, children, labelFor, t
           {icon && <IconTile>{icon}</IconTile>}
           <div className="min-w-0 flex-1">
             <Label htmlFor={labelFor} className="block text-[14px] font-medium text-fg">{label}</Label>
-            {description && <div className="mt-0.5 text-[13px] leading-snug text-fg-3">{description}</div>}
+            {description && <div className="mt-0.5 text-[13px] leading-snug text-fg-2">{description}</div>}
           </div>
         </div>
         {control && <div className={`flex min-w-0 max-w-full shrink-0 flex-wrap items-center justify-end gap-2 ${icon && stackOnPhone ? 'max-sm:w-full max-sm:justify-start max-sm:pl-11' : ''} ${wideControl ? 'max-sm:w-full max-sm:flex-nowrap max-sm:justify-start max-sm:[&>*:not(.saved-tick)]:flex-1' : ''}`}>{control}</div>}
@@ -142,7 +142,7 @@ export function MoreMenu({ label, items, testId }: { label: string; items: MenuI
         <MoreHorizontal size={16} />
       </button>
       {open && (
-        <div role="menu" aria-label={label} className="absolute right-0 top-full z-30 mt-1 min-w-[168px] rounded-lg border border-line-2 bg-[#2f2b29] p-1 shadow-[0_8px_24px_rgba(0,0,0,0.45)]">
+        <div role="menu" aria-label={label} className="absolute right-0 top-full z-30 mt-1 min-w-[168px] rounded-lg border border-line-2 bg-[var(--color-menu)] p-1 shadow-[0_8px_24px_rgba(0,0,0,0.45)]">
           {plain.map(render)}
           {plain.length > 0 && danger.length > 0 && <div className="my-1 h-px bg-line" />}
           {danger.map(render)}
@@ -152,7 +152,7 @@ export function MoreMenu({ label, items, testId }: { label: string; items: MenuI
   );
 }
 
-/** A two- or three-way choice that saves as it moves. */
+/** A choice of two to four that saves as it moves. */
 export function Segmented<Value extends string | boolean>({ value, options, onChange, label, disabled }: {
   value: Value;
   options: ReadonlyArray<readonly [Value, string]>;
@@ -161,7 +161,7 @@ export function Segmented<Value extends string | boolean>({ value, options, onCh
   disabled?: boolean;
 }): JSX.Element {
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex h-8 items-center gap-0.5 rounded-md border border-line-2 bg-bg/40 p-0.5">
+    <div role="radiogroup" aria-label={label} className="inline-flex h-8 max-w-full items-center gap-0.5 rounded-md border border-line-2 bg-bg/40 p-0.5">
       {options.map(([option, text]) => (
         <button
           key={String(option)}
@@ -170,8 +170,8 @@ export function Segmented<Value extends string | boolean>({ value, options, onCh
           aria-checked={value === option}
           disabled={disabled}
           onClick={() => { if (value !== option) onChange(option); }}
-          className={`h-full rounded px-2.5 text-[12.5px] font-medium transition-colors cursor-pointer disabled:cursor-not-allowed ${
-            value === option ? 'bg-[#3a3634] text-fg' : 'text-fg-3 hover:text-fg'
+          className={`h-full grow whitespace-nowrap rounded px-2.5 text-[12.5px] font-medium transition-colors cursor-pointer max-[399px]:px-1.5 disabled:cursor-not-allowed ${
+            value === option ? 'bg-[var(--color-raised)] text-fg' : 'text-fg-2 hover:text-fg'
           }`}
         >
           {text}
@@ -286,7 +286,7 @@ export function PickerTrigger({ icon, label, detail, open, onClick, ariaLabel, t
       aria-label={ariaLabel}
       data-testid={testId}
       className={`inline-flex h-8 min-w-0 max-w-full items-center gap-2 rounded-md border px-2.5 text-[13px] text-fg transition-colors cursor-pointer ${
-        open ? 'border-white/20 bg-white/[0.08]' : 'border-line-2 bg-surface-2 hover:border-white/20 hover:bg-[#34302e]'
+        open ? 'border-white/20 bg-white/[0.08]' : 'border-line-2 bg-surface-2 hover:border-white/20 hover:bg-[var(--color-raised-soft)]'
       } ${className}`}
     >
       {icon && <span className="flex shrink-0 items-center text-fg-2">{icon}</span>}

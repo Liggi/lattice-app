@@ -15,8 +15,11 @@
  * reads the count every 30 seconds (`job-watch.ts`) and keeps a sample at each
  * move, so the rate and the time left come from what was measured. The server
  * also decides how a job ends: Finished only when the count reaches the total,
- * stopped short when its process exits first. An agent can stop a job it
- * gives up on, but cannot call one finished. Work with nothing Lattice can
+ * stopped short when its process exits first. A `lattice run` job ends by its
+ * exit code instead, whatever its count says, and one whose exit never arrives
+ * is stopped, not finished (24 Dec 2026: a run with no count is 0 of 0, which
+ * read as reaching the total, so runs nobody saw exit stood as finished). An
+ * agent can stop a job it gives up on, but cannot call one finished. Work with nothing Lattice can
  * read (an agent doing items by hand in its own turn) is kept off Running.
  *
  * A job is keyed by the session that started it and its label. Rows sit in
@@ -37,6 +40,13 @@
  * the server sees them it copies the file aside once (`job-progress.hand-
  * reported.json`) and ends any still open as stopped, saying why.
  *
+ * A running job belongs to the data folder it was started in. A copy of the
+ * folder, made to try something on a private server, has the original's jobs in
+ * it, and a server on the copy ran their count commands and could stop their
+ * processes. In any other folder a running job
+ * therefore reads as stopped, saying why, and starting it again makes it that
+ * folder's own.
+ *
  * Nothing here imports the app's path aliases, so tests can load it outside
  * the server.
  */
@@ -44,11 +54,12 @@
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
+import { dataFolderId } from '../../utils/data-folder.js';
 import { parseJson } from '../../utils/json.js';
-import { PROCESS_ENDED_REASON, READ_FAILURES_SHOWN } from '../../types/job-stall.js';
+import { EXIT_UNKNOWN_REASON, isIndeterminateJob, PROCESS_ENDED_REASON, READ_FAILURES_SHOWN } from '../../types/job-stall.js';
 import { MAX_JOB_LABEL } from '../../types/jobs.js';
 
-export { PROCESS_ENDED_REASON };
+export { EXIT_UNKNOWN_REASON, PROCESS_ENDED_REASON };
 
 /** Where a job's count is read from. Paths are absolute. */
 export type JobSource =
@@ -66,6 +77,8 @@ export interface JobSample {
 export interface JobProgress {
   /** The session that started it. */
   session: string;
+  /** The data folder it was started in (`dataFolderId`). Absent on jobs from before 24 Dec 2026 until `claimUnmarked`. */
+  folder?: string;
   /** What the job is, in a few plain words: "Turns checked". */
   label: string;
   /** Where the count is read from. Absent only on hand-reported records from before 11 Oct. */
@@ -87,6 +100,9 @@ export interface JobProgress {
   message?: string;
   /** Set while the job only waits (for a time, an upstream run, a sweep): what it waits for. Jobs shows it as Waiting, not Running, and never as stuck. */
   waiting?: string;
+  service?: true;
+  /** The file with everything it prints, when its session went on without it (`lattice run --background`). The server messages that session when the job ends (`job-ended-notice.ts`). */
+  background?: string;
   /** Where the total was measured, when it was ("lines in /x/input.jsonl"); absent when the agent stated it. */
   totalFrom?: string;
   /** The process doing the work, when the agent named it or `lattice run` spawned it. */
@@ -95,6 +111,10 @@ export interface JobProgress {
   pgid?: number;
   /** True when launched and owned by `lattice run` (exact exit code + log tail + Stop). */
   managed?: boolean;
+  /** The `lattice run` process itself. It reports the exit after `pid` has gone, so the exit is unknown only once both have. */
+  wrapperPid?: number;
+  /** Names this run's exit record (`exitFile`). The server makes it up at each start, so a record can only be this run's. */
+  exitId?: string;
   /** Command string launched by `lattice run`. */
   command?: string;
   /** Exact exit code reported by `lattice run` when the process ended. */
@@ -141,9 +161,13 @@ export interface JobStart {
   pid?: number;
   pgid?: number;
   managed?: boolean;
+  wrapperPid?: number;
+  exitId?: string;
   command?: string;
   each?: number;
   waiting?: string;
+  service?: boolean;
+  background?: string;
 }
 
 export interface JobUpdatePatch {
@@ -186,6 +210,8 @@ export const MAX_WHY = 200;
 /** Why an open hand-reported job ended when Lattice started counting jobs itself. */
 export const HAND_REPORTED_REASON = 'Its count was typed in by hand, which Lattice no longer follows.';
 
+export const COPIED_REASON = "This data folder is a copy, or came from another disk, so the original's job is not followed here. Start it again to follow it here.";
+
 
 /** What `lattice progress` and its old route answer now that counts are no longer typed in. */
 export const PROGRESS_GONE = 'lattice progress no longer takes counts: Lattice counts a job from its work. '
@@ -203,16 +229,47 @@ export function oneLineWhy(why: string | undefined | null): string | undefined {
   return `${(space > MAX_WHY / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
 }
 
+/** What `lattice run` says of an exit, as it posts it or leaves it in the exit record. */
+export function readFinish(body: Record<string, unknown>): JobFinishInput {
+  const num = (key: string) => (typeof body[key] === 'number' && Number.isFinite(body[key]) ? body[key] : undefined);
+  const text = (key: string) => (typeof body[key] === 'string' ? body[key] : undefined);
+  return {
+    exitCode: Math.trunc(num('exitCode') ?? 1),
+    done: num('done'),
+    total: num('total'),
+    skipped: num('skipped'),
+    failedCount: num('failedCount') ?? num('failed'),
+    stage: text('stage'),
+    message: text('message'),
+    logTail: Array.isArray(body.logTail) ? body.logTail.filter((line): line is string => typeof line === 'string') : undefined,
+    reason: text('reason'),
+  };
+}
+
 export class JobProgressStore {
   /**
    * 'changed' with { session, label } whenever what the panel shows of a job
    * changes: started, moved, ended, or its count became unreadable or
    * readable again. The activity stream pushes it, so an open panel refetches
    * at once instead of waiting for its poll.
+   *
+   * 'ended' with the job, once, when it ends by any route.
    */
   readonly changes = new EventEmitter().setMaxListeners(0);
 
+  /**
+   * The file as last parsed, kept until the file changes: /api/sessions/status
+   * asks for the jobs of every project, and parsed 2.3MB 22 times to answer.
+   * Rows are shared between callers, so nothing may change one in place.
+   */
+  private parsed: { version: string; jobs: JobProgress[] } | null = null;
+
   constructor(private readonly file: string) {}
+
+  /** Where `lattice run` leaves a run's exit when no server answers it: always in this data folder, so a copy looks only at its own. */
+  exitFile(exitId: string): string {
+    return path.join(path.dirname(this.file), 'job-exits', `${exitId}.json`);
+  }
 
   /** Start a job whose count was just read as `count`. */
   start(input: JobStart, count: number, now = Date.now()): JobProgress {
@@ -222,6 +279,7 @@ export class JobProgressStore {
     const indeterminate = input.managed === true && input.source.kind === 'events' && input.total === 0;
     if (!indeterminate && (!Number.isInteger(input.total) || input.total <= 0)) throw new ProgressError('The total must be a whole number above 0.');
     if (input.each !== undefined && (!Number.isFinite(input.each) || input.each <= 0)) throw new ProgressError('--each needs a length of time, such as 25m.');
+    if (input.service && !indeterminate) throw new ProgressError('A service has nothing to count: start it with lattice run --service and no --total, --from-lines or --from-files.');
     if (!indeterminate && count >= input.total) throw new ProgressError(`The count is already ${count.toLocaleString('en-GB')} of ${input.total.toLocaleString('en-GB')}: there is nothing left to count, so this would not be a running job. Check the source and the total.`);
     const jobs = this.read(now);
     const index = jobs.findIndex((job) => job.session === input.session && job.label === label);
@@ -238,9 +296,13 @@ export class JobProgressStore {
       ...(input.pid !== undefined ? { pid: input.pid } : {}),
       ...(input.pgid !== undefined ? { pgid: input.pgid } : {}),
       ...(input.managed ? { managed: true } : {}),
+      ...(input.wrapperPid !== undefined ? { wrapperPid: input.wrapperPid } : {}),
+      ...(input.exitId ? { exitId: input.exitId } : {}),
       ...(input.command ? { command: input.command } : {}),
       ...(input.each !== undefined ? { each: input.each } : {}),
-      ...(input.waiting?.trim() ? { waiting: input.waiting.trim() } : {}),
+      ...(input.waiting?.trim() && !input.service ? { waiting: input.waiting.trim() } : {}),
+      ...(input.service ? { service: true as const } : {}),
+      ...(input.background ? { background: input.background } : {}),
     };
     // A job the server ended under a worker that went quiet, started again,
     // carries on where it was rather than starting over.
@@ -317,6 +379,21 @@ export class JobProgressStore {
     return next;
   }
 
+  markService(session: string, label: string, now = Date.now()): JobProgress {
+    const jobs = this.read(now);
+    const index = jobs.findIndex((job) => job.session === session && job.label === label.trim());
+    if (index < 0) throw new ProgressError(`No job "${label.trim()}" in this session.`);
+    const previous = jobs[index];
+    if (endedAt(previous) !== undefined) throw new ProgressError(`"${previous.label}" has already ended.`);
+    if (!isIndeterminateJob(previous)) throw new ProgressError(`"${previous.label}" is not a lattice run job without a count, so it can't be a service. Start the server with lattice run --service.`);
+    const { waiting: _wait, ...rest } = previous;
+    const next: JobProgress = { ...rest, service: true };
+    jobs[index] = next;
+    this.write(jobs);
+    this.changed(next);
+    return next;
+  }
+
   /**
    * Record the exact exit outcome of a `lattice run` managed job.
    * Exit code 0 always finishes cleanly (even when `done < total` due to
@@ -357,7 +434,8 @@ export class JobProgressStore {
   /**
    * Record a read of a running job's count, and whether its process is still
    * alive (undefined when it has none). The job finishes when the count
-   * reaches the total, and stops short when its process has ended first.
+   * reaches the total, and stops short when its process has ended first; a
+   * `lattice run` job only stops here, its exit unknown (see `finish`).
    * A job that has already ended is left exactly as it was.
    */
   observe(session: string, label: string, read: JobRead, alive: boolean | undefined, now = Date.now()): JobProgress | null {
@@ -369,13 +447,13 @@ export class JobProgressStore {
     if ('count' in read) {
       const { readError: _cleared, ...rest } = previous;
       job = { ...rest, ...moved(previous, read.count, now), reportedAt: now };
-      if (job.done >= job.total) job.finishedAt = now;
+      if (!job.managed && job.done >= job.total) job.finishedAt = now;
     } else {
       const since = previous.readError?.since ?? now;
       job = { ...previous, reportedAt: now, readError: { message: read.error, since, failures: (previous.readError?.failures ?? 0) + 1 } };
     }
     if (job.finishedAt === undefined && alive === false) {
-      job.stopped = PROCESS_ENDED_REASON;
+      job.stopped = job.managed ? EXIT_UNKNOWN_REASON : PROCESS_ENDED_REASON;
     }
     jobs[index] = job;
     this.write(jobs);
@@ -454,14 +532,34 @@ export class JobProgressStore {
     return open.length;
   }
 
+  /**
+   * On server start: mark the running jobs that name no data folder as this
+   * one's, so that a copy made from now on is recognised.
+   */
+  claimUnmarked(now = Date.now()): void {
+    const jobs = this.read(now);
+    if (jobs.some((job) => !job.folder && endedAt(job) === undefined)) this.write(jobs);
+  }
+
   private changed(job: JobProgress): void {
     this.changes.emit('changed', { session: job.session, label: job.label });
+    if (endedAt(job) !== undefined) this.changes.emit('ended', job);
   }
 
   private read(now: number): JobProgress[] {
     let jobs: JobProgress[];
     try {
-      jobs = parseJson(fs.readFileSync(this.file, 'utf-8')) as JobProgress[];
+      const { ino, size, mtimeMs } = fs.statSync(this.file);
+      const version = `${ino}:${size}:${mtimeMs}`;
+      if (this.parsed?.version !== version) {
+        const folder = dataFolderId(path.dirname(this.file));
+        const saved = parseJson(fs.readFileSync(this.file, 'utf-8')) as JobProgress[];
+        this.parsed = {
+          version,
+          jobs: saved.map((job) => (job.folder && job.folder !== folder && endedAt(job) === undefined ? { ...job, stopped: COPIED_REASON } : job)),
+        };
+      }
+      jobs = this.parsed.jobs;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
       throw error;
@@ -473,9 +571,12 @@ export class JobProgressStore {
   }
 
   private write(jobs: JobProgress[]): void {
-    fs.mkdirSync(path.dirname(this.file), { recursive: true });
+    const dir = path.dirname(this.file);
+    fs.mkdirSync(dir, { recursive: true });
+    const folder = dataFolderId(dir);
+    const marked = jobs.map((job) => (job.folder || endedAt(job) !== undefined ? job : { ...job, folder }));
     const temp = `${this.file}.${process.pid}.tmp`;
-    fs.writeFileSync(temp, JSON.stringify(jobs, null, 2));
+    fs.writeFileSync(temp, JSON.stringify(marked, null, 2));
     fs.renameSync(temp, this.file);
   }
 }
@@ -499,8 +600,9 @@ function moved(job: JobProgress, count: number, now: number): Pick<JobProgress, 
   return { done: count, movedAt: now, samples };
 }
 
+/** The job without its end, or the folder it ran in: it now runs wherever it is started. */
 function stripEnd(job: JobProgress): JobProgress {
-  const { stopped: _stopped, abandoned: _abandoned, finishedAt: _finished, readError: _error, ...rest } = job;
+  const { stopped: _stopped, abandoned: _abandoned, finishedAt: _finished, readError: _error, folder: _folder, ...rest } = job;
   return rest;
 }
 

@@ -1,5 +1,6 @@
 import { type JSX, type ReactNode, useCallback, useId, useLayoutEffect, useState } from 'react';
 import { isMoving, JobSheets, sheetStateOf } from '@/web/chat/components/shared/JobSheets';
+import { jobName } from '@/web/chat/components/shared/job-summary';
 import type { JobProgress } from '@/services/sessions/job-progress';
 import { useDismiss } from '@/web/chat/hooks/useDismiss';
 import { useVisualViewport } from '@/web/chat/hooks/useVisualViewport';
@@ -44,7 +45,7 @@ export function JobsPill({ jobs, now, ended, children }: { jobs: JobProgress[]; 
           className="jobs-pill__line"
           aria-expanded={open}
           aria-controls={open ? list : undefined}
-          aria-label={`${jobs.length} jobs: ${jobs.map((job) => job.label).join(', ')}`}
+          aria-label={`${jobs.length} jobs: ${jobs.map(jobName).join(', ')}`}
           onClick={() => setOpened(!open)}
         >
           {!open && sheets.map((job) => (

@@ -23,12 +23,12 @@ export function Switch({ checked, onChange, disabled, label, testId }: {
       onClick={() => onChange(!checked)}
       data-testid={testId}
       className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
-        checked ? 'bg-[#d6d3d1]' : 'bg-[#3a3634]'
+        checked ? 'bg-[var(--color-fg-strong)]' : 'bg-[var(--color-raised)]'
       }`}
     >
       <span
         className={`inline-block h-4 w-4 rounded-full shadow-sm transition-transform ${
-          checked ? 'translate-x-[18px] bg-[#1c1917]' : 'translate-x-[2px] bg-fg-2'
+          checked ? 'translate-x-[18px] bg-[var(--color-on-solid)]' : 'translate-x-[2px] bg-fg-2'
         }`}
       />
     </button>

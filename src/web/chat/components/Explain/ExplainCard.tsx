@@ -48,6 +48,8 @@ const MARK = {
   part: { glyph: '~', word: 'Add more', tone: 'text-amber-700 dark:text-amber-400' },
   revisit: { glyph: '!', word: 'Revisit', tone: 'text-rose-600 dark:text-rose-400' },
   none: { glyph: '–', word: '', tone: tk.text.faint },
+  /** A practice card marks nothing, so its ideas are listed, not scored. */
+  unmarked: { glyph: '·', word: '', tone: tk.text.faint },
 } as const;
 
 const QUIET_BTN = `text-[13px] ${tk.text.muted} hover:text-parchment-900 dark:hover:text-stone-200 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed`;
@@ -59,7 +61,9 @@ const PRIMARY_BTN = 'px-3 py-1.5 rounded-md bg-cyan-500/10 dark:bg-cyan-400/10 t
  * ideas their draft has. An idea's name shows once the draft touches it; a
  * hint is there for any idea not yet got. A stated misconception underlines
  * the sentence that says it and turns its idea to Revisit. Done (or Stop
- * here) hands the agent the result.
+ * here) hands the agent the result. A practice card (posted without a
+ * TypeSafe key) marks nothing: the user writes, Done sends it, and the agent
+ * judges it in the thread.
  */
 export function ExplainCard({ explain }: { explain: ExplainAskedData }): JSX.Element {
   const context = useContext(ExplainsContext);
@@ -81,8 +85,10 @@ function OpenExplain({ explain, state, sessionId }: { explain: ExplainAskedData;
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const backdrop = useRef<HTMLDivElement | null>(null);
 
+  const practice = Boolean(explain.practice);
+
   const runCheck = useCallback(async (draft: string) => {
-    if (!sessionId || !draft.trim() || draft.trim() === lastSent.current) return;
+    if (practice || !sessionId || !draft.trim() || draft.trim() === lastSent.current) return;
     lastSent.current = draft.trim();
     const mine = ++seq.current;
     setActivity('checking');
@@ -96,7 +102,7 @@ function OpenExplain({ explain, state, sessionId }: { explain: ExplainAskedData;
       lastSent.current = '';
       setActivity('failed');
     }
-  }, [sessionId, explain.id]);
+  }, [practice, sessionId, explain.id]);
 
   // A draft restored from this device that was never checked is checked on load.
   useEffect(() => {
@@ -109,7 +115,7 @@ function OpenExplain({ explain, state, sessionId }: { explain: ExplainAskedData;
     setText(value);
     localStorage.setItem(draftKey, value);
     if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => void runCheck(value), DEBOUNCE_MS);
+    if (!practice) timer.current = setTimeout(() => void runCheck(value), DEBOUNCE_MS);
   };
 
   const empty = !text.trim();
@@ -174,12 +180,18 @@ function OpenExplain({ explain, state, sessionId }: { explain: ExplainAskedData;
             className={`${textClasses} relative z-[1] min-h-[150px] resize-y bg-transparent outline-none ${tk.text.primary}`}
           />
         </div>
-        <div className={`flex items-center justify-between gap-3 border-t ${tk.separator} px-3 py-1.5 text-[12.5px]`}>
-          <span data-testid="explain-status" className={`font-medium ${STATUS_TONE[status]}`}>{STATUS_TEXT[status]}</span>
-          <span className={activity === 'failed' ? 'text-rose-600 dark:text-rose-400' : tk.text.faint}>
-            {activity === 'checking' ? 'Checking…' : activity === 'failed' ? 'Check failed. Keep typing to retry' : 'Checks as you type'}
-          </span>
-        </div>
+        {practice ? (
+          <div data-testid="explain-status" className={`border-t ${tk.separator} px-3 py-1.5 text-[12.5px] ${tk.text.faint}`}>
+            Not marked as you type. Done sends it to the agent to go through with you.
+          </div>
+        ) : (
+          <div className={`flex items-center justify-between gap-3 border-t ${tk.separator} px-3 py-1.5 text-[12.5px]`}>
+            <span data-testid="explain-status" className={`font-medium ${STATUS_TONE[status]}`}>{STATUS_TEXT[status]}</span>
+            <span className={activity === 'failed' ? 'text-rose-600 dark:text-rose-400' : tk.text.faint}>
+              {activity === 'checking' ? 'Checking…' : activity === 'failed' ? 'Check failed. Keep typing to retry' : 'Checks as you type'}
+            </span>
+          </div>
+        )}
       </div>
 
       {nudge && (
@@ -191,14 +203,14 @@ function OpenExplain({ explain, state, sessionId }: { explain: ExplainAskedData;
 
       <div className="mt-3">
         {explain.ideas.map((idea, n) => {
-          const shown = empty ? 'none' : shownMark(explain, marks, flags, idea.id);
+          const shown = practice ? 'unmarked' : empty ? 'none' : shownMark(explain, marks, flags, idea.id);
           const mark = MARK[shown];
           const open = openHints[idea.id];
           return (
             <div key={idea.id} className={`border-t ${tk.separator} last:border-b`}>
               <div className="flex items-center gap-2.5 py-2 text-[14px]">
                 <span className={`w-4 text-center font-bold ${mark.tone}`}>{mark.glyph}</span>
-                <span className={`flex-1 ${shown === 'none' ? tk.text.muted : tk.text.primary}`}>{shown === 'none' ? `Idea ${n + 1}` : idea.label}</span>
+                <span className={`flex-1 ${shown === 'none' || shown === 'unmarked' ? tk.text.muted : tk.text.primary}`}>{shown === 'none' || shown === 'unmarked' ? `Idea ${n + 1}` : idea.label}</span>
                 {mark.word && <span className={`text-[12.5px] ${mark.tone}`}>{mark.word}</span>}
                 {shown !== 'met' && (
                   <button type="button" onClick={() => toggleHint(idea.id)} className={`${QUIET_BTN} pl-2`} data-testid="explain-hint">
@@ -209,7 +221,7 @@ function OpenExplain({ explain, state, sessionId }: { explain: ExplainAskedData;
               {open === 'hint' && shown !== 'met' && (
                 <div className={`pb-2 pl-[26px] text-[13.5px] leading-[1.5] ${tk.text.secondary}`}>
                   {idea.hint}
-                  {shown !== 'none' && (
+                  {shown !== 'none' && shown !== 'unmarked' && (
                     <button type="button" onClick={() => dispute(idea.id)} className={`${QUIET_BTN} ml-2.5`}>
                       I covered this
                     </button>
@@ -227,12 +239,12 @@ function OpenExplain({ explain, state, sessionId }: { explain: ExplainAskedData;
       {error && <p className="mt-2 text-[13px] text-rose-600 dark:text-rose-300">Not sent: {error}</p>}
 
       <div className="mt-3 flex items-center justify-end gap-3">
-        {status !== 'demonstrated' && !empty && (
+        {!practice && status !== 'demonstrated' && !empty && (
           <button type="button" onClick={() => void finish()} disabled={finishing || !sessionId} className={QUIET_BTN} data-testid="explain-stop">
             Stop here
           </button>
         )}
-        <button type="button" onClick={() => void finish()} disabled={status !== 'demonstrated' || finishing || !sessionId} className={PRIMARY_BTN} data-testid="explain-done">
+        <button type="button" onClick={() => void finish()} disabled={(practice ? empty : status !== 'demonstrated') || finishing || !sessionId} className={PRIMARY_BTN} data-testid="explain-done">
           Done
         </button>
       </div>
@@ -243,20 +255,22 @@ function OpenExplain({ explain, state, sessionId }: { explain: ExplainAskedData;
 /** A finished card: what the user wrote, and how each idea ended, with the ideas they did not get spelled out. */
 function FinishedExplain({ state }: { state: ExplainState }): JSX.Element {
   const { asked, last, finished } = state;
-  const marks = last?.marks ?? {};
-  const flags = last?.flags ?? [];
+  const marks = finished?.marks ?? last?.marks ?? {};
+  const flags = finished?.flags ?? last?.flags ?? [];
   return (
     <div data-testid="explain-card-finished" className={`w-full rounded-lg border ${tk.card.border} ${tk.card.bg} px-3.5 py-2.5`}>
       <div className="flex items-start gap-2 text-sm leading-[1.55]">
         {finished?.passed
           ? <CheckCircle2 size={14} className="mt-[3px] shrink-0 text-emerald-600 dark:text-emerald-400" />
+          : asked.practice && finished?.text
+          ? <CheckCircle2 size={14} className={`mt-[3px] shrink-0 ${tk.text.muted}`} />
           : <CircleSlash size={14} className={`mt-[3px] shrink-0 ${tk.text.muted}`} />}
         <div className="min-w-0 flex-1">
           <div className={tk.text.muted}>{asked.prompt}</div>
           {finished?.text && <div className={`mt-0.5 ${tk.text.heading} whitespace-pre-wrap break-words`}>{finished.text}</div>}
           <div className="mt-2">
             {asked.ideas.map((idea) => {
-              const shown = finished?.text ? shownMark(asked, marks, flags, idea.id) : 'none';
+              const shown = asked.practice ? 'unmarked' : finished?.text ? shownMark(asked, marks, flags, idea.id) : 'none';
               const mark = MARK[shown];
               return (
                 <div key={idea.id} className="flex items-baseline gap-2.5 py-0.5 text-[13.5px]">

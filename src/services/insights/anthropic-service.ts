@@ -27,6 +27,8 @@ import {
 export interface ExtractedInsights {
   /** Null when the model said the user's messages do not show what the session is for. */
   context: SessionContext | null;
+  /** The mission only labels what the user pointed at; what that is about is still to come. */
+  topicUnclear?: boolean;
   theme: string;
   categories: SessionCategorySet | null;
   tags: SessionTags | null;
@@ -542,6 +544,8 @@ The goal: Someone glancing at this dashboard should immediately understand what 
 
 What you are shown: the messages the user typed and, for a session a coordinator started, the brief it was started with. Messages from other agents, workers and the server were left out, so a short reply like "yeah do it" may be answering something you cannot see. Do not guess at what it answered. If neither the brief nor the user's messages show what the session is for, set context.mission to null instead of inferring one from the assistant responses or task list; a missing mission is better than a wrong one.
 
+There is one exception, for the start of a session. When the input has a section called "The agent's explanation", and the user's request is a link, an attachment, or words too vague to name the session by, use that section to learn what the request is about, and name the topic: for "can you look at this? <link>", what the agent says the link is. The mission is still what the user asked for, about the topic the agent identified. Do not make a mission out of the agent's own steps (reading files or instructions, setting up, checking on other work) or something it noticed or offers to do. If its replies do not yet say what the user's request is about, set context.mission to null. When the user's own words name the topic, go by those, and let what the user says later correct what the agent said earlier.
+
 Names and details: every name, number, version, ticket id, repo, product or person in the mission must appear exactly as written in the input ("Opus 5.5", not "Opus 5"; the ticket the user named, not a neighbouring one). If you are not sure of a detail, use a plain word instead ("the model upgrade", "an image bug"). A vague title is fine; a wrong detail is not.
 
 Extract the following:
@@ -550,6 +554,7 @@ Extract the following:
    - project: The actual project/tool/codebase being worked ON in this session. Derive this from the conversation content — what is the user building, fixing, or discussing? The working directory may be provided as a hint, but ONLY use it if it clearly identifies a specific project (e.g. "/home/alex/code/recipe-planner" → "Recipe Planner"). IGNORE generic paths like home directories (e.g. "/home/user", "/Users/alex", "~"). IMPORTANT: The orchestrator/dashboard tool that manages these sessions lives at a directory called "lattice" — if the session is working on the orchestrator/dashboard itself, use "Lattice".
    - area: The specific component/module/domain if applicable (null if general)
    - mission: The session's overall purpose as a concise phrase, or null when the input does not show it. It is shown whole as a one-line title and never cut, so write it to fit: at most ${MISSION_MAX_CHARS} characters. This is the through-line of the WHOLE session — what someone would say the session is for — NOT the sub-task currently in progress. Sessions wander through tangents and mini-tasks; weigh the earliest requests and recurring goals over the most recent messages. Be specific and concrete. Avoid filler intros like "The goal is to..."
+   - topicKnown: true when the mission says what the subject is. false when it only labels something the user pointed at whose content the input does not show yet ("Review pull request 482", "Look at a linked document"). A mission in the user's own clear words is true.
    - scope: "minor" (quick fix), "feature" (meaningful addition), "major" (significant change)
 
 2. CATEGORIES - Work-type classification from this CLOSED set (use these exact words):
@@ -572,7 +577,7 @@ CRITICAL OUTPUT INSTRUCTIONS:
 
 JSON Structure:
 {
-  "context": { "project": "string", "area": "string|null", "mission": "string|null", "scope": "minor|feature|major" },
+  "context": { "project": "string", "area": "string|null", "mission": "string|null", "topicKnown": true|false, "scope": "minor|feature|major" },
   "categories": { "primary": "string", "secondary": ["string"] },
   "theme": "string",
   "tags": { "complexity": "routine|tricky|gnarly" }
@@ -630,7 +635,7 @@ JSON Structure:
       });
 
       const parsed = parseJson(jsonText) as {
-        context?: Omit<SessionContext, 'mission'> & { mission?: string | null };
+        context?: Omit<SessionContext, 'mission'> & { mission?: string | null; topicKnown?: boolean };
         categories?: { primary?: string; secondary?: string[] };
         theme?: string;
         tags?: SessionTags;
@@ -670,11 +675,13 @@ JSON Structure:
         return { context: null, theme: '', categories: null, tags: null };
       }
 
+      const { topicKnown, ...context } = parsed.context;
       const result: ExtractedInsights = {
         context: {
-          ...parsed.context,
+          ...context,
           mission: fitted,
         },
+        topicUnclear: topicKnown === false,
         theme: parsed.theme || 'working',
         categories,
         tags: parsed.tags || null,

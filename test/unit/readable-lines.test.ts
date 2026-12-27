@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { lineText, readable } from '../../src/web/chat/components/Visualiser/Since/readable';
+import { lineText, readable } from '../../src/web/chat/project/readable';
 
 /** 2026-12-25: a project's updates read "Waiting on conv-tides-000001 to finish its browser checks". */
 const names = {
@@ -39,7 +39,7 @@ describe('a line in a project’s updates', () => {
   });
 });
 
-/** "Committed locally as 0ab12cd3, not yet active": the outcome matters, the code does not. */
+/** 2026-12-25: "These codes are not useful", about "committed locally as 0ab12cd3, not yet active". */
 describe('commits in a project’s updates', () => {
   it.each([
     ['The readable-name fix is committed locally as 0ab12cd3, not yet active', 'The readable-name fix is committed locally, not yet active'],
@@ -67,7 +67,7 @@ describe('commits in a project’s updates', () => {
   it.each([
     'Build 0ab12cd3 is deployed but not live',
     'Waiting on dataset 1bc23de4 and training run 2cd34ef5 before the deploy',
-    'Merged PR #1234567 and thread 41234',
+    'Merged PR #1234567 and thread 68517',
     'Leader 134218161 checked; 1200000 rows pushed',
     'Statement A351723 is live',
     'Saved to answers/0ab12cd3ef.md and pushed',

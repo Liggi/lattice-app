@@ -1,19 +1,17 @@
 /**
- * The project panel as three answers (2026-10-09, thread 35160). Four weeks
- * of Jason's own status questions were nearly all quick checks on one thing:
+ * The project panel as three answers. The user's own status questions were nearly all quick checks on one thing:
  * how far a running job has got and when it ends, whether a pull request or
  * release is reviewed, green, merged or live, whether anything is actually
- * running, and what needs him. The panel shows exactly those:
+ * running, and what needs them. The panel shows exactly those:
  *
- * - Needs you: one line per thing he owns, the only amber in the panel.
+ * - Needs you: one line per thing the user owns, the only amber in the panel.
  * - Running: one row per running worker, its task over what it is doing
- *   now, with any job it started (`lattice job start`) inside the row as
- *   done of total, its rate and when it will finish (2026-10-10, thread
- *   36692: Jason could not tell which job was whose, or which had stopped).
- *   Every number is counted by Lattice from the job's work (2026-10-11,
- *   thread 38265); a job shows only "Starting" until its first item lands.
+ *   now, with any job it started (`lattice job start`) under the row as
+ *   sheets, done of total, its rate and when it will finish.
+ *   Every number is counted
+ *   by Lattice from the job's work.
  *   Workers with a stuck job come first, then those with a moving job, then
- *   the rest; finished jobs sit last as one faded line each until the
+ *   the rest. Ended jobs fold under Recent jobs until the
  *   coordinator has dealt with the report that followed them. The list is
  *   refetched when the server pushes a jobs-changed frame, with a slow poll
  *   behind it.
@@ -27,12 +25,13 @@
  */
 
 import React, { type JSX, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, ChevronDown, ChevronRight, PackageCheck } from 'lucide-react';
+import { ChevronDown, ChevronRight, History, PackageCheck, type LucideIcon } from 'lucide-react';
+import { useNotifications } from '../Notifications/NotificationsProvider';
 import { ShipStateIcon } from './ShipStateIcon';
-import { cannotRead, hasStarted, isIndeterminateJob, isStalled, jobRate, needsLook, PROCESS_ENDED_REASON, quietSince } from '@/types/job-stall';
+import { isIndeterminateJob, needsLook, PROCESS_ENDED_REASON } from '@/types/job-stall';
 import { useActivityStream, useActivityStreamSubscription } from '@/web/chat/contexts/ActivityStreamContext';
-import { SessionStateIcon } from '@/web/chat/components/shared/session-state-icon/SessionStateIcon';
-import { JobProgressBar } from '@/web/chat/components/shared/JobProgressBar';
+import { JobSheetRow, JobSheets } from '@/web/chat/components/shared/JobSheets';
+import { endWords, jobName } from '@/web/chat/components/shared/job-summary';
 import { Tooltip, TooltipContentPlain, TooltipTrigger } from '@/web/chat/components/ui/tooltip';
 import type { WorkerCardState } from '@/types/worker-events';
 import type { JobProgress } from '@/services/sessions/job-progress';
@@ -58,8 +57,6 @@ interface NarrowPanelProps {
   onOpenWorker?: (conversationId: string) => void;
   /** A job opens its own detail in Jobs, by the job's id (`job-links.ts`); its worker stays a tap away on the worker's row and in that detail. */
   onOpenJob?: (jobId: string) => void;
-  /** A last section, drawn by the caller: the coordinator's profile roles. */
-  footer?: React.ReactNode;
   /** The project's threads as a step chain, drawn by the caller; null when it has none. */
   track?: React.ReactNode;
   /** Screenshots and links the conversation has produced. */
@@ -72,7 +69,7 @@ export interface WorkerJobs {
   stalled: boolean;
 }
 
-export function NarrowPanel({ coordinatorId, attention, backlog = null, workers, carrying = NO_WORKERS, coordinatorRunning, renderWorker, onOpenJob, footer = null, track = null, outputs = null }: NarrowPanelProps): JSX.Element {
+export function NarrowPanel({ coordinatorId, attention, backlog = null, workers, carrying = NO_WORKERS, coordinatorRunning, renderWorker, onOpenJob, track = null, outputs = null }: NarrowPanelProps): JSX.Element {
   const jobs = useJobs(coordinatorId, workers);
   const shipping = usePolled<ProjectShipping>(coordinatorId && `/api/conv/${encodeURIComponent(coordinatorId)}/shipping`, 30_000);
   const now = useNow(30_000);
@@ -94,23 +91,27 @@ export function NarrowPanel({ coordinatorId, attention, backlog = null, workers,
         </Section>
       )}
       {track}
-      <Section title="Running" testId="panel-running">
-        {running.length === 0 && ended.length === 0 && <Empty>Nothing running</Empty>}
+      <Section title="Running" testId="panel-running" beside={<AllJobs />}>
+        {running.length === 0 && <Empty>Nothing running</Empty>}
         {running.map((row) => (row.kind === 'worker'
           ? renderWorker(row.worker, row.jobs.length > 0
             ? { content: row.jobs.map((job) => <WorkerJob key={job.label} job={job} now={now} onOpen={onOpenJob} />), stalled: row.rank === 0 }
             : undefined)
           : <JobRow key={`${row.job.session}:${row.job.label}`} job={row.job} now={now} onOpen={onOpenJob} />))}
-        {ended.map((job) => <EndedJobRow key={`${job.session}:${job.label}`} job={job} onOpen={onOpenJob} />)}
+        {ended.length > 0 && (
+          <HistoryGroup key={coordinatorId} label="Recent jobs" icon={History} testId="panel-recent-jobs">
+            {ended.map((job) => <EndedJobRow key={`${job.session}:${job.label}`} job={job} onOpen={onOpenJob} />)}
+          </HistoryGroup>
+        )}
       </Section>
       <Section title="Pull requests and releases" testId="panel-shipping">
         {items === null && <Empty>Checking</Empty>}
         {items?.length === 0 && unread.length === 0 && <Empty>No open pull requests, nothing shipped today</Empty>}
         {items?.filter((item) => !SHIPPED.includes(item.stage)).map((item) => <ShipRow key={item.key} item={item} now={now} />)}
         {items?.some((item) => SHIPPED.includes(item.stage)) && (
-          <ShippedGroup>
+          <HistoryGroup label="Shipped" icon={PackageCheck} testId="panel-shipped">
             {items.filter((item) => SHIPPED.includes(item.stage)).map((item) => <ShipRow key={item.key} item={item} now={now} />)}
-          </ShippedGroup>
+          </HistoryGroup>
         )}
         {unread.length > 0 && (
           <div data-testid="panel-shipping-unread" className="flex flex-col gap-0.5 px-2 pl-[46px] text-[12px] text-fg-3/70">
@@ -119,15 +120,27 @@ export function NarrowPanel({ coordinatorId, attention, backlog = null, workers,
         )}
       </Section>
       <OutputsSection outputs={outputs} excludeHrefs={shippedHrefs} />
-      {footer}
     </div>
   );
 }
 
-export function Section({ title, testId, children }: { title: string; testId: string; children: React.ReactNode }): JSX.Element {
+/** Out from this project's jobs to everyone's, also while this one has none. */
+export function AllJobs(): JSX.Element {
+  const { show } = useNotifications();
+  return (
+    <button type="button" data-testid="panel-all-jobs" onClick={() => show('jobs')} className="-my-1.5 flex min-h-8 cursor-pointer items-center gap-1 text-[12.5px] font-normal text-fg-3 hover:text-fg">
+      All jobs<ChevronRight size={13} aria-hidden />
+    </button>
+  );
+}
+
+export function Section({ title, testId, beside, children }: { title: string; testId: string; beside?: React.ReactNode; children: React.ReactNode }): JSX.Element {
   return (
     <section data-testid={testId} className="flex flex-col gap-1">
-      <h3 className="px-2 pb-1.5 pl-[46px] text-[13px] font-medium text-fg-2">{title}</h3>
+      <div className="flex items-center justify-between gap-3 px-2 pb-1.5 pl-[46px]">
+        <h3 className="text-[13px] font-medium text-fg-2">{title}</h3>
+        {beside}
+      </div>
       {children}
     </section>
   );
@@ -176,182 +189,22 @@ function runningRows(workers: WorkerCardState[], carrying: ReadonlySet<string>, 
 }
 
 /**
- * A job inside its worker's row: the label and count, the tick strip, and
- * its rate and when it will finish, or that it is stuck. Before its first
- * item it is one line, "Starting". It sits under the worker's row, not
- * inside it, so tapping the job opens the job in Jobs and tapping the
- * worker's task above it still opens the worker.
+ * A job under its worker's row: its sheets, name and count, with its rate
+ * and time left or why it waits or has stalled (`JobSheets.tsx`). It sits
+ * under the worker's row, not inside it, so tapping the job opens the job in
+ * Jobs and tapping the worker's task above it still opens the worker.
  */
 function WorkerJob({ job, now, onOpen }: { job: JobProgress; now: number; onOpen?: (jobId: string) => void }) {
-  const stuck = needsLook(job, now);
-  const hasCount = counted(job);
-  const Tag = onOpen ? 'button' : 'span';
-  return (
-    <Tag
-      {...(onOpen ? { type: 'button' as const, onClick: () => onOpen(encodeLocalJobId(job.session, job.label)) } : {})}
-      data-testid="panel-job"
-      data-job-state={jobState(job, now)}
-      className={`mt-1 -mx-1.5 flex flex-col rounded-sm px-1.5 py-1 text-left ${onOpen ? 'hover:bg-surface-2' : ''}`}
-    >
-      {hasCount ? (
-        <>
-          <span className="min-w-0 break-words text-pretty text-[12.5px] leading-[1.45] text-fg-2">{job.label}</span>
-          <Ticks done={job.done} total={job.total} stalled={stuck} />
-          <span className="mt-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[12px]">
-            <JobStatus job={job} now={now} />
-            <span className="ml-auto"><JobCount job={job} stalled={stuck} /></span>
-          </span>
-        </>
-      ) : (
-        <>
-          <StartingLine job={job} now={now} />
-          <span className="mt-1.5 text-[12px] empty:hidden"><JobStatus job={job} now={now} /></span>
-        </>
-      )}
-    </Tag>
-  );
+  return <JobSheetRow job={job} now={now} place="worker" pace testId="panel-job" onOpen={onOpen} />;
 }
 
 /**
- * Whether the row draws a count and strip: once the job moves, or from the
- * start when work was already done before it was started (a scan tracked
- * partway through), since that count was read from the work too.
- */
-function counted(job: JobProgress): boolean {
-  return job.total > 0 && (hasStarted(job) || job.done > 0);
-}
-
-/** What the panel's tests and the row's tone go by. */
-function jobState(job: JobProgress, now: number): string {
-  if (cannotRead(job) !== null) return 'unreadable';
-  if (isIndeterminateJob(job)) return isStalled(job, now) ? 'silent' : 'running';
-  if (!hasStarted(job)) return isStalled(job, now) ? 'starting-stalled' : 'starting';
-  return isStalled(job, now) ? 'stalled' : 'moving';
-}
-
-/**
- * Before the first item there is no count worth drawing: "Starting: Turns
- * checked, 4 min", grey, amber once it has taken twice as long as its agent
- * said one item takes, or 20 minutes (`job-stall.ts`). A job with no count
- * says "Running: Sweep finished, 24 min", amber once its command goes quiet.
- */
-function StartingLine({ job, now }: { job: JobProgress; now: number }) {
-  const late = isStalled(job, now);
-  if (isIndeterminateJob(job)) {
-    return late
-      ? <Caution testId="panel-job-running">{job.label}: no output for {duration(now - quietSince(job))}</Caution>
-      : <span data-testid="panel-job-running" className="break-words text-pretty text-[12.5px] text-fg-2">Running: {job.label}, {duration(now - job.startedAt)}</span>;
-  }
-  const text = `Starting: ${job.label}, ${duration(now - job.startedAt)}`;
-  return late
-    ? <Caution testId="panel-job-starting">{text}</Caution>
-    : <span data-testid="panel-job-starting" className="break-words text-pretty text-[12.5px] text-fg-3">{text}</span>;
-}
-
-/** The line under a job: the count can't be read, it is stuck, or its rate and time left. */
-function JobStatus({ job, now }: { job: JobProgress; now: number }) {
-  const error = cannotRead(job);
-  if (error !== null) return <Caution testId="panel-job-unreadable">Can't read the count: {error}</Caution>;
-  if (isIndeterminateJob(job)) {
-    const note = job.stage ?? job.message;
-    return note ? <span data-testid="panel-job-stage" className="break-words text-pretty text-fg-3">{note}</span> : null;
-  }
-  if (!hasStarted(job)) {
-    if (job.done === 0) return null;
-    const waited = duration(now - job.startedAt);
-    return isStalled(job, now)
-      ? <Caution testId="panel-job-starting">No new item in {waited}</Caution>
-      : <span data-testid="panel-job-starting" className="text-fg-3">No new item yet, {waited}</span>;
-  }
-  if (isStalled(job, now)) return <Caution testId="panel-job-stuck">No progress for {duration(now - job.movedAt)}</Caution>;
-  const pace = jobPace(job, now);
-  return pace ? <span data-testid="panel-job-pace" className="text-fg-3">{pace}</span> : null;
-}
-
-function JobCount({ job, stalled }: { job: JobProgress; stalled: boolean }) {
-  return (
-    <span className="shrink-0 whitespace-nowrap tabular-nums text-fg-3">
-      <span className={stalled ? 'text-fg-2' : 'text-fg'}>{count(job.done)}</span> of {count(job.total)}
-    </span>
-  );
-}
-
-/** Stuck, said so it cannot be missed: the caution icon and amber words. */
-function Caution({ testId, children }: { testId: string; children: React.ReactNode }) {
-  return (
-    <span data-testid={testId} className="flex items-start gap-1.5 font-medium text-amber-400">
-      <AlertTriangle size={12} strokeWidth={2.25} className="mt-[3px] shrink-0" aria-hidden />
-      <span className="min-w-0 break-words text-pretty">{children}</span>
-    </span>
-  );
-}
-
-/**
- * "12 a minute, about 8 min left": the rate measured from the job's moves
- * (`job-stall.ts`), so nothing until it has moved twice.
- */
-function jobPace(job: JobProgress, now: number): string | null {
-  const rate = jobRate(job);
-  if (rate <= 0) return null;
-  const perMinute = rate * 60_000;
-  const speed = perMinute >= 1 ? `${count(Math.round(perMinute))} a minute` : `one every ${duration(1 / rate)}`;
-  return `${speed}, ${timeLeft((job.total - job.done) / rate - (now - job.movedAt)).toLowerCase()}`;
-}
-
-/**
- * A running job with no worker row to sit in: one the coordinator reports
- * for itself (2026-10-10, thread 36135; Jason picked the tick strip over a
- * plain bar and a filling cube). A cube, the label, and 48 fine ticks lit in
- * proportion, the next one cyan and breathing while the job moves: the
- * motion says it is alive, so the row does not say when it last moved. A job
- * that has stalled (`job-stall.ts`) goes still, grey ticks and an idle
- * cube, and says it is stuck.
+ * A running job with no worker row to sit in: one the coordinator, or a
+ * plain chat, reports for itself. Sheets where a worker has its cube, so a
+ * job never reads as a worker.
  */
 export function JobRow({ job, now, onOpen }: { job: JobProgress; now: number; onOpen?: (jobId: string) => void }): JSX.Element {
-  const stuck = needsLook(job, now);
-  const hasCount = counted(job);
-  const body = (
-    <>
-      <span className={`flex h-7 w-7 shrink-0 items-center justify-center ${stuck || (!hasStarted(job) && !isIndeterminateJob(job)) ? 'text-fg-3' : 'text-fg-2'}`}>
-        <SessionStateIcon state={stuck ? { kind: 'idle' } : { kind: 'working', level: 1 }} variant="session" />
-      </span>
-      <span className="flex min-h-7 min-w-0 flex-1 flex-col justify-center">
-        {hasCount ? (
-          <>
-            <span className={`min-w-0 text-[13.5px] leading-[20px] break-words text-pretty ${stuck ? 'text-fg-2' : 'text-fg'}`}>{job.label}</span>
-            <Ticks done={job.done} total={job.total} stalled={stuck} />
-            <span className="mt-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[12px]">
-              <JobStatus job={job} now={now} />
-              <span className="ml-auto"><JobCount job={job} stalled={stuck} /></span>
-            </span>
-          </>
-        ) : (
-          <>
-            <span className="leading-[20px]"><StartingLine job={job} now={now} /></span>
-            <span className="mt-1.5 text-[12px] empty:hidden"><JobStatus job={job} now={now} /></span>
-          </>
-        )}
-      </span>
-    </>
-  );
-  const state = jobState(job, now);
-  return onOpen ? (
-    <button type="button" data-testid="panel-job" data-job-state={state} onClick={() => onOpen(encodeLocalJobId(job.session, job.label))} className={`${ROW} text-left hover:bg-surface-2`}>{body}</button>
-  ) : (
-    <div data-testid="panel-job" data-job-state={state} className={ROW}>{body}</div>
-  );
-}
-
-/** Unified calm thin progress bar matching Running now and the chat composer strip. */
-function Ticks({ done, total, stalled }: { done: number; total: number; stalled: boolean }) {
-  return (
-    <JobProgressBar
-      done={done}
-      total={total > 0 ? total : null}
-      state={stalled ? 'stalled' : 'working'}
-      className="mt-2"
-    />
-  );
+  return <JobSheetRow job={job} now={now} place="panel" pace testId="panel-job" onOpen={onOpen} />;
 }
 
 /**
@@ -363,17 +216,17 @@ function Ticks({ done, total, stalled }: { done: number; total: number; stalled:
  * Tapping it opens the job in Jobs, whose detail links to the worker that ran it. The server stops listing it once
  * the coordinator has dealt with the report its worker wrote after it
  * (`isDealtWith`), so while it is here, the result is still waiting on the
- * coordinator. A finished job's cube is solid; a stopped one keeps the idle
- * outline.
+ * coordinator. A finished job's sheets are green; a stopped one's are rose,
+ * filled as far as it got.
  */
 function EndedJobRow({ job, onOpen }: { job: JobProgress; onOpen?: (jobId: string) => void }) {
   const body = (
     <>
       <span className="flex h-7 w-7 shrink-0 items-center justify-center text-fg-3">
-        {job.finishedAt ? <DoneCube /> : <SessionStateIcon state={{ kind: 'idle' }} variant="session" />}
+        <JobSheets done={job.done} total={job.total > 0 ? job.total : null} state={job.finishedAt ? 'completed' : 'failed'} width={28} />
       </span>
       <span className="flex min-h-7 min-w-0 flex-1 flex-col justify-center">
-        <span className="text-[13px] leading-[1.45] break-words text-pretty text-fg-2">{job.label}</span>
+        <span className="text-[13px] leading-[1.45] break-words text-pretty text-fg-2">{jobName(job)}</span>
         <span className="mt-0.5 text-[12.5px] leading-[1.4] break-words text-pretty text-fg-3">
           {job.finishedAt
             ? <FinishedAt at={job.finishedAt} />
@@ -392,9 +245,13 @@ function EndedJobRow({ job, onOpen }: { job: JobProgress; onOpen?: (jobId: strin
 
 /** "Stopped at 116 of 180 when its process ended.", or the count and then why, as a sentence. */
 function stoppedLine(job: JobProgress): string {
-  const at = `Stopped at ${count(job.done)} of ${count(job.total)}`;
-  if (job.stopped === PROCESS_ENDED_REASON) return `${at} when its process ended.`;
-  return job.stopped ? `${at}. ${sentence(job.stopped)}` : `${at}.`;
+  if (isIndeterminateJob(job)) {
+    if (job.stopped === PROCESS_ENDED_REASON) return 'Process ended.';
+    return sentence(endWords(job));
+  }
+  const at = `at ${count(job.done)} of ${count(job.total)}`, words = endWords(job);
+  if (job.stopped === PROCESS_ENDED_REASON) return `Stopped ${at} when its process ended.`;
+  return ['Failed', 'Stopped', 'Timed out'].includes(words) ? `${words} ${at}.` : `Stopped ${at}. ${sentence(words)}`;
 }
 
 /** A reason as a sentence: capital first letter, full stop at the end. */
@@ -443,17 +300,6 @@ function FinishedAt({ at }: { at: number }) {
         <div className="max-w-60 px-3 py-2 text-xs text-fg-2">Finished, waiting for the coordinator to deal with the report</div>
       </TooltipContentPlain>
     </Tooltip>
-  );
-}
-
-/** The worker cube, whole: three faces lit, nothing moving. */
-function DoneCube() {
-  return (
-    <svg width={22} height={22} viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M4.6 7.75 L12 12 L12 20.5 L4.6 16.25 Z" fill="currentColor" fillOpacity={.6} />
-      <path d="M12 12 L19.4 7.75 L19.4 16.25 L12 20.5 Z" fill="currentColor" fillOpacity={.4} />
-      <path d="M12 3.5 L19.4 7.75 L12 12 L4.6 7.75 Z" fill="currentColor" fillOpacity={.8} />
-    </svg>
   );
 }
 
@@ -594,26 +440,25 @@ function BranchGroupRow({ item, branches, now }: { item: ShipItem; branches: Non
 /** Stages with nothing left to do: these fold under one Shipped row so what is still moving leads. */
 const SHIPPED: ShipStage[] = ['live', 'merged-unchecked', 'published'];
 
-/**
- * What has shipped in the last day, folded under one quiet row at the end of
- * the list, as the sidebar folds its Sleeping sessions: the row's icon in the
- * icon column and its label in the title column, dimmer than the rows above,
- * with the chevron after the label (2026-10-11, thread 39326: "getting a
- * little backed up here, big list"). Clicking it again folds it back.
- */
-function ShippedGroup({ children }: { children: React.ReactNode }) {
+/** Keep past work accessible in one quiet row below the live items. */
+function HistoryGroup({ label, icon: Icon, testId, children }: {
+  label: string;
+  icon: LucideIcon;
+  testId: string;
+  children: React.ReactNode;
+}) {
   const [open, setOpen] = useState(false);
   const Chevron = open ? ChevronDown : ChevronRight;
   return (
-    <div data-testid="panel-shipped" className="flex flex-col gap-1">
+    <div data-testid={testId} className="flex flex-col gap-1">
       <button
         type="button"
         onClick={() => setOpen((was) => !was)}
         aria-expanded={open}
         className="flex w-full items-center gap-2.5 rounded-sm px-2 py-1 text-left text-[12px] text-fg-3/70 hover:bg-surface-2 hover:text-fg-2"
       >
-        <span className="flex w-7 shrink-0 justify-center"><PackageCheck size={14} strokeWidth={1.75} /></span>
-        <span>Shipped</span>
+        <span className="flex w-7 shrink-0 justify-center"><Icon size={14} strokeWidth={1.75} /></span>
+        <span>{label}</span>
         <Chevron size={11} className="-ml-1.5 opacity-60" />
       </button>
       {open && children}
@@ -689,20 +534,4 @@ function clock(at: number): string {
 function when(at: number, now: number): string {
   const sameDay = new Date(at).toDateString() === new Date(now).toDateString();
   return sameDay ? clock(at) : new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-}
-
-/** "4 min", with a non-breaking space so a wrapped line never splits it. */
-function duration(ms: number): string {
-  const minutes = Math.round(ms / 60_000);
-  if (minutes < 1) return 'under a minute';
-  if (minutes < 90) return `${minutes}\u00a0min`;
-  return `${Math.round(minutes / 30) / 2} hours`;
-}
-
-function timeLeft(ms: number): string {
-  const minutes = Math.round(ms / 60_000);
-  if (minutes < 1) return 'Under a minute left';
-  if (minutes < 90) return `About ${minutes} min left`;
-  const hours = Math.round(minutes / 30) / 2;
-  return `About ${hours} hours left`;
 }

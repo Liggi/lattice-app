@@ -26,6 +26,7 @@ import { createLogger } from '../infrastructure/logger.js';
 import { ConversationService } from './conversation-service.js';
 import { keptHere, weighed, weighByRecentWork } from './familiar-faces.js';
 import { itemsFor, learn, material, quotes, recordUse, reinforce, retire } from './knowledge.js';
+import { writeGists } from './note-gists.js';
 import { usersMessages } from './message-reactions.js';
 import { personOf } from './people.js';
 import { latticeCli } from './pickup-prompts.js';
@@ -324,7 +325,10 @@ export function learnLesson(conversationId: string, lesson: NewLesson): LessonOu
     ...(said ? { said } : {}), ...(lasting ? { lasting } : {}), ...(replaces ? { replaces } : {}),
     ...(reference ? { reference: /^https?:\/\//.test(reference) ? { url: reference } : { path: reference } } : {}),
   });
-  if (outcome.status !== 'refused') noteLearned(conversationId, outcome.item, outcome.status === 'learned' ? 'new' : 'again');
+  if (outcome.status !== 'refused') {
+    noteLearned(conversationId, outcome.item, outcome.status === 'learned' ? 'new' : 'again');
+    void writeGists(outcome.item.id);
+  }
   return outcome;
 }
 

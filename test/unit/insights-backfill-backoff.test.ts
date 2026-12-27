@@ -58,7 +58,9 @@ function buildHarness(): Harness {
       debug: () => {},
       error: () => {},
     },
-    backfillInFlight: new Set<string>(),
+    namingInFlight: new Set<string>(),
+    namingAgain: new Map<string, unknown>(),
+    failedUntil: new Map<string, number>(),
     backfillCooldownUntil: cooldowns,
     getCachedInsightsForSessions: getCached,
     recomputeStaleInsights: recompute,
@@ -193,7 +195,7 @@ describe('InsightsEngine.backfillMissing failure memory', () => {
     await h.engine.backfillMissing(['conv-a']);
     await flush();
 
-    const inFlight = (h.engine as unknown as { backfillInFlight: Set<string> }).backfillInFlight;
+    const inFlight = (h.engine as unknown as { namingInFlight: Set<string> }).namingInFlight;
     expect(inFlight.size).toBe(0);
   });
 });

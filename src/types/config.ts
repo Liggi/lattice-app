@@ -39,6 +39,8 @@ export interface ServerConfig {
    * Example: 'claude-opus-4-8'
    */
   defaultModel?: string;
+  /** Claude reasoning effort for new standalone sessions; unset runs the Claude CLI's own default. */
+  defaultClaudeEffort?: string;
   /**
    * Which provider a new session starts on when none is picked: Claude
    * (default), OpenAI through Codex, Google through Antigravity, Inkling on
@@ -47,6 +49,8 @@ export interface ServerConfig {
   defaultProvider?: 'claude' | 'codex' | 'antigravity' | 'inkling' | 'endpoint';
   /** Codex model for new OpenAI sessions; unset uses Lattice's default. */
   defaultCodexModel?: string;
+  /** Codex reasoning effort for new standalone OpenAI sessions; unset uses Lattice's default. */
+  defaultCodexEffort?: string;
   /** Antigravity picker id (`agy:gemini-4-neon`) for new Google sessions; unset uses Lattice's default. */
   defaultAntigravityModel?: string;
   /** The model of the saved endpoint new sessions start on when `defaultProvider` is 'endpoint'. */
@@ -492,6 +496,20 @@ export interface GenerationConfig {
    */
   projectName?: boolean;
   /**
+   * One plain sentence for each long note a character keeps, shown over it in
+   * their sheet (one model call per note, from its own words alone). Off unless
+   * it is turned on here: the sheet shows the notes whole.
+   */
+  noteGists?: boolean;
+  /**
+   * What is worth remembering of each character's finished work, for their
+   * sheet (services/sessions/journal.ts): one model call for each assignment a
+   * worker finishes, and one more when somebody has finished several. The
+   * first time it is turned on it also reads the past, one assignment at a
+   * time. Off unless it is turned on here.
+   */
+  journal?: boolean;
+  /**
    * The cold-read check on an agent's `lattice ask` card: one Anthropic API
    * call per card, which can send the card back once if the user could not
    * decide from the Inbox alone. Off (the default, even with a key saved):
@@ -502,7 +520,7 @@ export interface GenerationConfig {
 
 /** The model calls Lattice makes on its own, each routable on its own. */
 export type BackgroundJob = Exclude<keyof GenerationConfig, 'gemini' | 'questionCheck'>;
-export const BACKGROUND_JOBS: BackgroundJob[] = ['insights', 'projectName', 'workerActivity', 'workerReportSummary', 'sessionSummary', 'sessionReview', 'permissionPatterns', 'turnCapture'];
+export const BACKGROUND_JOBS: BackgroundJob[] = ['insights', 'projectName', 'workerActivity', 'workerReportSummary', 'sessionSummary', 'sessionReview', 'permissionPatterns', 'turnCapture', 'noteGists', 'journal'];
 
 /**
  * Where a background call goes. `model` overrides the caller's own choice on

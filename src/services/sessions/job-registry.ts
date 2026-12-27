@@ -11,7 +11,7 @@ import { configDirNow } from '@/utils/constants.js';
 import { parseJson } from '@/utils/json.js';
 import { createLogger } from '@/services/infrastructure/logger.js';
 import { pluginJobProviders } from '@/services/plugins/plugin-registry.js';
-import { cannotRead, hasStarted, isIndeterminateJob, isStalled, jobRate, quietSince } from '@/types/job-stall.js';
+import { cannotRead, hasStarted, isIndeterminateJob, isStalled, jobRate, quietSince, READ_ERROR_LEAD } from '@/types/job-stall.js';
 import { decodeLocalJobId, encodeLocalJobId, isActiveJobState, isWork, type JobLifecycleState, type JobProjectRef, type JobProviderWarning, type JobRecord, type JobsFeedResponse } from '@/types/jobs.js';
 import { InsightsEngine } from '@/services/insights/insights-engine.js';
 import { ConversationService } from './conversation-service.js';
@@ -24,6 +24,8 @@ import { SessionInfoService } from './session-info-service.js';
 import { attachProjectContext, foldSuperseded, foldWatchers, threadWhy, type ProjectReader } from './job-orientation.js';
 import { readProjectState } from './project-state.js';
 import { readWorkerStates } from './worker-events.js';
+import type { CiWaitChecks } from './ci-wait-checks.js';
+import { ciWaitChecks } from './ci-wait-watch.js';
 import type { WorkerCardState } from '@/types/worker-events.js';
 import { sessionTitle, UNNAMED_SESSION } from '@/types/session-title.js';
 import { sessionTopic } from './session-topic.js';
@@ -204,9 +206,11 @@ export function mapLocalJob(job: JobProgress, now: number, resolveProject: Proje
     }
   } else {
     const readErr = cannotRead(job);
-    if (readErr !== null) {
+    if (job.service) {
+      state = 'working';
+    } else if (readErr !== null) {
       state = 'stalled';
-      stateReason = `Cannot read count: ${readErr}`;
+      stateReason = `${READ_ERROR_LEAD}${readErr}`;
     } else if (job.waiting) {
       state = 'waiting';
       stateReason = job.waiting;
@@ -275,6 +279,7 @@ export function mapLocalJob(job: JobProgress, now: number, resolveProject: Proje
     canStop: ended === undefined && Boolean(job.managed || job.pid),
     externalUrl: null,
     detailView: null,
+    ...(job.service ? { service: true } : {}),
   };
 }
 
@@ -321,6 +326,10 @@ export interface CollectJobsDeps {
    * link to a finished job opens that job.
    */
   keepId?: string | null;
+  /** Puts the CI checks a waiting job waits on onto its record (`ci-wait-checks.ts`); none when a test passes its own local jobs. */
+  ciChecks?: Pick<CiWaitChecks, 'attach'> | null;
+  /** A session's working directory, where a `gh` command with no `--repo` ran. */
+  cwdOf?: (session: string) => string | null;
 }
 
 export async function collectJobsFeed(deps: CollectJobsDeps = {}): Promise<JobsFeedResponse> {
@@ -359,6 +368,21 @@ export async function collectJobsFeed(deps: CollectJobsDeps = {}): Promise<JobsF
   const resolvePurpose = deps.resolvePurpose ?? defaults?.resolvePurpose ?? (() => null);
   const readProject = deps.readProject ?? defaults?.readProject ?? (() => null);
   const localRecords = localRaw.map((job) => mapLocalJob(job, now, resolveProject, resolveWhy));
+  const ciChecks = deps.ciChecks !== undefined ? deps.ciChecks : (deps.localJobs ? null : ciWaitChecks());
+  if (ciChecks) {
+    const cwdOf = deps.cwdOf ?? ((session: string) => {
+      try {
+        return ConversationService.getInstance().getConversation(session)?.workingDirectory ?? null;
+      } catch {
+        return null;
+      }
+    });
+    try {
+      ciChecks.attach(localRecords, cwdOf, now);
+    } catch (error) {
+      logger.warn('Could not attach CI checks to waiting jobs', { error: error instanceof Error ? error.message : String(error) });
+    }
+  }
   const noticeAt = deps.noticeAt ?? (deps.localJobs ? () => null : jobNoticeAt);
   localRecords.forEach((record, i) => {
     if (record.state !== 'stalled' && record.state !== 'failed') return;
@@ -390,7 +414,7 @@ export async function collectJobsFeed(deps: CollectJobsDeps = {}): Promise<JobsF
     return bTime - aTime;
   });
 
-  // Work only: a script watching several runs keeps its row but is not counted.
+  // Work only: a script watching several runs, or a service, keeps its row but is not counted.
   const active = jobs.filter((job) => isActiveJobState(job.state) && isWork(job));
   const stalledCount = active.filter((job) => job.state === 'stalled').length;
   // The sidebar's red count: recent failures nobody has dismissed on Jobs.

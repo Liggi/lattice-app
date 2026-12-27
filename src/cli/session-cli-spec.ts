@@ -10,6 +10,8 @@
  * from the same table the parser validates against, so it cannot go stale.
  */
 
+import { HINT_NOTE_MAX, HINT_PICTURES, HINT_TITLE_MAX } from '../types/study-hint.js';
+
 export type FlagKind = 'boolean' | 'string' | 'int';
 
 export interface FlagSpec {
@@ -85,8 +87,8 @@ export const SESSION_VERBS: VerbSpec[] = [
     summary: 'Create and launch a new conversation on the running server.',
     positionals: [{ name: 'prompt', rest: true }],
     flags: [
-      { name: 'model', kind: 'string', value: 'ID', desc: 'Model id, e.g. claude-opus-5-5.' },
-      { name: 'provider', kind: 'string', value: 'P', desc: 'claude (default) or codex.' },
+      { name: 'model', kind: 'string', value: 'ID', desc: 'Model id, e.g. claude-opus-5-6.' },
+      { name: 'provider', kind: 'string', value: 'P', desc: 'claude, codex or antigravity. Omit to use the model or coordinator defaults.' },
       { name: 'reasoning-effort', kind: 'string', value: 'E', desc: 'Codex: minimal | low | medium | high | xhigh; Claude: low | medium | high | xhigh | max (its --effort). Without it the session takes the configured default.' },
       { name: 'fast', kind: 'boolean', desc: 'Codex only: run every turn on Codex\'s Fast tier (about 1.5x speed, more usage). Models Codex does not list with a Fast tier run at normal speed.' },
 
@@ -371,14 +373,16 @@ export const SESSION_VERBS: VerbSpec[] = [
         '  --reconcile <seq> --as handled|superseded|open --with "<what happened>" is\n' +
         '  how each one gets a disposition. There is no blanket clear, and nothing is\n' +
         '  inferred from the text of a note.',
-      'Every question to the user goes through `lattice ask --thread <id>` (a\n' +
-        '  decision, go-ahead, review, or an open-ended --kind info or --kind access with\n' +
-        '  no options) BEFORE --thread <id> --owner user --waiting-on decision:"…" hands\n' +
+      'Ask ordinary questions directly in chat. For a decision that needs tracking,\n' +
+        '  use `lattice ask --thread <id>` (2-4 choices)\n' +
+        '  BEFORE --thread <id> --owner user --waiting-on decision:"…" hands\n' +
         '  the thread to them: Lattice refuses that hand-over without an open card on the\n' +
         '  thread, and --open cannot hand a new thread over at all (open it, ask, then\n' +
-        '  hand it over). If the user writes to you while the card is open, their\n' +
-        '  message settles it; if you still need their call, post the card again (with\n' +
-        '  its mockups, draft and options) before handing the thread back.',
+        '  hand it over). When their feedback makes the options out of date, hold\n' +
+        '  the card back (`lattice ask --recheck`), which gives you the thread back,\n' +
+        '  and put up a new version (`--revises`) when it is ready. A chat message leaves the card open and\n' +
+        '  picks no option by itself: when it plainly answers the question, act on it,\n' +
+        '  withdraw the card with that as the reason, and update the thread.',
       'A decision binds until something says otherwise, by seq. --decide "<the new\n' +
         '  rule>" --replaces <seq> records the correction and takes the old one out of\n' +
         '  the active set in the same note; --retire <seq> --with "<why>" withdraws one\n' +
@@ -419,11 +423,16 @@ export const SESSION_VERBS: VerbSpec[] = [
     summary: 'The workers a coordinator has dispatched, what each is on, and where it stands.',
     positionals: [{ name: 'conv', required: true }],
     flags: [
+      { name: 'all', kind: 'boolean', desc: 'Also list the older finished workers.' },
       { name: 'host', kind: 'string', value: 'H', desc: 'Server host (default: from config).' },
       { name: 'port', kind: 'int', value: 'N', desc: 'Server port (default: from config).' },
       JSON_FLAG,
     ],
     notes: [
+      'Lists every worker with anything outstanding and the 8 most recently active.\n' +
+        '  Older ones that are archived with nothing left to act on are counted on\n' +
+        '  stderr, and --all lists them too. --json always holds every worker, with\n' +
+        '  `settled` true on the finished ones.',
       'Readable by anyone, including the workers themselves: a worker picked up\n' +
         '  from this coordinator can see who else is on the project and what they are\n' +
         '  doing without the coordinator naming them. The same is true of `state`.',
@@ -439,7 +448,7 @@ export const SESSION_VERBS: VerbSpec[] = [
     positionals: [{ name: 'conv', required: true }],
     flags: [
       { name: 'provider', kind: 'string', value: 'P', desc: 'Provider to move to (claude).' },
-      { name: 'model', kind: 'string', value: 'ID', desc: 'Model to move to, e.g. claude-opus-5-5.' },
+      { name: 'model', kind: 'string', value: 'ID', desc: 'Model to move to, e.g. claude-opus-5-6.' },
       { name: 'host', kind: 'string', value: 'H', desc: 'Server host (default: from config).' },
       { name: 'port', kind: 'int', value: 'N', desc: 'Server port (default: from config).' },
       JSON_FLAG,
@@ -503,6 +512,30 @@ export const SESSION_VERBS: VerbSpec[] = [
     ],
   },
   {
+    name: 'hint',
+    summary: 'Leave a hint under the reply you are writing: a small study lamp the user may open or ignore.',
+    positionals: [{ name: 'conv', required: true }, { name: 'note', required: true, rest: true }],
+    flags: [
+      { name: 'title', kind: 'string', value: 'TEXT', desc: `What it calls to mind, in a few words (up to ${HINT_TITLE_MAX} characters).` },
+      { name: 'picture', kind: 'string', value: 'KIND', desc: 'What is drawn beside it: one of the list below.' },
+      { name: 'host', kind: 'string', value: 'H', desc: 'Server host (default: from config).' },
+      { name: 'port', kind: 'int', value: 'N', desc: 'Server port (default: from config).' },
+      JSON_FLAG,
+    ],
+    notes: [
+      '<conv> is your own conversation, and you are its coordinator. Run it during the turn, as a command by itself. When\n' +
+        '  the turn ends the lamp is under the reply it ended on, and what the hint says shows only once it is opened.\n' +
+        '  Running it again in the same turn replaces it. A turn that ends without a reply leaves none.',
+      `<note> is one thought, up to ${HINT_NOTE_MAX} characters, that makes sense by itself and gives the reader something to do\n` +
+        '  differently now. Put the part to act on in **bold**. For somebody planting out a garden:\n' +
+        '    session hint <conv> --title "Remember the tide tables?" --picture clock \\\n' +
+        '      "The printed times were an hour out all summer. **Is this frost date for your valley or the whole county?**"',
+      'It is worth leaving when you can point to where they met the thing: this conversation, the project record or\n' +
+        '  a note already in front of you. What they need to know goes in the reply, and nothing you write mentions the hint.',
+      `<KIND> is one of:\n${Object.entries(HINT_PICTURES).map(([kind, suits]) => `    ${kind.padEnd(10)}${suits}`).join('\n')}`,
+    ],
+  },
+  {
     name: 'learn',
     summary: 'Keep something this work taught you, for your later sessions.',
     positionals: [{ name: 'conv', required: true }, { name: 'kind' }, { name: 'text', rest: true }],
@@ -534,6 +567,8 @@ export const SESSION_VERBS: VerbSpec[] = [
         '  "On the foyer poster, they found three typefaces too busy and kept one", not "Use one typeface".\n' +
         '  What they said about one piece of work is about that piece, and their approval covers what they were shown.\n' +
         '  Leave out secrets, personal details and what the repository or its guides already say.',
+      `Open with the finding itself, in a sentence that makes sense to somebody who was not there. The user reads\n` +
+        '  these on a phone, and a date, a path or a row of numbers in front hides it. Those come after, whole.',
       'Later sessions weigh it, and are told when its file has changed. The user can read, correct and delete what\n' +
         '  you keep. What they delete stays deleted, and what they put right stays as they put it.',
     ],

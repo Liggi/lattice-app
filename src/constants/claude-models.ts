@@ -33,10 +33,17 @@ export const CLAUDE_MODELS: ClaudeModelEntry[] = [
     supersededBy: 'claude-fable-5-1',
   },
   {
+    id: 'claude-opus-5-6',
+    label: 'Opus 5.6',
+    description: 'For complex work and everyday tasks',
+    composerSelectable: true,
+  },
+  {
     id: 'claude-opus-5-5',
     label: 'Opus 5.5',
     description: 'For complex work and everyday tasks',
     composerSelectable: true,
+    other: true,
   },
   {
     id: 'claude-opus-5',
@@ -67,10 +74,17 @@ export const CLAUDE_MODELS: ClaudeModelEntry[] = [
     supersededBy: 'claude-opus-5-5',
   },
   {
+    id: 'claude-sonnet-5-6',
+    label: 'Sonnet 5.6',
+    description: 'Most efficient for simpler tasks',
+    composerSelectable: true,
+  },
+  {
     id: 'claude-sonnet-5-5',
     label: 'Sonnet 5.5',
     description: 'Most efficient for simpler tasks',
     composerSelectable: true,
+    other: true,
   },
   {
     id: 'claude-sonnet-5',
@@ -117,7 +131,7 @@ export const DEFAULT_CLAUDE_EFFORT = 'default';
 export function effortsForClaudeModel(id: string): string[] {
   const lower = id.toLowerCase();
   if (lower.includes('haiku')) return ['default'];
-  if (/sonnet-5($|-\d|\[)/.test(lower) && !lower.includes('sonnet-5-5')) {
+  if (/sonnet-5($|\[)/.test(lower)) {
     return ['default', 'low', 'medium', 'high'];
   }
   if (lower.includes('sonnet')) {

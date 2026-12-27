@@ -27,7 +27,7 @@ vi.mock('../../src/services/infrastructure/database-provider.js', () => ({
 vi.mock('../../src/services/sessions/session-info-service.js', () => ({
   SessionInfoService: { getInstance: () => ({ getSessionInfoSync: () => ({ custom_name: 'Project' }) }) },
 }));
-vi.mock('../../src/services/sessions/open-decision.js', () => ({ openDecision: () => card }));
+vi.mock('../../src/services/sessions/open-decision.js', () => ({ openDecisions: () => (card ? [card] : []) }));
 vi.mock('../../src/services/sessions/worker-events.js', async () => {
   const { foldWorkerStates } = await import('../../src/types/worker-events.js');
   return { foldedWorkerStates: () => foldWorkerStates(workerEvents), workerOutputSince: (w: string, t: number) => outputSince(w, t) };

@@ -1,3 +1,4 @@
+import { OpenerIcon } from '../components/Notifications/NotificationsProvider';
 import type { JSX } from 'react';
 import { useLocation } from 'react-router-dom';
 import { PanelLeft } from 'lucide-react';
@@ -20,10 +21,10 @@ export function PluginPageView({ sidebarOpen, onToggleSidebar }: { sidebarOpen: 
           {!sidebarOpen && (
             <>
               <button type="button" onClick={onToggleSidebar} aria-label="Open sessions sidebar" className="flex h-10 w-10 items-center justify-center ui-icon-btn touch-manipulation sm:hidden">
-                <PanelLeft size={20} />
+                <OpenerIcon><PanelLeft size={20} /></OpenerIcon>
               </button>
               <button onClick={onToggleSidebar} aria-label="Open sessions sidebar" className="hidden sm:block p-1.5 ui-icon-btn">
-                <PanelLeft size={18} />
+                <OpenerIcon><PanelLeft size={18} /></OpenerIcon>
               </button>
               <span className="hidden @min-[1040px]/header:flex items-center gap-2" aria-label="Lattice">
                 <LatticeLogo size={24} interactive={true} colorScheme="gradient" />

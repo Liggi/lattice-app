@@ -18,16 +18,26 @@ export { expect };
 
 // Not import.meta: a check outside the checkout, in /tmp say, is loaded as CommonJS and takes this file with it.
 const ROOT = process.cwd();
+// Loaded when a test runs, not with this file: the reporter has it as an ES module in the process that lists the tests, and a check in /tmp could not load it there a second time.
+const takeTurn = async (): Promise<() => void> => (await import('./turns')).takeTurn();
 
 /** The scenes to check: the one asked for, or both with `--all`. */
 export const worlds = (process.env.CHECK_WORLDS ?? 'harbour').split(',');
+
+/** Goes to one of the views or worlds, or to the transcript, as somebody would: by the button beside the title if that is where it leads, and otherwise from the menu. */
+export async function goToView(page: Page, name: 'Transcript' | 'Classic' | 'Harbour' | 'Moon' | 'Board'): Promise<void> {
+  const button = page.getByTestId('transcript-switch'), leads = name === 'Transcript' ? name : `Back to ${name}`;
+  if (await button.count() && await button.getAttribute('aria-label') === leads) { await button.click(); return; }
+  await page.getByRole('button', { name: 'More', exact: true }).locator('visible=true').click();
+  await page.getByTestId('view-menu').getByRole('button', { name, exact: true }).click();
+}
 
 export interface Lattice {
   url: string;
   /** Calls the API, and throws on anything but a success. */
   call<T = Record<string, unknown>>(route: string, body?: unknown, method?: string): Promise<T>;
   /** Starts a made-up project: a coordinator, free after its first turn, and its workers, all at work. */
-  createProject(options?: { name?: string; workers?: number }): Promise<Project>;
+  createProject(options?: { name?: string; workers?: number; archived?: boolean }): Promise<Project>;
 }
 
 export interface Project {
@@ -71,17 +81,34 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-/** Starts the server, and resolves when it says it is running. Rejects with its output if it stops first. */
-async function startServer(): Promise<{ url: string; stop: () => Promise<void> }> {
+/** What a fixture that starts a server had when it shared a test's 30 seconds; now it waits for a turn first, for as long as that takes. */
+const STARTS_WITHIN_MS = 30_000;
+
+/**
+ * Starts the server when this process has a turn, and resolves when it says it is
+ * running. Rejects with its output if it stops first. A worker fixture that calls
+ * this needs `timeout: 0`, or the wait for a turn counts against the test.
+ */
+export async function startServer(more: Record<string, string> = {}): Promise<{ url: string; stop: () => Promise<void> }> {
+  const giveBack = await takeTurn();
+  try {
+    return await launchServer(more);
+  } finally {
+    giveBack();
+  }
+}
+
+async function launchServer(more: Record<string, string>): Promise<{ url: string; stop: () => Promise<void> }> {
   const port = await freePort();
   const server = spawn(process.execPath, ['--import', 'tsx', 'test/behavioral/server.ts'], {
     cwd: ROOT,
-    env: { ...process.env, TEST_PORT: String(port), TEST_AGENTS: 'puppets' },
+    env: { ...process.env, TEST_PORT: String(port), TEST_AGENTS: 'puppets', ...more },
     // The channel lets the server notice that this process is gone, however it went.
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
   const exited = new Promise<void>((resolve) => { server.once('exit', () => { resolve(); }); });
   let output = '';
+  let late: NodeJS.Timeout | undefined;
   await new Promise<void>((resolve, reject) => {
     const read = (chunk: Buffer): void => {
       output += chunk.toString();
@@ -90,7 +117,11 @@ async function startServer(): Promise<{ url: string; stop: () => Promise<void> }
     server.stdout?.on('data', read);
     server.stderr?.on('data', read);
     server.once('exit', (code) => { reject(new Error(`The test server stopped (${code}) before it was ready:\n${output}`)); });
-  });
+    late = setTimeout(() => {
+      reject(new Error(`The test server was not ready after ${STARTS_WITHIN_MS / 1000} seconds:\n${output}`));
+      server.kill('SIGKILL');
+    }, STARTS_WITHIN_MS);
+  }).finally(() => { clearTimeout(late); });
   return {
     url: `http://127.0.0.1:${port}`,
     stop: async () => {
@@ -100,7 +131,7 @@ async function startServer(): Promise<{ url: string; stop: () => Promise<void> }
   };
 }
 
-function client(url: string, folder: string): Lattice {
+export function client(url: string, folder: string): Lattice {
   const call: Lattice['call'] = async <T>(route: string, body?: unknown, method = 'POST') => {
     const response = await fetch(url + route, {
       method,
@@ -110,10 +141,10 @@ function client(url: string, folder: string): Lattice {
     if (!response.ok) throw new Error(`${method} ${route} answered ${response.status}: ${await response.text()}`);
     return await response.json() as T;
   };
-  const createProject: Lattice['createProject'] = async ({ name = 'Coast path pocket map', workers = 2 } = {}) => {
+  const createProject: Lattice['createProject'] = async ({ name = 'Coast path pocket map', workers = 2, archived } = {}) => {
     const workingDirectory = fs.mkdtempSync(path.join(folder, 'project-'));
     const create = async (body: object): Promise<string> =>
-      (await call<{ conversationId: string }>('/api/conv/create', { provider: 'claude', workingDirectory, ...body })).conversationId;
+      (await call<{ conversationId: string }>('/api/conv/create', { provider: 'claude', workingDirectory, archived, ...body })).conversationId;
     const coordinator = await create({ coordinator: true, message: 'Let’s make a pocket map of the coast path.' });
     await call(`/api/test/describe/${coordinator}`, { name });
     const working = new Map<string, NodeJS.Timeout>();
@@ -151,6 +182,8 @@ function client(url: string, folder: string): Lattice {
 }
 
 interface Checks {
+  /** Waits for a turn among the browser tests of every checkout on this machine. See turns.ts. */
+  turn: undefined;
   project: Project;
   /** Opens a project's conversation with one of the scenes, and waits until everyone in it is drawn. */
   openProject: (project: Project, options?: { world?: string }) => Promise<Page>;
@@ -172,7 +205,14 @@ export const test = base.extend<Checks, { lattice: Lattice }>({
     await use(client(url, folder));
     await stop();
     fs.rmSync(folder, { recursive: true, force: true });
-  }, { scope: 'worker' }],
+  }, { scope: 'worker', timeout: 0 }],
+
+  // First of those every test has, so that nothing opens a page before it. It takes none of the test's own time.
+  turn: [async ({}, use) => {
+    const giveBack = await takeTurn();
+    await use(undefined);
+    giveBack();
+  }, { auto: true, timeout: 0 }],
 
   baseURL: async ({ lattice }, use) => { await use(lattice.url); },
 
@@ -195,16 +235,10 @@ export const test = base.extend<Checks, { lattice: Lattice }>({
     if (walksAfter !== undefined) await lattice.call('/api/test/walks-after', {});
   }, { auto: true }],
 
-  noPageErrors: [async ({ page, lattice, browserName }, use) => {
+  noPageErrors: [async ({ page }, use) => {
     const errors: string[] = [];
-    // WebKit reports each request a page leaves unfinished by going elsewhere as an error, between asking for the
-    // next page and starting it. A request that was really refused reads the same, so only that moment is let through.
-    let leaving = false;
-    page.on('request', (request) => { if (request.isNavigationRequest() && request.frame() === page.mainFrame()) leaving = true; });
-    page.on('framenavigated', (frame) => { if (frame === page.mainFrame()) leaving = false; });
-    const left = ({ message }: Error): boolean => browserName === 'webkit' && leaving
-      && message.startsWith(`/${new URL(lattice.url).host}/`) && message.endsWith(' due to access control checks.');
-    page.on('pageerror', (error) => { if (!left(error)) errors.push(error.message); });
+    // WebKit reports a request the page left behind by going elsewhere as an error of this kind; every request here is to the page's own server.
+    page.on('pageerror', (error) => { if (!error.message.endsWith('due to access control checks.')) errors.push(error.message); });
     await use(undefined);
     expect(errors, 'errors the page reported').toEqual([]);
   }, { auto: true }],

@@ -33,12 +33,14 @@ import { WebPushService } from './services/web-push-service.js';
 import { geminiService } from './services/gemini-service.js';
 import { anthropicService } from './services/insights/anthropic-service.js';
 import { startEventLoopMonitor, stopEventLoopMonitor } from './services/infrastructure/event-loop-monitor.js';
+import { startUsageRecord, stopUsageRecord } from './services/infrastructure/usage-record.js';
 import { LatticeError } from './types/index.js';
 import { createLogger, type Logger } from './services/infrastructure/logger.js';
 import { getTeamWatcherService } from './services/teams/team-watcher-service.js';
 import { requestLogger } from './middleware/request-logger.js';
 import { createCorsMiddleware } from './middleware/cors-setup.js';
 import { createCompressionMiddleware } from './middleware/compression.js';
+import { createRequestDeadline } from './middleware/request-deadline.js';
 import { createSendOnce } from './middleware/send-once.js';
 import { queryParser } from './middleware/query-parser.js';
 import { describePortInUse, isPortServed } from './utils/port-in-use.js';
@@ -50,7 +52,7 @@ import { carryOnAfterDaemonReconnect, rerunCutOffCompactions } from './services/
 import { migrateLegacyHistoryToEvents } from './harness/legacy-message-migration.js';
 import { DatabaseProvider } from './services/infrastructure/database-provider.js';
 import { ProcessManagerClient } from './process-daemon/process-manager-client.js';
-import { ensureDaemon } from './process-daemon/ensure-daemon.js';
+import { ensureDaemon, requestIdentity, resolveSocketPath } from './process-daemon/ensure-daemon.js';
 import type { ActiveSession } from './process-daemon/types.js';
 import { ConversationService } from './services/sessions/conversation-service.js';
 import { drainAllInboxes } from './services/sessions/session-inbox.js';
@@ -59,6 +61,7 @@ import { settleHeldDeliveries } from './services/sessions/held-delivery-settleme
 import { wakeRestartWaiters } from './services/sessions/wait-watch.js';
 import { builtClientDir, runsFromSource, servesViteDevClient } from './server/vite-dev-client.js';
 import { forgetRunningServer, recordRunningServer } from './server/running-server-code.js';
+import { startupListening, startupStep } from './server/startup-timing.js';
 import { loadPlugins, pluginSkills, stopPlugins } from './services/plugins/plugin-registry.js';
 
 // ViteExpress will be imported dynamically in initialize() if needed
@@ -88,7 +91,7 @@ export class LatticeServer {
   private logger: Logger;
   private port: number;
   private host: string;
-  private configOverrides?: { port?: number; host?: string; cwd?: string };
+  private configOverrides?: { port?: number; host?: string; cwd?: string; dataMoved?: boolean };
   private harnessRuntime?: HarnessRuntime;
   private processManagerClient?: ProcessManagerClient;
   private summaryTickHandle: NodeJS.Timeout | null = null;
@@ -96,6 +99,7 @@ export class LatticeServer {
   private idleReapTickHandle: NodeJS.Timeout | null = null;
   private waitWatchTickHandle: NodeJS.Timeout | null = null;
   private jobStallTickHandle: NodeJS.Timeout | null = null;
+  private projectReconcileTickHandle: NodeJS.Timeout | null = null;
   private askDecayTickHandle: NodeJS.Timeout | null = null;
   private jobReadTickHandle: NodeJS.Timeout | null = null;
 
@@ -125,7 +129,7 @@ export class LatticeServer {
   private static readonly WAIT_WATCH_TICK_INTERVAL_MS = 2 * 60 * 1000;
   private static readonly JOB_STALL_TICK_INTERVAL_MS = 60 * 1000;
 
-  constructor(configOverrides?: { port?: number; host?: string; cwd?: string }) {
+  constructor(configOverrides?: { port?: number; host?: string; cwd?: string; dataMoved?: boolean }) {
     this.app = express();
     this.configOverrides = configOverrides;
     
@@ -201,6 +205,7 @@ export class LatticeServer {
       if (this.port !== 0 && await isPortServed(this.host, this.port)) {
         throw new LatticeError('PORT_IN_USE', await describePortInUse(this.host, this.port), 500);
       }
+      startupStep('openServices');
       await this.setupRoutesAndStateLogging();
       // Must run after setupRoutesAndStateLogging() — that path wires up
       // SqliteEventStorageAdapter, which is what creates the harness_events
@@ -213,10 +218,12 @@ export class LatticeServer {
       this.initializeIdleSessionReaper();
       this.initializeWaitWatch();
       this.initializeJobStallWatch();
+      this.initializeProjectReconciler();
       this.initializeAskDecayWatch();
       this.initializeJobReads();
       this.ensureManagedClaudeHooks();
       startEventLoopMonitor();
+      if (process.env['LATTICE_USAGE_RECORD'] === 'on') startUsageRecord(async () => (await requestIdentity(resolveSocketPath()))?.pid ?? null);
 
     } catch (error) {
       // The throwing layer already logged full detail. Note the failure path
@@ -262,6 +269,7 @@ export class LatticeServer {
   private async initializePersistenceServices(): Promise<void> {
     this.logger.debug('Initializing session info service');
     await this.sessionInfoService.initialize();
+    if (this.configOverrides?.dataMoved) ConversationService.getInstance().claimMovedData();
     serviceRegistry.markInitialized('SessionInfoService');
     this.logger.debug('Session info service initialized successfully');
 
@@ -308,6 +316,7 @@ export class LatticeServer {
     await this.setupHarness();
     await this.initializeInsightsAndQueueDispatch();
     await loadPlugins(this.configService.getConfig().plugins);
+    startupStep('loadPlugins');
     this.setupRoutes();
   }
 
@@ -351,6 +360,7 @@ export class LatticeServer {
     this.logger.info('Harness daemon client connected');
     // What a daemon that outlived the previous server still runs, to take over.
     const running = spawned ? [] : await client.getActiveSessions();
+    startupStep('reachDaemon');
     // A daemon restart under a running server ends every Claude process; the
     // sessions it cut off are carried on once it answers again.
     client.on('daemon-reconnected', () => { void carryOnAfterDaemonReconnect(); });
@@ -399,6 +409,7 @@ export class LatticeServer {
       pendingQuestionService: this.pendingQuestionService,
     });
     await this.stopUnadoptedDaemonProcesses(client, running, this.harnessRuntime.adopted);
+    startupStep('stopLeftoverProcesses');
     this.logger.info('Harness integration initialized');
 
     // Pre-cutover conversations have no harness events and would render empty.
@@ -408,11 +419,13 @@ export class LatticeServer {
       DatabaseProvider.getInstance().getDb(),
       this.harnessRuntime.eventStorage,
     );
+    startupStep('migrateHistory');
 
-    // Drain accumulated WAL debt while blocking is still harmless (no HTTP
+    // Drain accumulated WAL debt before any request can wait on it (no HTTP
     // listener yet). The 30s PASSIVE timer alone cannot keep up once the WAL
     // has ballooned — see drainWal() for the full rationale.
     DatabaseProvider.getInstance().drainWal();
+    startupStep('drainWal');
   }
 
   private ensureManagedClaudeHooks(): void {
@@ -557,7 +570,10 @@ export class LatticeServer {
       const watch = jobWatch();
       const retired = watch.store.retireHandReported();
       if (retired > 0) this.logger.info('Ended hand-reported jobs; Lattice counts jobs from their work now', { retired });
+      watch.store.claimUnmarked();
       watch.ensureAllWatchers();
+      const { tellSessionsOfEndedJobs } = await import('./services/sessions/job-ended-notice.js');
+      tellSessionsOfEndedJobs(watch.store);
       this.jobReadTickHandle = setInterval(() => { void watch.readAll(); }, 30_000);
     })().catch((err) => {
       this.logger.error('Starting job reads failed', {
@@ -573,6 +589,20 @@ export class LatticeServer {
         await checkAllJobStalls();
       })().catch((err) => {
         this.logger.error('Job stall watch failed', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+    }, LatticeServer.JOB_STALL_TICK_INTERVAL_MS);
+  }
+
+  /** Reconcile provider turn mismatches, stranded inboxes, finished jobs, early worker exits and executor-less ready work. */
+  private initializeProjectReconciler(): void {
+    this.projectReconcileTickHandle = setInterval(() => {
+      void (async () => {
+        const { reconcileAllProjects } = await import('./services/sessions/project-reconciler.js');
+        await reconcileAllProjects();
+      })().catch((err) => {
+        this.logger.error('Project reconciler failed', {
           error: err instanceof Error ? err.message : String(err),
         });
       });
@@ -647,20 +677,26 @@ export class LatticeServer {
 
       await this.ensureViteExpressLoaded(isDev);
       await this.startHttpListener(isDev);
+      startupListening();
       startSearchIndexerWhenOn();
 
       // Anything the previous process left unread in a session's inbox (a
       // worker's report, a user's message to a mid-turn Codex session) goes
       // out now that the send route is reachable.
-      // First the held deliveries whose processes the restart ended are
-      // settled from the transcripts, and the compactions it cut off start
-      // again, so the drain neither skips a lost message nor sends into a
-      // context that was about to be compacted. Then workers whose report
-      // waits on a restart (this one) get a note, which the drain delivers.
+      // First the held deliveries are settled from the transcripts (those of a
+      // process still running only when it has read them), and the compactions
+      // the restart cut off start again, so the drain neither skips a lost
+      // message nor sends into a context that was about to be compacted. Then
+      // workers whose report waits on a restart (this one) get a note, which
+      // the drain delivers.
       void settleHeldDeliveries()
         .then(() => rerunCutOffCompactions())
         .then(() => wakeRestartWaiters())
         .then(() => drainAllInboxes());
+      // Notes kept before there were gists, or while the model that writes them was away.
+      void import('./services/sessions/note-gists.js').then(({ writeGists }) => writeGists()).catch((err: unknown) => { this.logger.warn('Could not sum up the notes characters keep', { error: err instanceof Error ? err.message : String(err) }); });
+      // What finished work leaves in characters' journals, the past included.
+      void import('./services/sessions/journal.js').then(({ startJournals }) => startJournals()).catch((err: unknown) => { this.logger.warn('Could not start reading for characters’ journals', { error: err instanceof Error ? err.message : String(err) }); });
       // Replies held in the panel when the last process stopped go when due.
       try {
         resumeHeldReplies();
@@ -800,6 +836,10 @@ export class LatticeServer {
       return;
     }
 
+    // createRequestDeadline limits this by route: 5 minutes would cut off a long
+    // recording sent from a phone. Node's own 60-second limit on headers stays.
+    this.server.requestTimeout = 0;
+
     this.server.on('error', (error: Error) => {
       this.logger.error('Failed to start HTTP server:', error, {
         errorCode: (error as NodeJS.ErrnoException).code,
@@ -851,6 +891,10 @@ export class LatticeServer {
       clearInterval(this.jobStallTickHandle);
       this.jobStallTickHandle = null;
     }
+    if (this.projectReconcileTickHandle) {
+      clearInterval(this.projectReconcileTickHandle);
+      this.projectReconcileTickHandle = null;
+    }
     if (this.askDecayTickHandle) {
       clearInterval(this.askDecayTickHandle);
       this.askDecayTickHandle = null;
@@ -900,6 +944,7 @@ export class LatticeServer {
 
     try {
       stopEventLoopMonitor();
+      stopUsageRecord();
       getTeamWatcherService().stop();
 
       if (this.server) {
@@ -920,6 +965,7 @@ export class LatticeServer {
   }
 
   private setupMiddleware(): void {
+    this.app.use(createRequestDeadline());
     this.app.use(createCorsMiddleware());
     this.app.use(createCompressionMiddleware());
     // Harness start/send carry composer attachments as base64 inside the JSON

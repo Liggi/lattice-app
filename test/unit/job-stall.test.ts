@@ -1,12 +1,14 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { endedAt, HAND_REPORTED_REASON, isDealtWith, JobProgressStore, PROCESS_ENDED_REASON, ProgressError, type JobProgress, type JobStart } from '../../src/services/sessions/job-progress';
+import { describe, expect, it, vi } from 'vitest';
+import { COPIED_REASON, endedAt, HAND_REPORTED_REASON, isDealtWith, JobProgressStore, PROCESS_ENDED_REASON, ProgressError, type JobProgress, type JobStart } from '../../src/services/sessions/job-progress';
 import { JobCounter, countFiles, runCountCommand } from '../../src/services/sessions/job-count';
+import { jobEndedMessage } from '../../src/services/sessions/job-ended-notice';
+import { finishedJobNoticeLine } from '../../src/services/sessions/project-reconciler';
 import { JobWatch } from '../../src/services/sessions/job-watch';
 import { ABANDONED_REASON, abandonedJobs, jobAbandonedLine, jobStallLine, unhandledFailures } from '../../src/services/sessions/job-stall-watch';
-import { jobFailedLine, readJobFailedLine } from '../../src/types/job-failed-line';
+import { isJobNotice, jobFailedLine } from '../../src/types/job-failed-line';
 import type { WorkerState } from '../../src/types/worker-events';
 import { cannotRead, FIRST_ITEM_MS, isStalled, jobRate, MIN_STALL_MS, stallAfterMs } from '../../src/types/job-stall';
 
@@ -252,6 +254,19 @@ describe('a job its worker stopped working on', () => {
   });
 });
 
+describe('the job file, kept parsed between reads', () => {
+  it('is read again once anything has changed it', () => {
+    const file = path.join(dir(), 'jobs.json');
+    const jobs = new JobProgressStore(file);
+    jobs.start(start(), 0, 0);
+    expect(jobs.get('conv-a', 'Turns checked', MIN)?.done).toBe(0);
+    new JobProgressStore(file).observe('conv-a', 'Turns checked', { count: 4 }, undefined, MIN);
+    expect(jobs.get('conv-a', 'Turns checked', MIN)?.done).toBe(4);
+    fs.rmSync(file);
+    expect(jobs.all(MIN)).toEqual([]);
+  });
+});
+
 describe('hand-reported jobs from before', () => {
   it('copies the file aside once, then ends the ones still open and keeps the rest', () => {
     const file = path.join(dir(), 'job-progress.json');
@@ -266,6 +281,96 @@ describe('hand-reported jobs from before', () => {
   });
 });
 
+describe('jobs in a copy of the data folder', () => {
+  /** A server on the folder, as it is after a start. The pids are made up, and `stop` only records what it would signal. */
+  function serverOn(folder: string) {
+    const watch = new JobWatch({ store: new JobProgressStore(path.join(folder, 'job-progress.json')), alive: () => true, liveWatch: false });
+    watch.store.claimUnmarked();
+    return {
+      watch,
+      job: (label: string) => watch.store.get('conv-a', label)!,
+      stop: (label: string) => {
+        const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
+        try {
+          watch.stopJob('conv-a', label, 'Stopped from Jobs');
+          return kill.mock.calls;
+        } finally {
+          kill.mockRestore();
+        }
+      },
+    };
+  }
+
+  /** A folder with a job counted by a command that leaves a line each time it runs, and one `lattice run` owns. */
+  async function original() {
+    const root = dir();
+    const folder = path.join(root, 'original');
+    fs.mkdirSync(folder);
+    const ran = path.join(root, 'ran');
+    const count = { session: 'conv-a', command: `echo x >> '${ran}'; wc -l < '${ran}' | tr -d ' '`, cwd: root, every: MIN, total: 100 };
+    const { watch } = serverOn(folder);
+    await watch.start({ ...count, label: 'Counted' });
+    await watch.start({ session: 'conv-a', label: 'Managed', managed: true, pid: 999998, pgid: 999998 });
+    const copyTo = (from: string, name: string) => {
+      fs.cpSync(from, path.join(root, name), { recursive: true, preserveTimestamps: true });
+      return path.join(root, name);
+    };
+    return { root, folder, count, copyTo, runs: () => fs.readFileSync(ran, 'utf-8').trim().split('\n').length };
+  }
+  const later = () => Date.now() + 2 * MIN;
+
+  it('neither counts nor signals the original\'s jobs, and leaves the original counting after a restart', async () => {
+    const { folder, copyTo, runs } = await original();
+    const copy = serverOn(copyTo(folder, 'copy'));
+    await copy.watch.readAll(later());
+    expect(runs()).toBe(1);
+    expect(copy.job('Counted').stopped).toBe(COPIED_REASON);
+    expect(() => copy.stop('Managed')).toThrow(COPIED_REASON);
+
+    const restarted = serverOn(folder);
+    await restarted.watch.readAll(later());
+    expect(restarted.job('Counted')).toMatchObject({ done: 2 });
+    expect(endedAt(restarted.job('Counted'))).toBeUndefined();
+    expect(restarted.stop('Managed')).toEqual([[-999998, 'SIGTERM']]);
+  });
+
+  it('follows a job started in the copy, across a restart, even one the original had ended as abandoned', async () => {
+    const { folder, count, copyTo, runs } = await original();
+    serverOn(folder).watch.store.abandon('conv-a', 'Counted', ABANDONED_REASON);
+    const copied = copyTo(folder, 'copy');
+    await serverOn(copied).watch.start({ ...count, label: 'Counted' });
+    const restarted = serverOn(copied);
+    await restarted.watch.readAll(later());
+    expect(runs()).toBe(3);
+    expect(endedAt(restarted.job('Counted'))).toBeUndefined();
+  });
+
+  it('carries on in a moved folder, while copies made before or after the move stay out of it', async () => {
+    const { root, folder, copyTo, runs } = await original();
+    const early = copyTo(folder, 'early');
+    const moved = path.join(root, 'moved');
+    fs.renameSync(folder, moved);
+    const late = copyTo(moved, 'late');
+    for (const copy of [early, late, copyTo(late, 'copy of a copy')]) {
+      await serverOn(copy).watch.readAll(later());
+      expect(() => serverOn(copy).stop('Managed')).toThrow(COPIED_REASON);
+    }
+    expect(runs()).toBe(1);
+    await serverOn(moved).watch.readAll(later());
+    expect(runs()).toBe(2);
+    expect(serverOn(moved).stop('Managed')).toEqual([[-999998, 'SIGTERM']]);
+  });
+
+  it('claims jobs from before the mark when the original starts, so later copies know', async () => {
+    const { folder, copyTo } = await original();
+    const file = path.join(folder, 'job-progress.json');
+    const unmarked = (JSON.parse(fs.readFileSync(file, 'utf-8')) as JobProgress[]).map(({ folder: _folder, ...rest }) => rest);
+    fs.writeFileSync(file, JSON.stringify(unmarked));
+    expect(endedAt(serverOn(folder).job('Managed'))).toBeUndefined();
+    expect(serverOn(copyTo(folder, 'copy')).job('Managed').stopped).toBe(COPIED_REASON);
+  });
+});
+
 describe('telling the coordinator a job failed', () => {
   const failed = job({ label: 'Snapshots judged', command: 'judge.py', done: 118, total: 128, exitCode: 124, stopped: 'Exited with code 124', reportedAt: 30 * MIN });
 
@@ -276,21 +381,17 @@ describe('telling the coordinator a job failed', () => {
       .toBe('A job you started failed: "Snapshots judged" ended at 118 of 128: Exited with code 3. Find out why, then rerun it or mark it failed.');
   });
 
-  it('reads back for a person as what failed and what was known of it then', () => {
-    const read = (over: Partial<JobProgress>, owner: Parameters<typeof jobFailedLine>[1]) => {
-      const { title, detail } = readJobFailedLine(jobFailedLine({ ...failed, total: 0, exitCode: 1, stopped: 'Exited with code 1', ...over }, owner))!;
-      return [title, detail];
-    };
-    const running = { kind: 'worker', worker: 'conv-w', task: 'Try replying (on paper)', stopped: false } as const;
-    expect(read({ label: 'Check the client types, code quality and archived scenes' }, running))
-      .toEqual(['Check failed · Client types, code quality and archived scenes', 'Worker was still running · Try replying (on paper)']);
-    expect(read({ label: 'Rebuild "Letter". Then film it' }, { ...running, stopped: true }))
-      .toEqual(['Job failed · Rebuild "Letter". Then film it', 'Worker had stopped · Try replying (on paper)']);
-    expect(read({ total: 1280, exitCode: 124 }, { kind: 'coordinator' })).toEqual(['Job timed out · Snapshots judged', 'Reached 118 of 1,280 · Started by the coordinator']);
-    expect(read({ label: 'Preview', exitCode: 143, stopped: 'Stopped by SIGTERM' }, running)[0]).toBe('Job stopped · Preview');
-    expect(read({ label: 'Check and capture the menus' }, running)[0]).toBe('Job failed · Check and capture the menus');
-    expect(read({ label: 'Check whether the ferry runs' }, running)[0]).toBe('Check failed · Check whether the ferry runs');
-    expect(readJobFailedLine('A job in Running failed: I had to stop it.')).toBeNull();
+  it('is known, like the other messages about jobs, by how it starts', () => {
+    const worker = { kind: 'worker', worker: 'conv-w', task: 'Judge snapshots', stopped: true } as const;
+    const running = job({ label: 'Rebuild "Letter". Then film it', done: 3, total: 9 });
+    const notices = [
+      jobFailedLine(failed, worker), jobFailedLine(failed, { kind: 'coordinator' }),
+      jobStallLine(running, worker, 30 * MIN), jobAbandonedLine(running, 'conv-w', 'Judge snapshots'),
+      jobEndedMessage({ ...failed, background: '/tmp/out.log' }), finishedJobNoticeLine({ ...running, finishedAt: 20 * MIN, exitCode: 0 }, null),
+    ];
+    expect(notices.filter((text) => !isJobNotice(text))).toEqual([]);
+    expect(isJobNotice('A job in Running failed: I had to stop it.')).toBe(false);
+    expect(isJobNotice('Worker conv-w (Judge snapshots) stopped without reporting back (run failed).')).toBe(false);
   });
 
   it('leaves out clean exits, Stops, abandoned jobs, old failures and failures already rerun', () => {

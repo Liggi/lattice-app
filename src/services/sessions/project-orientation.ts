@@ -32,6 +32,8 @@ import {
   renderProjectState, STORY_MAX_WORDS, STORY_STALE_AFTER_THREAD_CHANGES, type ProjectState,
 } from '../../types/project-state.js';
 import { readProjectState } from './project-state.js';
+import { listDecisions } from './open-decision.js';
+import { renderDecisionListing } from '../../types/decisions.js';
 import { SERVER_NOTE_END, SERVER_NOTE_PREFIX } from '../../types/worker-events.js';
 
 const logger = createLogger('ProjectOrientation');
@@ -196,6 +198,7 @@ export function composeProjectOrientation(
   // changes to a copy it may not have; it gets nothing when nothing moved.
   const { reason, since } = opts.resumed && due.since !== undefined ? { reason: 'resumed' as const, since: undefined } : due;
 
+  const questions = listDecisions(conversationId);
   const storySeq = state.story?.seq ?? 0;
   const askStory = storyBehind(state) && !storyAlreadyAsked(conversationId, storySeq);
 
@@ -211,6 +214,10 @@ export function composeProjectOrientation(
     `Keep it current as you go (\`${cli} session note ${conversationId} …\`), and read what it points to rather than working from memory of it.]`,
     '',
     renderProjectState(state, { cli, conversationId, userName: userName(), now: Date.now(), decisionsSince: since }),
+    ...(questions.length > 0 ? ['', 'Your question cards. Revise, hold back or take down any the work has moved on from (`lattice ask --help`):', renderDecisionListing(questions).trimEnd()] : []),
+    ...(state.story && !state.open.some(thread => !thread.parked)
+      ? ['A recorded next step schedules nothing. If the agreed outcome is still active, take the next authorised step before ending your turn.']
+      : []),
     '',
     ...(since === undefined ? consolidationAsk(state, cli, conversationId) : []),
     ...(askStory ? storyAsk(state, cli, conversationId) : []),

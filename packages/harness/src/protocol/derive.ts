@@ -1,4 +1,4 @@
-import type { SessionEvent, ContentBlock, ContentData, InputSentData, ToolUseBlock, TaskStartedData, TaskUpdatedData, TaskNotificationData, TurnEndData, ApiUsage, LostTask, ResultData } from './events.js'
+import type { SessionEvent, ContentBlock, ContentData, InputSentData, ToolUseBlock, TaskStartedData, TaskUpdatedData, TaskNotificationData, TurnEndData, ApiUsage, LostTask, ResultData, RunEndData, StopRequestedData } from './events.js'
 
 // ---- Status ----
 
@@ -82,6 +82,37 @@ function autoCompactionInsideTurn(events: readonly SessionEvent[], end: number):
   return false
 }
 
+/**
+ * Whether a `result` event at `index` landed after a closed turn/run with no
+ * new turn opening in between — e.g. a Codex backgrounded `commandExecution`
+ * emitting `item/completed` minutes after `turn/completed`. Such a late result
+ * belongs to the earlier turn's tool call and must not flip derived status
+ * back to 'streaming' when no turn is running.
+ */
+function resultAfterClosedTurn(events: readonly SessionEvent[], index: number): boolean {
+  for (let j = index - 1; j >= 0; j--) {
+    const event = events[j]
+    if (opensNextTurn(event)) return false
+    switch (event.type) {
+      case 'input:sent':
+      case 'run:start':
+      case 'stop:requested':
+        return false
+      case 'content':
+        if ((event.data as { parentToolUseId?: string | null } | undefined)?.parentToolUseId != null) continue
+        return false
+      case 'result':
+        continue
+      case 'turn:end':
+        return !(autoCompactionInsideTurn(events, j) || turnEndLeavesNextTurn(events, j))
+      case 'run:end':
+      case 'run:error':
+        return true
+    }
+  }
+  return false
+}
+
 export function deriveStatus(events: readonly SessionEvent[]): Status {
   for (let i = events.length - 1; i >= 0; i--) {
     // A delivered message the provider has started as a turn of its own.
@@ -114,6 +145,7 @@ export function deriveStatus(events: readonly SessionEvent[]): Status {
         // Legacy events predate parentToolUseId and are absent from this check,
         // so they keep the old behaviour rather than gaining a new wrong one.
         if ((events[i].data as { parentToolUseId?: string | null } | undefined)?.parentToolUseId != null) continue
+        if (events[i].type === 'result' && resultAfterClosedTurn(events, i)) continue
         return 'streaming'
       case 'input:sent':
         // During a fresh spawn, input:sent is recorded before the CLI boots
@@ -147,6 +179,16 @@ export function deriveStatus(events: readonly SessionEvent[]): Status {
     }
   }
   return 'idle'
+}
+
+/**
+ * Whether this event records a Stop somebody asked for, as its request or as
+ * the run ending on it. Retiring an idle process writes the same two events
+ * with the reason `idle_timeout`, and is not one. A record with no reason is.
+ */
+export function isDeliberateStop(event: { type: string; data?: unknown }): boolean {
+  if (event.type === 'stop:requested') return (event.data as StopRequestedData | null | undefined)?.reason !== 'idle_timeout'
+  return event.type === 'run:end' && (event.data as RunEndData | null | undefined)?.reason === 'stopped'
 }
 
 // ---- Activity ----

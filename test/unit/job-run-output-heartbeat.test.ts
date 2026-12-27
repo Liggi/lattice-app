@@ -11,7 +11,8 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { JobProgressStore, type JobProgress } from '../../src/services/sessions/job-progress';
+import { COPIED_REASON, endedAt, EXIT_UNKNOWN_REASON, JobProgressStore, type JobProgress } from '../../src/services/sessions/job-progress';
+import { JobWatch, type JobStartRequest } from '../../src/services/sessions/job-watch';
 import { jobStallLine } from '../../src/services/sessions/job-stall-watch';
 import { mapLocalJob } from '../../src/services/sessions/job-registry';
 import { unwiredTotalNote } from '../../src/cli/run-command';
@@ -137,4 +138,133 @@ describe('lattice run at launch', () => {
       server.close();
     }
   }, 30_000);
+});
+
+describe('lattice run while the server is away', () => {
+  it.each([
+    { code: 0, ended: { exitCode: 0, finishedAt: expect.any(Number) } },
+    { code: 4, ended: { exitCode: 4, stopped: 'Exited with code 4' } },
+  ])('leaves exit $code for the server to find, with the time it happened, whatever its progress said', async ({ code, ended }) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'run-away-'));
+    const watch = new JobWatch({ store: new JobProgressStore(path.join(root, 'jobs.json')), liveWatch: false });
+    const server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk) => { body += chunk; });
+      req.on('end', () => {
+        void watch.start({ ...JSON.parse(body) as JobStartRequest, session: 'conv-test' }).then((started) => {
+          res.setHeader('connection', 'close');
+          res.end(JSON.stringify(started));
+          server.close();
+        });
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    const child = spawn(path.resolve('node_modules/.bin/tsx'), ['src/cli.ts', 'run', '--session', 'conv-test', 'Sweep finished', '--', 'sh', '-c', `echo '{"done":2,"exitCode":9,"endedAt":1}' >> "$LATTICE_JOB_EVENTS"; sleep 1; exit ${code}`], {
+      env: { ...process.env, LATTICE_SERVER_HOST: '127.0.0.1', LATTICE_SERVER_PORT: String(port), LATTICE_CONFIG_DIR: root },
+      stdio: 'ignore',
+    });
+    expect(await new Promise((resolve) => child.on('exit', resolve))).toBe(code);
+    const exited = Date.now();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await watch.readAll();
+    const [job] = watch.store.all();
+    expect(job).toMatchObject({ ...ended, done: 2 });
+    expect(endedAt(job)).toBeLessThanOrEqual(exited);
+    expect(endedAt(job)).toBeGreaterThan(job.startedAt);
+    expect(fs.readdirSync(path.join(root, 'job-exits'))).toEqual([]);
+  }, 15_000);
+});
+
+describe('the exit record', () => {
+  const AT = Date.now();
+  const RECORD = JSON.stringify({ exitCode: 0, endedAt: AT });
+
+  /** A run that went without a word, on a server started on `folder`. */
+  async function gone() {
+    const folder = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'exit-record-')), 'data');
+    fs.mkdirSync(folder);
+    const serverOn = (dir: string, alive = false) => new JobWatch({ store: new JobProgressStore(path.join(dir, 'job-progress.json')), alive: () => alive, liveWatch: false });
+    const eventsFile = path.join(folder, 'progress.jsonl');
+    fs.writeFileSync(eventsFile, RECORD);
+    // What a caller says about exits is not taken from it.
+    const asked = { exitId: '../progress', exitFile: eventsFile };
+    const { exitFile } = await serverOn(folder, true).start({ session: 'conv-a', label: 'Sweep', managed: true, pid: 1, wrapperPid: 2, eventsFile, ...asked });
+    return { folder, eventsFile, exitFile: exitFile!, serverOn };
+  }
+
+  it('is a file the server names in its own folder, so progress that looks like an exit is neither taken for one nor removed', async () => {
+    const { folder, eventsFile, exitFile, serverOn } = await gone();
+    expect(path.dirname(exitFile)).toBe(path.join(folder, 'job-exits'));
+    const watch = serverOn(folder);
+    await watch.readAll();
+    expect(watch.store.all()).toMatchObject([{ stopped: EXIT_UNKNOWN_REASON }]);
+    expect(watch.store.all()[0].exitCode).toBeUndefined();
+    expect(fs.readFileSync(eventsFile, 'utf-8')).toBe(RECORD);
+  });
+
+  it.each([
+    ['larger than one can be', JSON.stringify({ exitCode: 0, endedAt: 1, reason: 'x'.repeat(5_000) })],
+    ['cut short', RECORD.slice(0, -4)],
+    ['without an exit code', '{"endedAt":1}'],
+  ])('leaves the exit unknown when the record is %s', async (_, record) => {
+    const { folder, exitFile, serverOn } = await gone();
+    fs.writeFileSync(exitFile, record);
+    const watch = serverOn(folder);
+    await watch.readAll();
+    expect(watch.store.all()).toMatchObject([{ stopped: EXIT_UNKNOWN_REASON }]);
+  });
+
+  it('is used by the folder the run belongs to, never by a copy', async () => {
+    const { folder, exitFile, serverOn } = await gone();
+    fs.writeFileSync(exitFile, RECORD);
+    const copied = `${folder}-copy`;
+    fs.cpSync(folder, copied, { recursive: true, preserveTimestamps: true });
+    const copy = serverOn(copied);
+    await copy.readAll();
+    expect(copy.store.all()).toMatchObject([{ stopped: COPIED_REASON }]);
+    expect(copy.store.all()[0].exitCode).toBeUndefined();
+    expect(fs.readFileSync(exitFile, 'utf-8')).toBe(RECORD);
+
+    const original = serverOn(folder);
+    await original.readAll();
+    expect(original.store.all()).toMatchObject([{ exitCode: 0, finishedAt: AT }]);
+    expect(fs.existsSync(exitFile)).toBe(false);
+  });
+});
+
+describe('preview lifetime', () => {
+  it.each([
+    { flags: [], note: /^Expires /, command: 'exit 7', code: 7 },
+    { flags: ['--ttl', 'never'], note: /^No automatic expiry$/, command: 'exit 0', code: 0 },
+    { flags: ['--ttl', '1s'], note: /^Expires /, command: 'sleep 10', code: 0 },
+  ])('reports the service deadline and preserves early exits with $flags', async ({ flags, note, command, code }) => {
+    const messages: Record<string, unknown> = {};
+    const server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk) => { body += chunk; });
+      req.on('end', () => {
+        messages[req.url!.split('/').pop()!] = JSON.parse(body);
+        res.end('{}');
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const config = fs.mkdtempSync(path.join(os.tmpdir(), 'preview-test-'));
+    try {
+      const port = (server.address() as { port: number }).port;
+      const child = spawn(path.resolve('node_modules/.bin/tsx'), [
+        'src/cli.ts', 'run', '--session', 'conv-test', 'Preview', '--service', ...flags, '--', 'sh', '-c', command,
+      ], {
+        env: { ...process.env, LATTICE_SERVER_HOST: '127.0.0.1', LATTICE_SERVER_PORT: String(port), LATTICE_CONFIG_DIR: config },
+      });
+      expect(await new Promise((resolve) => child.on('exit', resolve))).toBe(code);
+      expect(messages.jobs).toMatchObject({ service: true });
+      expect(messages.update).toMatchObject({ message: expect.stringMatching(note) });
+      expect(messages.finish).toMatchObject({ exitCode: code });
+      if (flags.includes('1s')) expect(messages.finish).toMatchObject({ message: 'Service expired' });
+    } finally {
+      server.close();
+      fs.rmSync(config, { recursive: true, force: true });
+    }
+  }, 15_000);
 });

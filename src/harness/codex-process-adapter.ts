@@ -1,3 +1,5 @@
+import { SKILL_REQUESTS_EXTRA_KEY, type TurnFailure } from '@liggi/agent-ui-harness/protocol';
+import { failureFromStatus } from '@liggi/agent-ui-harness/server';
 import type {
   ProcessAdapter,
   ProcessHandle,
@@ -7,11 +9,12 @@ import type {
 } from '@liggi/agent-ui-harness/server';
 import { randomUUID } from 'node:crypto';
 import { LatticeError } from '../types/index.js';
-import { DECISION_ASKED_EVENT, type DecisionAskedData } from '../types/decisions.js';
+import { DECISION_ASKED_EVENT, DECISION_MIN_OPTIONS, type DecisionAskedData } from '../types/decisions.js';
 import { createLogger } from '../services/infrastructure/logger.js';
 import { parseJson } from '../utils/json.js';
 import { CODEX_API_KEY_PROVIDER, DEFAULT_CODEX_MODEL_ID, formatCodexModelLabel } from '../constants/codex-models.js';
 import { parseAttachmentBlocks } from './attachment-blocks.js';
+import { skillsAskedFor, unaskedSkillItems } from './codex-quoted-skills.js';
 import { createStdoutQueue } from './stdout-queue.js';
 import {
   getCodexAppServerClient,
@@ -139,8 +142,8 @@ function numberExtra(config: SpawnConfig, key: string): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
-function toCodexInput(text: string, rawAttachments?: unknown): CodexUserInput[] {
-  const parsed = parseAttachmentBlocks(rawAttachments);
+function toCodexInput(text: string, extra?: Record<string, unknown>): CodexUserInput[] {
+  const parsed = parseAttachmentBlocks(extra?.attachments);
   if (!parsed.ok) throw new Error(parsed.error);
 
   const input: CodexUserInput[] = [];
@@ -162,14 +165,34 @@ function toCodexInput(text: string, rawAttachments?: unknown): CodexUserInput[] 
     }
   }
 
+  const attached = input.flatMap((item) => (item.type === 'text' ? [item.text] : []));
   if (text.trim().length > 0) {
     input.push({ type: 'text', text, text_elements: [] });
   }
+  const requests = extra?.[SKILL_REQUESTS_EXTRA_KEY];
+  const asked = [...skillsAskedFor(attached), ...(Array.isArray(requests) ? requests as string[] : skillsAskedFor([text]))];
+  input.push(...unaskedSkillItems([...attached, text], asked));
   return input;
 }
 
 function serializeRawEvent(event: Record<string, unknown>): string {
   return JSON.stringify(event);
+}
+
+interface TokenCounts { input: number; cached: number; written: number; output: number }
+
+function tokenCounts(): TokenCounts {
+  return { input: 0, cached: 0, written: 0, output: 0 };
+}
+
+/** Codex's counts the harness's way: `input_tokens` without the cached part, so the three input fields sum to the prompt. */
+function resultUsage({ input, cached, written, output }: TokenCounts) {
+  return {
+    input_tokens: Math.max(0, input - cached - written),
+    cache_creation_input_tokens: written,
+    cache_read_input_tokens: cached,
+    output_tokens: output,
+  };
 }
 
 function notificationThreadId(notification: CodexServerNotification): string | undefined {
@@ -214,18 +237,20 @@ function stringArrayField(record: Record<string, unknown>, key: string): string[
  * reply to arrive as input steered into that turn, which is how the card's
  * answer is delivered. The question arrives as an `agentMessage` with
  * `delivery: "async"` and `questions: [{ title, options }]`, and nothing else
- * marks the thread as waiting on the user. A thread holds one open decision,
- * so a bundle of several questions stays a plain message, answered by typing.
+ * marks the thread as waiting on the user. A card holds one question,
+ * so a bundle of several questions or a question without a choice stays a plain message, answered by typing.
  */
 function asyncQuestionDecision(record: Record<string, unknown>): DecisionAskedData | null {
   if (record.delivery !== 'async' || !Array.isArray(record.questions) || record.questions.length !== 1) return null;
   const asked = record.questions[0] as { title?: unknown; options?: unknown };
   if (typeof asked?.title !== 'string' || !asked.title.trim()) return null;
   const labels = Array.isArray(asked.options) ? asked.options.filter((o): o is string => typeof o === 'string' && o.trim() !== '') : [];
+  const choices = [...new Set(labels.map((label) => label.trim()))];
+  if (choices.length < DECISION_MIN_OPTIONS) return null;
   return {
     id: randomUUID(),
     question: asked.title.trim(),
-    options: [...new Set(labels.map((label) => label.trim()))].map((label) => ({ label, consequence: '' })),
+    options: choices.map((label) => ({ label, consequence: '' })),
     holdsTurn: true,
   };
 }
@@ -298,6 +323,33 @@ function describeCodexError(params: CodexErrorNotificationParams | undefined): s
   return params?.willRetry ? `${text} — retrying` : text;
 }
 
+/** Codex's own codes for a failed turn (`CodexErrorInfo` in codex-cli 0.177.1) that say plainly why. */
+const CODEX_FAILURES = new Map<unknown, TurnFailure>([
+  ['usageLimitExceeded', 'usage_limit'],
+  ['apiKeySpendLimitExceeded', 'usage_limit'],
+  ['projectSpendLimitExceeded', 'usage_limit'],
+  ['organizationSpendLimitExceeded', 'usage_limit'],
+  ['rateLimitExceeded', 'rate_limit'],
+  ['unauthorized', 'sign_in'],
+  ['modelNotFound', 'model_unavailable'],
+  ['badRequest', 'invalid_request'],
+  ['contextWindowExceeded', 'invalid_request'],
+  ['cyberPolicy', 'refusal'],
+  ['bioPolicy', 'refusal'],
+  ['misalignmentPolicyViolation', 'refusal'],
+  ['internalServerError', 'server_error'],
+  ['serverOverloaded', 'server_error'],
+  ['httpConnectionFailed', 'connection'],
+  ['responseStreamConnectionFailed', 'connection'],
+  ['responseStreamDisconnected', 'connection'],
+]);
+
+/** A code is a word, or an object with the word as its one key and perhaps the HTTP status, which says more. */
+function codexFailure(info: unknown): TurnFailure {
+  const [code, detail] = info && typeof info === 'object' ? Object.entries(info)[0] ?? [] : [info];
+  return failureFromStatus((detail as { httpStatusCode?: unknown } | null | undefined)?.httpStatusCode) ?? CODEX_FAILURES.get(code) ?? 'unknown';
+}
+
 export class CodexProcessAdapter implements ProcessAdapter {
   readonly managedStreamingIds = new Set<string>();
   private activeThreadIds = new Set<string>();
@@ -341,7 +393,7 @@ export class CodexProcessAdapter implements ProcessAdapter {
       reasoningEffort,
       serviceTier: this.resolveServiceTier(sessionId) ?? undefined,
       initialPrompt: config.prompt,
-      initialAttachments: config.extra?.attachments,
+      initialExtra: config.extra,
       resumeThreadId,
       initialGoal: stringExtra(config, 'goalObjective'),
       initialGoalTokenBudget: numberExtra(config, 'goalTokenBudget'),
@@ -387,7 +439,8 @@ interface CodexProcessHandleOptions {
   reasoningEffort: string;
   serviceTier?: string;
   initialPrompt: string;
-  initialAttachments?: unknown;
+  /** What came with the first prompt: its attachments and the skills its author asked for. */
+  initialExtra?: Record<string, unknown>;
   resumeThreadId?: string;
   initialGoal?: string;
   initialGoalTokenBudget?: number;
@@ -422,15 +475,24 @@ class CodexProcessHandle implements ProcessHandle {
   appliedServiceTier?: string;
   processId?: string;
   private activeTurnId: string | null = null;
+  private startingTurn = false;
   private pendingInputs: PendingCodexInput[] = [];
   private currentModel: string;
   /** Which account the thread runs on. Codex fixes it when the thread starts. */
   private billsApiKey = false;
   private currentReasoningEffort: string;
   private lastTokenUsageByTurn = new Map<string, CodexThreadTokenUsage>();
+  /** The thread's running total at its newest usage update. */
+  private threadTotal?: number;
+  /** The context size Codex gives straight after a compaction, just before it says the compaction is over. */
+  private compactedTo?: number;
+  /** What the running turn's responses have used so far. */
+  private turnUsage = tokenCounts();
   private deltaItems = new Set<string>();
   /** MCP items whose arguments were already published on the tool_use. */
   private mcpArgsSeen = new Set<string>();
+  /** Messages sent into a turn that Codex has not put into it yet, by the id each went with. */
+  private steered = new Map<string, { turnId: string; onStage?: SteerRequest['onStage']; unanswered?: boolean }>();
   private manualCompactionRequested = false;
   private activeCompaction: {
     itemId: string;
@@ -453,7 +515,7 @@ class CodexProcessHandle implements ProcessHandle {
         `Codex app-server exited mid-turn (code=${info.code ?? 'null'}, signal=${info.signal ?? 'null'})`,
         `codex-error-${Date.now()}`,
       );
-      this.enqueueTurnEnd(undefined, 'failed', 'Codex exited mid-turn');
+      this.enqueueTurnEnd(undefined, 'failed', 'Codex exited mid-turn', 'process_exited');
       this.activeTurnId = null;
     }
     this.close();
@@ -505,6 +567,14 @@ class CodexProcessHandle implements ProcessHandle {
     return this.aliveValue;
   }
 
+  get turnActive(): boolean {
+    return this.startingTurn
+      || this.activeTurnId !== null
+      || this.manualCompactionRequested
+      || this.activeCompaction !== null
+      || this.pendingInputs.length > 0;
+  }
+
   async start(): Promise<void> {
     if (!codexProviderForNewThread(this.options.model) && isSignedOut(await this.options.client.refreshChatGptAuth())) {
       // A LatticeError so the create route answers with this text, not "Internal server error".
@@ -512,7 +582,7 @@ class CodexProcessHandle implements ProcessHandle {
     }
 
     const thread = this.options.resumeThreadId
-      ? await this.options.client.resumeThread(this.options.resumeThreadId, {
+      ? await this.resumeThread(this.options.resumeThreadId, {
           cwd: this.options.cwd,
           model: this.options.model,
           reasoningEffort: this.options.reasoningEffort,
@@ -553,11 +623,29 @@ class CodexProcessHandle implements ProcessHandle {
     } else {
       const initialInput = toCodexInput(
         this.options.initialPrompt,
-        this.options.initialAttachments,
+        this.options.initialExtra,
       );
       if (initialInput.length > 0) {
         await this.startTurn({ input: initialInput });
       }
+    }
+  }
+
+  /**
+   * Codex restates a resumed thread's running total right after its answer,
+   * which can be before start() is listening. Without it, a repeat of that total
+   * in the next turn would pass for a new response.
+   */
+  private async resumeThread(threadId: string, options: Parameters<CodexAppServerLike['resumeThread']>[1]) {
+    const restated = (notification: CodexServerNotification) => {
+      if (notification.method !== 'thread/tokenUsage/updated' || notificationThreadId(notification) !== threadId) return;
+      this.threadTotal = (notification.params as { tokenUsage?: CodexThreadTokenUsage }).tokenUsage?.total?.totalTokens;
+    };
+    this.options.client.on('notification', restated);
+    try {
+      return await this.options.client.resumeThread(threadId, options);
+    } finally {
+      this.options.client.off('notification', restated);
     }
   }
 
@@ -583,7 +671,7 @@ class CodexProcessHandle implements ProcessHandle {
 
     // Conversion is synchronous so malformed or unsupported attachments throw
     // through SessionManager.send() and become a visible HTTP error.
-    const codexInput = toCodexInput(text, extra?.attachments);
+    const codexInput = toCodexInput(text, extra);
     if (codexInput.length === 0) return;
 
     this.startTurn({
@@ -601,11 +689,11 @@ class CodexProcessHandle implements ProcessHandle {
   /**
    * Deliver into the running turn via `turn/steer`.
    *
-   * Acceptance here is stronger than Claude's: the app-server takes the input
-   * only when `expectedTurnId` is the turn actually running, and answers with
-   * the turn it joined. So a response that names our turn is already proof of
-   * mid-turn incorporation, and the `incorporated` stage fires immediately
-   * rather than waiting for a later frame.
+   * The answer says only that the input is queued for the running turn. Codex
+   * puts it in at the turn's next request to the model and announces it then,
+   * as a user message item with our id. A turn stopped before that drops it
+   * unannounced (checked on 0.177.1), so the item is what makes it
+   * `incorporated`, and the turn ending without one makes it `not-taken`.
    *
    * Everything that is not an app-server error response is `uncertain`. The
    * input may have reached the turn and been acknowledged into a socket that
@@ -622,7 +710,7 @@ class CodexProcessHandle implements ProcessHandle {
     const text = request.input.endsWith('\n') ? request.input.slice(0, -1) : request.input;
     let codexInput: CodexUserInput[];
     try {
-      codexInput = toCodexInput(text, request.extra?.attachments);
+      codexInput = toCodexInput(text, request.extra);
     } catch (err) {
       return { status: 'rejected', reason: err instanceof Error ? err.message : String(err) };
     }
@@ -631,6 +719,8 @@ class CodexProcessHandle implements ProcessHandle {
     // Past this line the request is on its way to the app-server, so a
     // caller that dies can no longer assume the input never arrived.
     request.onStage?.({ kind: 'handed-over' });
+    const sent = { turnId, onStage: request.onStage, unanswered: false };
+    this.steered.set(request.deliveryId, sent);
 
     try {
       const response = await this.options.client.steerTurn({
@@ -643,6 +733,8 @@ class CodexProcessHandle implements ProcessHandle {
         // The contract says this cannot happen; if it ever does, the input
         // went somewhere we did not aim it, and saying "accepted" would put
         // the wrong turn's name on the receipt.
+        sent.turnId = response.turnId;
+        sent.unanswered = true;
         return {
           status: 'uncertain',
           reason: `turn/steer answered with turn ${response.turnId}, not the ${turnId} it was sent for`,
@@ -650,17 +742,34 @@ class CodexProcessHandle implements ProcessHandle {
       }
       const detail = { turnId, clientUserMessageId: request.deliveryId };
       request.onStage?.({ kind: 'accepted', late: false, detail });
-      request.onStage?.({
-        kind: 'incorporated',
-        where: 'mid-turn',
-        evidence: `turn/steer accepted on the running turn ${turnId}`,
-      });
       return { status: 'accepted', detail };
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
-      return isCodexRpcRefusal(err)
-        ? { status: 'rejected', reason }
-        : { status: 'uncertain', reason };
+      if (isCodexRpcRefusal(err)) {
+        this.steered.delete(request.deliveryId);
+        return { status: 'rejected', reason };
+      }
+      sent.unanswered = true;
+      return { status: 'uncertain', reason };
+    }
+  }
+
+  /** Codex put a message into the turn. One we sent into it carries the id we gave it. */
+  private noteMessageTaken(item: CodexThreadItem, turnId: string): void {
+    const id = item.type === 'userMessage' && 'clientId' in item ? item.clientId : null;
+    const sent = typeof id === 'string' ? this.steered.get(id) : undefined;
+    if (!sent) return;
+    this.steered.delete(id as string);
+    if (sent.unanswered) sent.onStage?.({ kind: 'accepted', late: true, detail: { turnId, clientUserMessageId: id } });
+    sent.onStage?.({ kind: 'incorporated', where: 'mid-turn', evidence: `Codex put it into turn ${turnId}` });
+  }
+
+  /** A turn is over: Codex has dropped what it had not put into it. */
+  private returnUntaken(turnId: string): void {
+    for (const [id, sent] of this.steered) {
+      if (sent.turnId !== turnId) continue;
+      this.steered.delete(id);
+      sent.onStage?.({ kind: 'not-taken', evidence: `turn ${turnId} ended before Codex put it in` });
     }
   }
 
@@ -683,13 +792,14 @@ class CodexProcessHandle implements ProcessHandle {
   }
 
   private async startTurn(pending: PendingCodexInput): Promise<void> {
-    if (this.activeTurnId || this.manualCompactionRequested || this.activeCompaction) {
+    if (this.startingTurn || this.activeTurnId || this.manualCompactionRequested || this.activeCompaction) {
       this.pendingInputs.push(pending);
       return;
     }
 
     const model = pending.model ?? this.currentModel;
     const reasoningEffort = pending.reasoningEffort ?? this.currentReasoningEffort;
+    this.startingTurn = true;
     try {
       // A thread keeps the provider it started on; turn/start cannot move it.
       if (model !== this.currentModel && Boolean(codexProviderForNewThread(model)) !== this.billsApiKey) {
@@ -712,6 +822,8 @@ class CodexProcessHandle implements ProcessHandle {
       this.enqueueAssistantText(failure, `codex-error-${Date.now()}`);
       this.enqueueTurnEnd(undefined, 'failed', failure);
       throw err;
+    } finally {
+      this.startingTurn = false;
     }
   }
 
@@ -727,7 +839,8 @@ class CodexProcessHandle implements ProcessHandle {
         break;
       }
       case 'item/started': {
-        const params = notification.params as { item: CodexThreadItem; startedAtMs: number };
+        const params = notification.params as { turnId: string; item: CodexThreadItem; startedAtMs: number };
+        this.noteMessageTaken(params.item, params.turnId);
         this.handleItemStarted(params.item, params.startedAtMs);
         break;
       }
@@ -765,6 +878,21 @@ class CodexProcessHandle implements ProcessHandle {
       }
       case 'thread/tokenUsage/updated': {
         const params = notification.params as { turnId: string; tokenUsage: CodexThreadTokenUsage };
+        const last = params.tokenUsage?.last;
+        const total = params.tokenUsage?.total?.totalTokens;
+        // Each response moves the thread's total by exactly its own usage. An update that leaves it
+        // alone repeats the last one: at the start of a later turn, on resume, or after a compaction.
+        const responded = total === undefined || this.threadTotal === undefined
+          ? params.turnId === this.activeTurnId && !this.activeCompaction
+          : total !== this.threadTotal;
+        if (total !== undefined) this.threadTotal = total;
+        if (this.activeCompaction && last && !last.inputTokens) this.compactedTo = last.totalTokens;
+        if (last && responded) {
+          this.turnUsage.input += last.inputTokens ?? 0;
+          this.turnUsage.cached += last.cachedInputTokens ?? 0;
+          this.turnUsage.written += last.cacheWriteInputTokens ?? 0;
+          this.turnUsage.output += last.outputTokens ?? 0;
+        }
         this.lastTokenUsageByTurn.set(params.turnId, params.tokenUsage);
         logger.debug('Codex token usage', {
           threadId: this.threadId,
@@ -815,6 +943,8 @@ class CodexProcessHandle implements ProcessHandle {
           this.activeCompaction = null;
           this.manualCompactionRequested = false;
         }
+        // Before the turn's end is reported, since that is what sends whatever is unread.
+        this.returnUntaken(turn.id);
         this.enqueueTurnEnd(turn, turn.status ?? undefined);
         this.activeTurnId = null;
         if (this.processId) this.options.onTurnEnded?.(this.processId);
@@ -944,7 +1074,7 @@ class CodexProcessHandle implements ProcessHandle {
     }));
   }
 
-  private enqueueTurnEnd(turn: CodexTurn | undefined, fallbackStatus?: string, failure?: string): void {
+  private enqueueTurnEnd(turn: CodexTurn | undefined, fallbackStatus?: string, failure?: string, kind = codexFailure(turn?.error?.codexErrorInfo)): void {
     const turnId = turn?.id ?? this.activeTurnId ?? undefined;
     const usage = turnId ? this.lastTokenUsageByTurn.get(turnId)?.last : undefined;
     if (!usage) {
@@ -961,7 +1091,7 @@ class CodexProcessHandle implements ProcessHandle {
       subtype: fallbackStatus === 'failed' ? 'error_max_turns' : 'success',
       is_error: fallbackStatus === 'failed',
       ...(fallbackStatus === 'failed'
-        ? { result: failure ?? turn?.error?.message ?? turn?.error?.additionalDetails ?? 'Codex turn failed' }
+        ? { result: failure ?? turn?.error?.message ?? turn?.error?.additionalDetails ?? 'Codex turn failed', failure_kind: kind }
         : {}),
       duration_ms: turn?.durationMs ?? 0,
       duration_api_ms: turn?.durationMs ?? 0,
@@ -974,15 +1104,20 @@ class CodexProcessHandle implements ProcessHandle {
       // that sums them (composer gauge, session show usage line).
       usage: usage
         ? {
-            input_tokens: Math.max(0, (usage.inputTokens ?? 0) - (usage.cachedInputTokens ?? 0)),
-            cache_creation_input_tokens: 0,
-            cache_read_input_tokens: usage.cachedInputTokens ?? 0,
-            output_tokens: usage.outputTokens ?? 0,
+            ...resultUsage({
+              input: usage.inputTokens ?? 0,
+              cached: usage.cachedInputTokens ?? 0,
+              written: usage.cacheWriteInputTokens ?? 0,
+              output: usage.outputTokens ?? 0,
+            }),
             server_tool_use: { web_search_requests: 0 },
           }
         : undefined,
+      // `usage` is the last response, which is the context size. This is the turn.
+      turn_usage: resultUsage(this.turnUsage),
       provider: 'codex',
     }));
+    this.turnUsage = tokenCounts();
   }
 
   private handleItemStarted(item: CodexThreadItem, startedAtMs = Date.now()): void {
@@ -1061,10 +1196,12 @@ class CodexProcessHandle implements ProcessHandle {
         compact_metadata: {
           trigger: compaction.trigger,
           duration_ms: durationMs,
+          ...(this.compactedTo ? { post_tokens: this.compactedTo } : {}),
         },
         provider: 'codex',
       }));
       this.activeCompaction = null;
+      this.compactedTo = undefined;
       this.manualCompactionRequested = false;
       // startTurn parks input while compaction holds the thread. Manual
       // compaction has no turn/completed to piggyback on, so without this the

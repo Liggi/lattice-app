@@ -6,6 +6,8 @@ export interface CLIConfig {
   host?: string;
   /** Working directory where lattice was invoked from */
   cwd?: string;
+  /** The data folder was moved here from another disk or machine (ConversationService.claimMovedData). */
+  dataMoved?: boolean;
 }
 
 /**
@@ -51,9 +53,13 @@ export function parseArgs(argv: string[]): CLIConfig {
         }
         break;
 
+      case '--data-moved':
+        config.dataMoved = true;
+        break;
+
       default:
         fail(`Unknown argument: ${arg}`);
-        logger.info('Usage: lattice [--port <number>] [--host <string>]');
+        logger.info('Usage: lattice [--port <number>] [--host <string>] [--data-moved]');
         process.exit(1);
     }
   }

@@ -1,0 +1,91 @@
+/* The notifications tray and running jobs (TrayPanel.tsx). */
+.tray-root { position: fixed; inset: 0; z-index: 90; }
+.tray-shade { position: absolute; inset: 0; background: #0002; }
+.tray {
+  position: absolute; display: flex; flex-direction: column; width: 430px; overflow: hidden;
+  border: 1px solid var(--color-line-2); border-radius: 14px; background: var(--color-bg-2); color: var(--color-fg);
+  box-shadow: 0 14px 55px #0007; line-height: 1.4; outline: none;
+}
+.tray button { cursor: pointer; text-align: left; }
+.tray button:disabled { cursor: default; opacity: .55; }
+.tray > header { display: flex; align-items: center; justify-content: space-between; padding: 10px 10px 10px 20px; border-bottom: 1px solid var(--color-line); }
+.tray > header h2, .tray-back { font-size: 17px; font-weight: 570; }
+.tray-back { display: flex; align-items: center; gap: 4px; min-height: 34px; margin-left: -6px; }
+.tray-close { display: flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 7px; color: var(--color-fg-2); }
+.tray-close:hover { background: var(--color-surface-2); color: var(--color-fg); }
+.tray-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.tray > footer { display: flex; justify-content: space-between; padding: 8px 20px; border-top: 1px solid var(--color-line); }
+.tray > footer button { display: flex; align-items: center; gap: 6px; min-height: 32px; font-size: 13px; font-weight: 500; color: var(--color-fg-2); }
+.tray > footer button:hover { color: var(--color-fg); }
+.tray-empty { padding: 22px 20px 24px; font-size: 13.5px; color: var(--color-fg-2); }
+
+.tray-card { padding: 16px 20px; }
+.tray-row + .tray-row .tray-card, .tray-jobs + .tray-jobs { border-top: 1px solid var(--color-line); }
+.tray-main { display: block; width: 100%; }
+.tray-meta { display: flex; align-items: flex-start; gap: 5px; font-size: 13px; font-weight: 500; line-height: 18px; color: var(--color-fg-2); }
+.tray-meta > svg { flex: none; margin-top: 1px; }
+.tray-meta > svg:first-child { margin-right: 3px; }
+.tray-meta > svg:nth-of-type(2) { margin-top: 3px; color: var(--color-fg-3); }
+.tray-meta time { margin-left: auto; padding-left: 8px; font-size: 12px; font-weight: 400; color: var(--color-fg-3); white-space: nowrap; }
+.tray-main:hover .tray-meta { color: var(--color-fg); }
+.tray-main strong { display: block; margin-top: 8px; font-size: 15.5px; font-weight: 540; line-height: 1.37; text-wrap: pretty; overflow-wrap: anywhere; }
+.tray-card[data-quiet] strong { font-weight: 450; color: var(--color-fg-2); }
+.tray-note, .tray-unfolded p { display: block; font-size: 13.5px; line-height: 1.48; color: var(--color-fg-2); text-wrap: pretty; overflow-wrap: anywhere; }
+.tray-note { margin-top: 5px; }
+
+.tray-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 34px; margin-top: 10px; font-size: 13px; color: var(--color-fg-2); }
+.tray-chosen { color: var(--color-fg); }
+.tray-acts button { display: flex; align-items: center; gap: 5px; min-height: 34px; font-size: 13px; font-weight: 500; }
+.tray-answer { padding: 6px 12px; border-radius: 7px; background: var(--color-surface-2); color: var(--color-fg); }
+.tray-link { color: var(--color-accent); }
+.tray-skip { margin-left: auto; color: var(--color-fg-3); }
+.tray-skip:hover { color: var(--color-fg); }
+.tray-error { margin-top: 6px; font-size: 13px; color: #fda4af; }
+
+.tray-unfolded { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
+.tray-options { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.tray-options button { display: flex; flex-direction: column; gap: 2px; padding: 9px 12px 10px; border-radius: 9px; background: var(--color-surface-2); font-size: 13.5px; font-weight: 500; }
+.tray-options small { font-size: 13px; font-weight: 400; line-height: 1.42; color: var(--color-fg-2); text-wrap: pretty; }
+.tray-options em { margin-left: 8px; font-size: 12.5px; font-style: normal; font-weight: 400; color: var(--color-fg-2); }
+.tray-unfolded form { display: flex; align-items: flex-end; gap: 8px; }
+.tray-unfolded textarea { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid var(--color-line-2); border-radius: 8px; background: var(--color-bg); font-size: 14px; resize: none; }
+
+.tray-jobs { padding-block: 14px 10px; }
+.tray-project { display: flex; align-items: center; gap: 5px; margin-bottom: 5px; font-size: 14px; font-weight: 560; }
+.tray-project svg { color: var(--color-fg-3); }
+.tray-job { display: flex; align-items: center; gap: 12px; width: 100%; padding: 9px 0; font-size: 13.5px; line-height: 1.42; color: color-mix(in srgb, var(--color-fg) 74%, var(--color-fg-2)); text-wrap: pretty; }
+.tray-job:hover { color: var(--color-fg); }
+.tray-job > span:nth-of-type(1) { min-width: 0; overflow-wrap: anywhere; }
+.tray-job small { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 10px; margin-top: 3px; font-size: 12.5px; color: var(--color-fg-2); }
+.tray-job small[data-stalled] { color: #eeb26a; }
+.tray-count { color: var(--color-fg-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* The two buttons beside the wordmark, and the line under a project that waits on you. */
+.tray-openers { display: flex; align-items: center; gap: 2px; margin: -5px 0; }
+.tray-openers button { display: flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 7px; color: var(--color-fg-2); cursor: pointer; --nav-ring: var(--color-bg-2); }
+.tray-openers button:hover, .tray-openers button[aria-pressed='true'] { background: var(--color-surface-2); color: var(--color-fg); }
+
+/* A finger leaves no hover behind, which would read as an answer already chosen. */
+@media (hover: hover) {
+  .tray-answer:hover:not(:disabled), .tray-options button:hover:not(:disabled) { background: var(--color-line-2); }
+}
+
+@media (max-width: 767px) {
+  .tray-shade { background: #0008; }
+  .tray-sheet { inset: auto 0 0; width: 100%; max-height: 82dvh; border-width: 1px 0 0; border-radius: 18px 18px 0 0; }
+  .tray > header { padding-block: 6px; }
+  .tray > header h2, .tray-back { font-size: 18px; }
+  .tray-close, .tray-openers button { width: 44px; height: 44px; }
+  .tray-card { padding: 16px 18px; }
+  .tray-main strong { font-size: 16px; }
+  .tray-note, .tray-unfolded p { font-size: 14px; }
+  .tray-acts { min-height: 44px; gap: 10px; }
+  .tray-acts button { min-height: 44px; font-size: 13.5px; }
+  .tray-answer { min-width: 100px; justify-content: center; }
+  .tray-options button { min-height: 44px; }
+  .tray-unfolded textarea { font-size: 16px; }
+  .tray-job { min-height: 44px; font-size: 14px; }
+  .tray > footer { padding-bottom: max(8px, env(safe-area-inset-bottom)); }
+  .tray > footer button { min-height: 44px; font-size: 13.5px; }
+  .tray-scroll:last-child { padding-bottom: env(safe-area-inset-bottom); }
+}

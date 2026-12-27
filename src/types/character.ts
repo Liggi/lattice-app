@@ -4,6 +4,7 @@
  * together. It is the same person before and after a solo session becomes a
  * project. What they look like is `Place.crew` (utils/project-places.ts).
  */
+import type { Journal, JournalHabit } from './journal.js';
 
 /** What they do when there is nothing to do. The scenes draw each of these, in the harbour and on the Moon. */
 export const HABITS = ['spyglass', 'tea', 'whittle', 'harmonica', 'juggle'] as const;
@@ -100,12 +101,21 @@ export interface ItemReference {
   image: boolean;
 }
 
+/** What a long note comes to, for the row it has in the sheet. Written from the note by a model, and never put to an agent in its place. */
+export interface NoteGist {
+  text: string;
+  /** What `text` would mislead without: one judge, not tried for real, only in one setup. */
+  limit: string | null;
+}
+
 export interface CharacterItem {
   id: string;
   characterId: string;
   kind: ItemKind;
   /** Their own account of it. Away from home, only as much as `othersSee`: a file's name, or what the user said. */
   text: string;
+  /** Null for a short one, for one that hasn't been written, and wherever `text` isn't the whole note. */
+  gist: NoteGist | null;
   /** What the user said, in whole sentences found in the message it is from. Null at home means `text` is only how it was understood. Away from home it is given only when it is what `othersSee`. */
   said: string | null;
   /** The user wants it from then on. False is for that one time, and is an example and no more. Only a preference can be. */
@@ -141,32 +151,62 @@ export const BELONGING_FOR: Readonly<Record<ItemKind, BelongingKind>> = {
 };
 
 /**
- * How somebody works, from what they did in their recent turns of work and
- * never from their own say-so. `meticulous`: checked after the last change.
- * `observant`: looked at a picture of the result. `persistent`: a check failed,
- * and they changed something until it passed. `resourceful`: went to a skill,
- * the web or earlier work. `collaborative`: wrote to a colleague, other than
- * whoever they work for and those who work for them. `inquisitive`: asked
- * instead of assuming. `self-critical`: got a second opinion on their own work.
+ * What has kept happening in somebody's recent work, from what they did and
+ * never from their own say-so. It is a record of that work, and not a
+ * personality: agents on the same model were found to keep no habits of their
+ * own once the job and the context had changed (26 December 2026).
  *
- * It takes several turns, on more than one occasion, and as much of it as
- * others in the same role. It goes again as their work changes. It describes
- * them to the user, and is never put to an agent.
+ * The first seven are all that a page from before there were more can draw,
+ * so they alone go in `PersonBrief.traits`.
+ *
+ * It takes several turns, over more than one assignment or day, and clearly
+ * more of it than others do in the same role on the same model. It goes again
+ * as their work changes. It is for the user, and is never put to an agent.
  */
-export const TRAITS = ['meticulous', 'observant', 'persistent', 'resourceful', 'collaborative', 'inquisitive', 'self-critical'] as const;
+export const FIRST_TRAITS = ['meticulous', 'observant', 'persistent', 'resourceful', 'collaborative', 'inquisitive', 'self-critical'] as const;
+export const TRAITS = [...FIRST_TRAITS,
+  'methodical', 'practical', 'experimental', 'tidy', 'studious', 'protective', 'cautious', 'concise', 'talkative',
+  // Only of whoever leads a project. A worker who shows a picture has nearly always looked at it, which is `observant`, and changing the code is a worker's job.
+  'illustrative', 'discerning', 'hands-on', 'connecting', 'steady',
+] as const;
 export type Trait = (typeof TRAITS)[number];
+/** Those told by the chances leading gives somebody (a report, a message to a worker, work to hand out), and not by their turns. */
+export const LEADS_BY = ['discerning', 'connecting', 'steady'] as const satisfies readonly Trait[];
+export type LeadsBy = (typeof LEADS_BY)[number];
+/**
+ * All that whoever leads a project can earn: those that told 264 of them apart
+ * better than the same work dealt out among them at random did (26 December
+ * 2026). Most of how they do the work itself did not, since it is for others
+ * to do, nor did how often they wrote back after a report or looked up earlier
+ * work before handing some out. A session of somebody's own
+ * that is made a project keeps what it earned for as long as those turns are
+ * among the last few.
+ */
+export const LEADERS: readonly Trait[] = ['resourceful', 'collaborative', 'inquisitive', 'illustrative', 'hands-on', ...LEADS_BY];
+
+export interface TraitDetail { id: string; trait: Trait; because: string; since: number; sources: ItemSource[] }
 
 /** What the scenes need of each person, served for everybody in the project with `GET /conv/:id/workers`. */
 export interface PersonBrief {
   characterId: string;
   /** Theirs for good, in every project, and nobody else's. It says nothing of what they are working on. The user can change it. */
   name: string;
-  /** Which of the thirteen they look like, in every project. Draw them by this and not by their station's look. */
+  /** One of the first thirteen, for a client that has no more than those. Draw them by `drawnAs`, and not by their station's look. */
   look: number;
+  /** Who of the whole cast they look like, in every project. Absent for somebody first seen while there were thirteen, who is still their `look`. */
+  figure?: number;
   habit: Habit;
   belongings: { id: string; kind: BelongingKind }[];
-  /** Three at most, what sets them apart most first. None until there is work to tell by. */
-  traits: Trait[];
+  /** Three at most, what sets them apart most first. None until there is work to tell by. Absent from a server that has only `traits`. */
+  knownFor?: Trait[];
+  /**
+   * What they keep choosing to do, in this project: three at most, the same as
+   * `CharacterBook.journal` has. Absent until their work here has been read,
+   * when `knownFor` stands. Empty when it was read and nothing kept happening.
+   */
+  habits?: Pick<JournalHabit, 'word' | 'mark'>[];
+  /** Those of `knownFor` that are in `FIRST_TRAITS`, for a page that can draw no others. */
+  traits: (typeof FIRST_TRAITS)[number][];
   /**
    * Null for somebody new. `sameSession` is an agent session that was put away
    * and picked up again, with its own context. Otherwise it is somebody
@@ -202,8 +242,12 @@ export interface Experience {
 /** Everything about somebody that may be read from one conversation: `GET /characters/:characterId?from=<conversationId>`. */
 export interface CharacterBook extends PersonBrief {
   metAt: number;
-  /** The same as `traits`. `because` says how often, and nothing about what the work was. `sources` are only from this project. */
-  traitDetails: { id: string; trait: Trait; because: string; since: number; sources: ItemSource[] }[];
+  /** What is worth remembering of their work in this project (types/journal.ts). Null until it has been read. */
+  journal?: Journal | null;
+  /** The same as `knownFor`. `because` says how often and over how much, and nothing about what the work was. `sources` are only from this project. */
+  knownForDetails?: TraitDetail[];
+  /** The same as `traits`. */
+  traitDetails: TraitDetail[];
   /**
    * What they have worked on in this project, newest first. `total` is how much
    * there is; `GET …/experience?offset=` has the rest. `elsewhere` is all that

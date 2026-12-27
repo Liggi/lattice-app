@@ -109,6 +109,22 @@ describe('an archived worker, absent from the conversations list', () => {
     expect(response.body.pickedUpFrom).toBe(projectId);
     expect(response.body.pickedUpFromCoordinator).toBe(true);
   });
+
+  it('answers a metadata-only request the same, without reading a message', async () => {
+    const { messages, totalMessages, hasMore, oldestMessageId, deduplication, ...metadata } =
+      (await request(app).get(`/api/conv/${workerId}?limit=1`)).body;
+    expect({ messages, totalMessages, hasMore, oldestMessageId, deduplication: Boolean(deduplication) })
+      .toEqual({ messages: [], totalMessages: 0, hasMore: false, oldestMessageId: undefined, deduplication: true });
+
+    initEventMessageReader({} as never);
+    try {
+      const response = await request(app).get(`/api/conv/${workerId}?messages=none`);
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({ ...metadata, messages: [] });
+    } finally {
+      initEventMessageReader({ readTail: () => [] } as never);
+    }
+  });
 });
 
 describe('resolveParentConversationId', () => {

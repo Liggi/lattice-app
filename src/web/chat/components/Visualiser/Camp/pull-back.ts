@@ -10,8 +10,8 @@ export interface Seen { zoom: number; padX: number; padY: number; tent: Point }
 
 export interface PullBack { /** The new place is up. */ to: (ground: HTMLElement, now: Seen) => void; drop: () => void }
 
-/** Keeps the picture as it is over the view while the new one is laid out. */
-export function pullBack(view: HTMLElement, drawn: HTMLCanvasElement, was: Seen): PullBack | null {
+/** Puts the picture as it is over the view, where it stays while another is laid out under it. */
+export function lift(view: HTMLElement, drawn: HTMLCanvasElement, zoom: number): HTMLCanvasElement | null {
   const { clientWidth: width, clientHeight: height, scrollLeft, scrollTop } = view, over = document.createElement('canvas'), dpr = window.devicePixelRatio;
   if (!width || !height || !drawn.width) return null;
   over.width = Math.round(width * dpr);
@@ -20,8 +20,15 @@ export function pullBack(view: HTMLElement, drawn: HTMLCanvasElement, was: Seen)
   over.setAttribute('aria-hidden', '');
   const g = over.getContext('2d')!;
   g.imageSmoothingEnabled = false;
-  g.drawImage(drawn, -scrollLeft * dpr, -scrollTop * dpr, drawn.width * was.zoom * dpr, drawn.height * was.zoom * dpr);
+  g.drawImage(drawn, -scrollLeft * dpr, -scrollTop * dpr, drawn.width * zoom * dpr, drawn.height * zoom * dpr);
   view.after(over);
+  return over;
+}
+
+/** Keeps the picture as it is over the view while the new one is laid out. */
+export function pullBack(view: HTMLElement, drawn: HTMLCanvasElement, was: Seen): PullBack | null {
+  const { clientWidth: width, clientHeight: height, scrollLeft, scrollTop } = view, over = lift(view, drawn, was.zoom);
+  if (!over) return null;
   const tentAt = [(was.padX + was.tent[0]) * was.zoom - scrollLeft, (was.padY + was.tent[1]) * was.zoom - scrollTop];
   return {
     drop: () => over.remove(),

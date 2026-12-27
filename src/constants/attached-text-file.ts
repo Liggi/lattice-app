@@ -6,6 +6,9 @@
  * A file too large to send inline is saved on the server's disk and the block
  * carries its path and a preview instead (large-attached-files.ts). That form
  * keeps the same header, so it is still one file row in the thread.
+ *
+ * An audio or video recording is always saved, whatever its size, and its block
+ * carries only the path.
  */
 
 const HEADER = /^\[File: ([^\]\n]+)\]\n/;
@@ -19,6 +22,35 @@ export const INLINE_TEXT_FILE_MAX_BYTES = 100 * 1024;
  * body; this cap only stops a mistaken multi-gigabyte drop filling the disk.
  */
 export const UPLOADED_TEXT_FILE_MAX_BYTES = 1024 * 1024 * 1024;
+
+/**
+ * The recordings the composer accepts. The name's extension says what a file is;
+ * the MIME types are for one without it, as browsers give some of these no type.
+ */
+export const RECORDINGS = [
+  { extension: 'm4a', label: 'M4A audio', mimeTypes: ['audio/mp4', 'audio/x-m4a', 'audio/m4a'] },
+  { extension: 'mp4', label: 'MP4 video', mimeTypes: ['video/mp4'] },
+  { extension: 'mov', label: 'MOV video', mimeTypes: ['video/quicktime'] },
+  { extension: 'webm', label: 'WebM video', mimeTypes: ['video/webm'] },
+];
+
+/** What kind of recording a file name says it is, or undefined for any other file. */
+export function recordingLabel(fileName: string): string | undefined {
+  return RECORDINGS.find(({ extension }) => fileName.toLowerCase().endsWith(`.${extension}`))?.label;
+}
+
+/** The body of a saved recording's block. Its bytes are never put in the chat or the model's context. */
+export function formatSavedRecording(label: string, size: string, path: string): string {
+  return `${label} recording (${size}) saved at:\n${path}`;
+}
+
+const SAVED_RECORDING = new RegExp(`^(?:${RECORDINGS.map(({ label }) => label).join('|')}) recording \\(([^)]+)\\) saved at:\\n(.+)$`);
+
+export function parseSavedRecording(content: string): { size: string; path: string } | null {
+  const match = SAVED_RECORDING.exec(content);
+  return match ? { size: match[1], path: match[2] } : null;
+}
+
 /** The preview of a saved file is at most this many whole lines... */
 export const SAVED_FILE_PREVIEW_MAX_LINES = 20;
 /** ...and at most this many characters. */

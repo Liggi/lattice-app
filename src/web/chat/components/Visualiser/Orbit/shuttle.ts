@@ -42,11 +42,13 @@ function engine(p:Pen,x:number,y:number):void{
 
 // A small lifting body. The high fan is behind the fuselage and the low fan
 // is cantilevered over the foreground skid, close enough to inspect on foot.
-function courier():Pen{
+// In the air its legs go up into it, so either can be drawn alone.
+type Part='hull'|'legs'
+function courier(only?:Part):Pen{
   const p=surface(136,94)
   p.g.translate(71,56)
   const {line,poly,oval,r,px}=p
-  for(const [x,y] of [[-34,6],[20,0],[4,18],[41,-3]]){
+  if(only!=='hull')for(const [x,y] of [[-34,6],[20,0],[4,18],[41,-3]]){
     line(x,y-5,x-4,y+10,dark,4)
     line(x+2,y-5,x-2,y+10,glaze,2)
     oval(x-4,y+12,9,3,dark)
@@ -54,6 +56,7 @@ function courier():Pen{
     r(x-10,y+10,10,1,bone)
     px(x-8,y+11,orange)
   }
+  if(only==='legs')return p
   // Far wing and a swept rudder.
   poly(dark,-30,-4,-44,-26,0,-42,29,-25,34,-13)
   poly(clay,-30,-6,-42,-25,0,-40,28,-24,33,-14)
@@ -143,10 +146,10 @@ export function padAt(phone:boolean):{x:number;y:number;k:number;left:number;top
 }
 
 /** The ship as it stands on its pad, at the size it has there. */
-export function shipFor(phone:boolean):Pen {
-  const {k,middle}=padAt(phone),ship=courier(),p=surface(Math.round(ship.w*k),Math.round(ship.h*k))
+export function shipFor(phone:boolean,only?:Part):Pen {
+  const {k,middle}=padAt(phone),ship=courier(only),p=surface(Math.round(ship.w*k),Math.round(ship.h*k))
   p.g.drawImage(ship.canvas,0,0,p.w,p.h)
-  p.at(middle.x,middle.y,false,()=>paintSeam(p,phone))
+  if(only!=='legs')p.at(middle.x,middle.y,false,()=>paintSeam(p,phone))
   return p
 }
 

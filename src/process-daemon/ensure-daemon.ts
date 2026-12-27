@@ -42,7 +42,7 @@ const EXIT_WITHOUT_SERVER_MS = 30 * 60_000;
 const STOP_WAIT_MS = 15_000;
 
 /** Ask the daemon on the socket which it is. Null when it predates the `identity` request. */
-async function requestIdentity(socketPath: string): Promise<DaemonIdentityResult | null> {
+export async function requestIdentity(socketPath: string): Promise<DaemonIdentityResult | null> {
   return new Promise((resolve, reject) => {
     const socket = net.createConnection(socketPath);
     let buffer = '';

@@ -3,6 +3,7 @@ import { CollapsibleToolCard } from '../../CollapsibleToolCard.js';
 import { cn } from '../../../utils/cn.js';
 import { tk } from '../../../tokens.js';
 import type { Brand } from './brand.js';
+import { ink } from '../../../utils/ink.js';
 
 /**
  * The skeleton every brand card shares, so Slack, Notion and Linear cards read as one
@@ -46,7 +47,7 @@ export function BrandCard({
             <span style={{ color: a }} className="flex items-center dark:hidden">
               <brand.Mark size={13} />
             </span>
-            <span style={{ color: aDark }} className="hidden dark:flex items-center">
+            <span style={{ color: ink(aDark) }} className="hidden dark:flex items-center">
               <brand.Mark size={13} />
             </span>
             <span className={`text-xs ${tk.text.muted}`}>{action}</span>
@@ -161,7 +162,7 @@ export function Avatar({ name, url, size = 20 }: { name: string; url?: string; s
 
   return (
     <span
-      className="inline-flex items-center justify-center rounded flex-shrink-0 font-medium text-white"
+      className="inline-flex items-center justify-center rounded flex-shrink-0 font-medium text-[#fff]"
       style={{ width: size, height: size, backgroundColor: initialsColor(name), fontSize: size * 0.42 }}
       title={name}
     >

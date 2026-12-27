@@ -14,7 +14,7 @@
  * it starts, and somebody with no clear way stays where they are and tries
  * again.
  */
-import { APART_SECONDS, GREETING, SETTLES, berthOf, clearAt, footings, rideAt, seatAt, type Ride } from '../Arrivals/ride';
+import { APART_SECONDS, GREETING, berthOf, clearAt, footings, rideAt, seatAt, type Ride } from '../Arrivals/ride';
 import { standing, toolFor, type Act, type Activity, type Bearing, type Face, type Part, type Talk } from '../Crew/actors';
 import type { Ground, Point } from '../Walking/ground';
 import { chartOf, findWay, near, type Chart } from '../Walking/route';
@@ -22,11 +22,14 @@ import { andThen, bodyAt, cutAt, prepend, schedule, STEP, stepAcross, stepAt, TI
 import { stepFor, viewsOf, type View } from '../Walking/steps';
 import { PACES, type Burst, type Deed, type Doing, type Gait, type Leg, type Pause, type Thing } from './deeds';
 import { counterOf, dropOf, ERRANDS, hauntsOf, type Haunt } from './haunts';
-import { CATCHES, LANDS_AT, LASTS, PACKS } from './lasts';
+import { CATCHES, LANDS_AT, LASTS, PACKS, POSED } from './lasts';
+import { FLIES, hasCourier, type Flight } from '../Deskwork/fleet';
+import { RELEASES, sideFor, wouldOverlap } from '../Deskwork/places';
 import { doorAt, keepAt } from '../Camp/places';
 import type { Belonging } from '../Belongings/kinds';
 import type { Habit } from '@/types/character';
 import type { Dweller } from '@/utils/project-places';
+import { isGesture, isSent, type Gestured, type Sent } from '@/utils/work-gestures';
 
 /**
  * `who` is how they look, and stays theirs. `place` is where the work puts
@@ -41,6 +44,9 @@ export interface Consulted { at: number; uses: Belonging; blank?: boolean }
 export interface Bringing { id: string; how: 'camp' | 'founded' | 'earned'; what: 'carving' | 'light' }
 /** Something that really happened while somebody watched. `who` is how the worker looks. */
 export interface News { seq: number; kind: 'report' | 'brief'; who: number }
+
+/** Something somebody really did that shows in their hands. `who` is how they look. */
+export interface Handwork extends Gestured { who: number }
 
 /** Whoever the conversation is with. */
 const HOST = 0;
@@ -64,7 +70,7 @@ const AHEAD = 5 * STEP;
 /** What takes somebody from their work, even at their own place. */
 const AWAY = new Set<Deed>(['finish', 'ready', 'direct', 'briefed', 'expect', 'receive', 'hand', 'leave', 'oversee', 'place']);
 /** What leaves them with nothing in their hands, to go back to the work or home from. */
-const EMPTY = new Set<Deed>(['await', 'briefed', 'settle', 'finish', 'hand', 'leave', 'gather', 'direct', 'receive', 'place', 'habit']);
+const EMPTY = new Set<Deed>(['await', 'briefed', 'settle', 'finish', 'hand', 'leave', 'gather', 'direct', 'receive', 'place', 'habit', 'web', 'slack', 'pr', 'handoff', 'reply']);
 /** What the coordinator does standing at the table, with what lies on it. For anything else they take something out, as anybody does. */
 const TABLE = new Set<Activity | undefined>(['direct', 'weigh', undefined]);
 const ticksFor = (deed: Deed): number => seconds(LASTS[deed]);
@@ -87,8 +93,8 @@ const STANDOFF = seconds(6);
 /** How long somebody at the table waits to be seen to before leaving it there. */
 const PATIENCE = seconds(7);
 /** How long somebody whose part is done has to set off for the boat or the shuttle before they are simply gone: long enough for it to have brought somebody else first. */
-const OFF = seconds(24);
-/** How many it takes away at once, which is as many as there are seats in the boat, and how long it waits for the next of them. */
+const OFF = { harbour: seconds(24), moon: seconds(45) };
+/** How many the boat takes away at once, which is as many as there are seats in it, and how long it waits for the next of them. The shuttle has room for everybody, and waits for whoever is on their way. */
 const SEATS = 3;
 const WAITS = seconds(5);
 /** How long somebody sits in the boat while there is no way to their place. */
@@ -150,6 +156,8 @@ interface Actor {
   resumed: number;
   /** With nothing in their hands. */
   empty: boolean;
+  /** They have just been seen looking something up, and work at it for a while before they are again, however many more searches there are. */
+  readAgain?: number;
   /** The trip they are on is for the work they are at, and no more than that. */
   errand: boolean;
   /** The next thing is a burst of the work, whatever turn it is. */
@@ -191,17 +199,18 @@ const PIECE = 34;
 export interface Company {
   /**
    * Takes in how things stand at `sec`. `settled` puts everyone where that
-   * leaves them. `landed` is whether the shuttle has ever brought anybody,
-   * `told` what has passed between them, and `pending` how many reports have
-   * not been seen to.
+   * leaves them. `told` is what has passed between them, and `pending` how
+   * many reports have not been seen to.
    */
-  update: (members: readonly Member[], sec: number, settled: boolean, landed: boolean, told?: readonly News[], pending?: number) => void;
+  update: (members: readonly Member[], sec: number, settled: boolean, told?: readonly News[], pending?: number) => void;
+  /** Takes in the last thing each of them did that shows in their hands. Whatever was already there when they were put where they are is over. `still` is for a picture that doesn't move, which shows them in the middle of it for as long as it is given. */
+  handle: (done: readonly Handwork[], sec: number, how: { settled: boolean; still: boolean }) => void;
   parts: (sec: number | null) => Part[];
+  /** What the couriers are in the air with. */
+  flights: (sec: number) => Flight[];
   ground: Ground;
   /** The boat or the shuttle, while there is anything to see of it. */
   ride: (sec: number) => Ride | undefined;
-  /** Whether the shuttle is on its pad. Once it is, it stays. */
-  parked: (sec: number | null) => boolean;
   /** The reports that lie on the table, and whether each has been opened. */
   tray: (sec: number) => readonly boolean[];
   /** What is up on the line, and how much of it shows. */
@@ -227,7 +236,7 @@ export function createCompany(ground: Ground): Company {
   let chart: Chart | undefined;
   const theChart = (): Chart => (chart ??= chartOf(ground));
   const actors = new Map<number, Actor>();
-  let rides: Ride[] = [], landed = false, ahead: (() => void)[] = [];
+  let rides: Ride[] = [], ahead: (() => void)[] = [];
   /** What has happened and has not been played out. */
   let news: Errand[] = [];
   let lastSeq = 0, warmed = 0;
@@ -242,6 +251,13 @@ export function createCompany(ground: Ground): Company {
   let talk: { kind: Talk; at: number } | undefined, unheard: boolean | undefined;
   /** What the coordinator is bringing, and when their next quiet moment is. */
   let brought: { trip?: Trip; down: number } | undefined, musesAt = 0;
+
+  /** What they have done and not been seen at yet, one each, and the last that was heard of. */
+  const undone = new Map<number, Handwork & { since: number }>(), heard = new Map<number, number>();
+  /** The same, in a picture that doesn't move. */
+  let posed: readonly Handwork[] = [];
+  /** Couriers, from when they set off. Until then they are with whoever sends them. */
+  let couriers: { who: number; doing: Doing; kind: Sent; x: number; y: number; from: number; early?: number }[] = [];
 
   const spot = (member: Pick<Member, 'place' | 'bearing' | 'activity'>): Point => {
     const [x, y] = spots[member.place], [dx, dy] = standing(member, phone, moon);
@@ -355,8 +371,7 @@ export function createCompany(ground: Ground): Company {
   function board(member: Member, sec: number): void {
     let ride = rides.at(-1);
     if (!ride || ride.leaving || sec >= ride.clear) {
-      rides.push(ride = rideAt(ground, Math.max(sec, ride ? ride.over + 0.2 : 0), moon && landed));
-      landed = true;
+      rides.push(ride = rideAt(ground, Math.max(sec, ride ? ride.over + 0.2 : 0)));
     }
     ride.aboard.push({ who: member.who, joined: sec, leaves: Infinity });
     actors.set(member.who, { ...fresh(member, Infinity), ride });
@@ -371,7 +386,7 @@ export function createCompany(ground: Ground): Company {
     if (host.member.free) ahead.push(() => { way(shore, met, []); }, () => { way(met, to, [member.place]); }, () => { way(posOf(host), welcome, [HOST]); }, () => { way(welcome, host.at, [HOST]); });
   }
   function wayOff(ride: Ride, who: number, sec: number): { off: Point[]; from: number } {
-    const before = Math.max(...ride.aboard.map(({ leaves }) => (leaves === Infinity ? -Infinity : leaves))), off = footings(ride, who), { shore } = berthOf(ground);
+    const before = Math.max(ride.boarded ?? -Infinity, ...ride.aboard.map(({ leaves }) => (leaves === Infinity ? -Infinity : leaves))), off = footings(ride, who), { shore } = berthOf(ground);
     const inside = ride.moon ? berthOf(ground).inside - 1 : 0;
     let from = Math.max(now(ride.ready) - inside * STEP, now(before + APART_SECONDS), now(sec) + TICKS / 2);
     const passing = others(from), ends = Math.max(0, ...passing.map(({ trip }) => trip?.arrives ?? 0));
@@ -395,7 +410,7 @@ export function createCompany(ground: Ground): Company {
     const straight = schedule(waysFor(actor, to, ready, [member.place], [], shore), rest, ready);
     if (straight) { goAshore(ride, actor, off, straight); return; }
     // Somebody is still in the way of where they are to go, and will be gone soon.
-    if (sec < ride.told + SITS) { ride.again = sec + 0.5; return; }
+    if (sec < Math.max(ride.told, ride.aboard.find(({ who }) => who === member.who)!.joined) + SITS) { ride.again = sec + 0.5; return; }
     ride.aboard = ride.aboard.filter(({ who }) => who !== member.who);
     Object.assign(actor, { ride: undefined, mannedAt: sec, thoughtAt: sec });
     // Whoever is still in their place, with one of their own to go to, is there already.
@@ -513,27 +528,31 @@ export function createCompany(ground: Ground): Company {
     }
     // One that is bringing somebody comes and goes first.
     const last = rides.at(-1), { shore } = berthOf(ground);
-    if (last && !last.leaving) { if (actor.wanted && !actor.out && isHome(actor)) stepOut(actor, tick); return; }
+    // Once whoever it brought is off, the shuttle takes others away. The boat goes back without them.
+    const swaps = last !== undefined && !last.leaving && last.moon && last.again === Infinity && last.clear < Infinity, open = last !== undefined && (last.leaving || swaps) && tick < last.clear * TICKS;
+    if (last && !last.leaving && !open) { if (actor.wanted && !actor.out && isHome(actor)) stepOut(actor, tick); return; }
+    const holdDoor = (): void => { if (open && last.moon) { last.boarded = Math.max(last.boarded ?? 0, secOf(tick) + 0.5); clearAt(last, last.clear); } };
     const trip = walk(actor, shore, tick, 'walk', undefined, ...besideOf(actor));
-    if (!trip) return;
-    let ride = last && last.aboard.length < SEATS && trip.arrives + STEP < last.clear * TICKS + WAITS && tick < last.clear * TICKS ? last : undefined;
+    if (!trip) { holdDoor(); return; }
+    let ride = open && (last.moon || (last.aboard.length < SEATS && trip.arrives + STEP < last.clear * TICKS + WAITS)) ? last : undefined;
     if (!ride) {
       if (last) return;
       // It is there as they come up to it.
-      ride = rideAt(ground, secOf(tick), moon && landed);
+      ride = rideAt(ground, secOf(tick));
       const early = now(ride.ready) - trip.arrives;
-      if (early < 0) ride = rideAt(ground, secOf(tick - early), moon && landed);
+      if (early < 0) ride = rideAt(ground, secOf(tick - early));
       ride.leaving = true;
     }
     // Not before it is ready, nor on the heels of whoever goes before them.
-    const before = ride.aboard.at(-1), from = Math.max(now(ride.ready), before ? now(before.joined + APART_SECONDS) : 0), wait = Math.max(0, from - trip.arrives);
+    const before = ride.aboard.at(-1), from = Math.max(now(ride.ready), swaps ? now(ride.clear) : 0, before ? now(before.joined + APART_SECONDS) : 0), wait = Math.max(0, from - trip.arrives);
     const joins = wait ? walk(actor, shore, tick + wait, 'walk', undefined, ...besideOf(actor)) : trip;
-    if (!joins || joins.arrives < from) return;
-    if (ride !== last) { rides.push(ride); landed = true; }
+    if (!joins || joins.arrives < from) { holdDoor(); return; }
+    if (ride !== last) rides.push(ride);
     ride.aboard.push({ who, joined: secOf(joins.arrives), leaves: Infinity });
     const onto = footings(ride, who).reverse(), arrives = joins.arrives + onto.length * STEP;
     send(actor, { ...joins, to: onto.at(-1)!, at: [...joins.at, ...onto], begins: [...joins.begins, ...onto.map((_, i) => joins.arrives + (i + 1) * STEP)], arrives });
     Object.assign(actor, { goes: { ride, steps: onto.length }, by: undefined });
+    if (moon) ride.boarded = secOf(arrives) + 0.3;
     clearAt(ride, Math.max(ride.clear === Infinity ? 0 : ride.clear, secOf(arrives) + 0.3));
   }
   /** Wanted again before they are on it, so they turn round. It goes without them. */
@@ -639,17 +658,59 @@ export function createCompany(ground: Ground): Company {
     if (actor && !news.some(({ who }) => who === item.who)) actor.held = Math.min(actor.held, tick);
   }
 
+  /** Stops somebody on the way to or from something they were only fetching. */
+  function callBack(worker: Actor, tick: number): void {
+    if (!worker.errand || !worker.trip || tick >= worker.trip.arrives || theChart().narrowAt(...bodyAt(worker.trip, tick)) !== 0 || !canStop(worker, tick)) return;
+    halt(worker, tick);
+    worker.errand = false;
+    up = up.filter(({ by, from }) => by !== worker.member.who || from <= tick);
+  }
+
+  /**
+   * Has whoever really did something be seen at it, at their own place, as soon
+   * as they are there with their hands free. A message or a report that is on
+   * its way between two of them comes first, and so does the user.
+   */
+  function takeUp(item: Handwork & { since: number }, tick: number): void {
+    const { who, kind } = item, actor = actors.get(who), drop = (): void => { undone.delete(who); };
+    if (!actor || actor.leaving !== undefined || tick - item.since > STALE) { drop(); return; }
+    const { bearing } = actor.then ?? actor.member;
+    // Nobody goes on reading once their turn is over. What was sent stays sent.
+    if (bearing === 'unknown' || (bearing !== 'working' && !isSent(kind))) { drop(); return; }
+    if (actor.ride || bearing === 'asking' || (who === HOST && talk) || news.some((each) => who === HOST || each.who === who)) return;
+    callBack(actor, tick);
+    if (actor.then || isBusy(actor, tick) || !isHome(actor) || tick < actor.booked || (!isSent(kind) && tick < (actor.readAgain ?? 0))) return;
+    const { place } = actor.member, [x, y] = actor.at;
+    // Two that would be drawn over each other take turns.
+    if ([...actors.values()].some((other) => other !== actor && other.here.some((each) => isGesture(each.kind)) && wouldOverlap(ground, place, other.member.place))) return;
+    drop();
+    const doing = act(actor, kind, tick, { face: sideFor(ground, place) });
+    actor.next = Math.max(actor.next, doing.to + STRETCH.least);
+    actor.readAgain = doing.to + STRETCH.least;
+    if (isSent(kind)) couriers.push({ who, doing, kind, x: Math.round(x), y: Math.round(y), from: tick + seconds(RELEASES[kind]) });
+  }
+  /** Called away in the middle of it, they let go. The courier goes with what it came for all the same, because that was sent. */
+  function letFly(tick: number): void {
+    couriers = couriers.filter((courier) => {
+      const { who, doing, kind, from } = courier;
+      if (tick >= from || actors.get(who)?.here.includes(doing)) return secOf(tick - from) < FLIES;
+      const early = secOf(tick - doing.from);
+      Object.assign(courier, { from: tick, early });
+      return hasCourier(kind, early);
+    });
+  }
+  /** The user, or a question for them, has all of somebody's attention. */
+  function putDown(actor: Actor): void {
+    if (actor.here.some(({ kind }) => isGesture(kind))) actor.here = [];
+  }
+
   function report(item: Errand, host: Actor, tick: number): void {
     const worker = actors.get(item.who), counter = counterOf(moon, phone), away = isOver(host) || host.member.bearing === 'asking' || host.then?.bearing === 'asking';
     if (!worker || worker.ride) { drop(item, tick); return; }
     if (item.state === 'new') {
       if (tick - item.since > STALE) { drop(item, tick); return; }
       // News comes before whatever they were fetching: they stop where they are, and go on from there.
-      if (worker.errand && worker.trip && tick < worker.trip.arrives && theChart().narrowAt(...bodyAt(worker.trip, tick)) === 0 && canStop(worker, tick)) {
-        halt(worker, tick);
-        worker.errand = false;
-        up = up.filter(({ by, from }) => by !== item.who || from <= tick);
-      }
+      callBack(worker, tick);
       if (isBusy(worker, tick) || (worker.errand && !isHome(worker))) return;
       act(worker, 'finish', tick, { holds: 'packet', face: awayFrom(worker) });
       Object.assign(item, { state: 'setting', until: tick + ticksFor('finish') });
@@ -849,6 +910,8 @@ export function createCompany(ground: Ground): Company {
       if (actor.member.who === HOST && actor.then.place !== actor.member.place ? true : tick >= actor.held && (isHome(actor) || actor.out)) set(actor.then, sec, false);
     }
     const host = actors.get(HOST);
+    if (host && (host.then ?? host.member).bearing === 'asking') putDown(host);
+    for (const item of [...undone.values()]) takeUp(item, tick);
     if (host && !alone) {
       // The coordinator first, so that whoever comes with a report comes round it.
       lead(host, tick);
@@ -863,6 +926,7 @@ export function createCompany(ground: Ground): Company {
       if (actor.then) { actor.out ||= !isHome(actor) && !news.some(({ who }) => who === member.who); continue; }
       if (!isHome(actor)) { if (!news.some(({ who }) => who === member.who) && goHome(actor, tick, 'walk', heldBy(actor))) actor.out = false; } else if (!actor.ride && (consult(actor, tick) || muse(actor, tick))) continue; else if (member.bearing === 'working' && !actor.ride && tick >= actor.next && tick >= actor.booked) carryOn(actor, tick);
     }
+    letFly(tick);
   }
 
   function actOf(id: number, asking: boolean, sec: number): Act | undefined {
@@ -955,7 +1019,9 @@ export function createCompany(ground: Ground): Company {
       return { ...roaming, x: Math.round(x), y: Math.round(y), face: own(member.place), holds: legOf(trip, trip.at.length)?.holds, step: { lead: 1, rise: 0, view: view.view === 'away' ? 'away' : 'near', feet: [[0, 0], [0, 0]] } };
     }
     const lit = smooth((sec - actor.mannedAt) / OPEN_SECONDS), working = member.bearing === 'working', [x, y] = at, afresh = (actor.backAt ?? -Infinity) > actor.thoughtAt, since = sec - (afresh ? actor.backAt! : actor.thoughtAt);
-    const act_ = actOf(id, member.bearing === 'asking', sec), shows = doing && !act_ && member.bearing !== 'asking' ? doing : undefined;
+    const act_ = actOf(id, member.bearing === 'asking', sec), pose = sec === Infinity ? poseOf(member) : undefined;
+    if (pose) return { ...member, id, x, y, face: pose.face, activity: working ? member.activity : undefined, doing: pose.doing, open: actor.manned ? 1 : 0, since: Infinity, replaced: false };
+    const shows = doing && !act_ && member.bearing !== 'asking' ? doing : undefined;
     // A break in the work is still the work, and so is showing it to somebody.
     const goesOn = Math.max(actor.resumed, trip ? trip.arrives + CLOSING : 0, actor.thoughtAt * TICKS), keeps = !shows || !AWAY.has(shows.kind), activity = working && keeps && since >= 0 ? member.activity : undefined;
     return {
@@ -964,6 +1030,13 @@ export function createCompany(ground: Ground): Company {
       since: activity ? since : 0, replaced: actor.before !== undefined && !afresh,
       gone: !member.activity && actor.before ? since : working && shows && !keeps ? sec - shows.from / TICKS : undefined,
     };
+  }
+
+  /** Somebody in the middle of what they did, in a picture that doesn't move. */
+  function poseOf({ who, place, bearing }: Member): { face: Face; doing: NonNullable<Part['doing']> } | undefined {
+    const item = posed.find((each) => each.who === who);
+    if (!item || bearing === 'asking' || bearing === 'unknown' || (bearing !== 'working' && !isSent(item.kind)) || (who === HOST && talk)) return undefined;
+    return { face: sideFor(ground, place), doing: { kind: item.kind, age: POSED[item.kind], long: LASTS[item.kind] } };
   }
 
   /** Talking to the user goes over whatever they were at, except a signal, a word with a newcomer or a message in their hands. On their way somewhere they only raise a hand, and say nothing until they are with the user. */
@@ -1051,23 +1124,25 @@ export function createCompany(ground: Ground): Company {
       return { at: guest.at, to, steps: there?.steps ?? 0, way: there?.at[2] ?? [] };
     },
     way: (from, to) => { const [ax, ay] = spots[from], [bx, by] = spots[to]; return way([ax, ay], [bx, by], [from, to]); },
-    update(members, sec, settled, came, told = [], pending = 0) {
+    update(members, sec, settled, told = [], pending = 0) {
       const here = new Set(members.map(({ who }) => who)), tick = now(sec);
       for (const [who, actor] of [...actors]) {
         if (here.has(who)) {
           // Wanted again after all. Once they are off the ground, somebody has to bring them.
           if (actor.leaving !== undefined && !stays(actor, tick)) actors.delete(who);
-        } else if (settled || alone || who === HOST || actor.member.bearing === 'unknown' || (actor.ride && !actor.trip)) actors.delete(who);
-        else if (actor.leaving === undefined) Object.assign(actor, { leaving: tick + OFF, then: undefined, manned: false, mannedAt: actor.manned ? sec : actor.mannedAt, member: { ...actor.member, bearing: 'resting', activity: undefined }, before: actor.member.activity, thoughtAt: sec });
+        // Nobody has seen whoever is still inside the shuttle.
+        } else if (settled || alone || who === HOST || actor.member.bearing === 'unknown' || (actor.ride && (!actor.trip || (moon && tick < actor.trip.leaves)))) actors.delete(who);
+        else if (actor.leaving === undefined) Object.assign(actor, { leaving: tick + OFF[moon ? 'moon' : 'harbour'], then: undefined, manned: false, mannedAt: actor.manned ? sec : actor.mannedAt, member: { ...actor.member, bearing: 'resting', activity: undefined }, before: actor.member.activity, thoughtAt: sec });
         // Whoever takes over their place finds it empty.
         else if (isHome(actor)) { const next = members.find(({ place }) => place === actor.member.place); if (next?.fresh || (next && actors.has(next.who))) actor.wanted = true; else if (next) actors.delete(who); }
       }
       news = news.filter(({ who, state }) => here.has(who) || (actors.has(who) && state !== 'new' && state !== 'setting'));
       // This may be another project, whose events are numbered from the start again.
-      if (settled) { rides = []; ahead = []; readied.clear(); warmed = 0; news = []; table.length = 0; up = []; quiet = 0; round = null; seen.clear(); restedAt = tick; brought = undefined; musesAt = 0; last = tick - 1; landed = came; lastSeq = Math.max(0, ...told.map(({ seq }) => seq)); }
+      if (settled) { rides = []; ahead = []; readied.clear(); warmed = 0; news = []; table.length = 0; up = []; quiet = 0; round = null; seen.clear(); restedAt = tick; brought = undefined; musesAt = 0; last = tick - 1; lastSeq = Math.max(0, ...told.map(({ seq }) => seq)); undone.clear(); couriers = []; }
       else catchUp(sec);
       const waited = actors.get(HOST)?.member.bearing === 'waiting', host = members.find(({ who }) => who === HOST);
       if (host?.talk !== talk?.kind) talk = host?.talk && { kind: host.talk, at: sec };
+      if (talk && actors.has(HOST)) putDown(actors.get(HOST)!);
       unheard = host?.unheard;
       if (!settled && !alone) for (const item of told) {
         if (item.seq <= lastSeq) continue;
@@ -1108,14 +1183,25 @@ export function createCompany(ground: Ground): Company {
         getReady(actor);
       }
       if (!waited && actors.get(HOST)?.member.bearing === 'waiting') { restedAt = tick; seen.clear(); }
-      landed ||= came;
     },
+    handle(done, sec, { settled, still }) {
+      posed = still ? done : [];
+      if (settled) heard.clear();
+      for (const item of done) {
+        const { who, kind, at } = item;
+        if (at <= (heard.get(who) ?? -Infinity)) continue;
+        heard.set(who, at);
+        // Something they sent is seen before anything they have looked up since.
+        const waits = undone.get(who);
+        if (!settled && !(waits && isSent(waits.kind) && !isSent(kind))) undone.set(who, { ...item, since: now(sec) });
+      }
+    },
+    flights: (sec) => couriers.flatMap(({ who: _who, doing: { face }, from, ...it }) => { const age = sec - secOf(from); return age >= 0 && age < FLIES ? [{ ...it, flip: face === 'left', age }] : []; }),
     parts(sec) {
       if (sec !== null) { if (sec >= warmed) { ahead.shift()?.(); warmed = sec + 0.08; } catchUp(sec); }
       return [...actors.values()].flatMap((actor) => { const it = part(actor, sec ?? Infinity); return it ? talking(actor, it, sec ?? Infinity) : []; });
     },
     ride: (sec) => rides.find(({ signal }) => sec >= signal),
-    parked: (sec) => landed && (sec === null || !rides.some((ride) => ride.moon && !ride.parked && sec < ride.docks + SETTLES)),
     left: (sec) => up.flatMap(({ x, y, from, until }) => (sec * TICKS >= from ? [{ x, y, shows: clamp((until - sec * TICKS) / TICKS) }] : [])),
     tray(sec) {
       const n = Math.max(0, owed - news.filter(({ kind, state, laid }) => kind === 'report' && (state !== 'with' || sec * TICKS < laid)).length), down = table.filter(({ laid }) => sec * TICKS >= laid);

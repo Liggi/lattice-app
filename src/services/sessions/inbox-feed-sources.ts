@@ -1,20 +1,18 @@
 /**
  * The server's own state, wired as the Inbox feed's sources
- * (`inbox-feed.ts`). Every read is local: SQLite, the job store and the
- * shipping watcher's last snapshot.
+ * (`inbox-feed.ts`). Every read is local: SQLite and the job store.
  */
 
 import { withoutQuietTurnMarker } from '../../constants/quiet-turn.js';
 import { ConversationService } from './conversation-service.js';
 import { SessionInfoService } from './session-info-service.js';
-import { openDecision } from './open-decision.js';
+import { openDecisions } from './open-decision.js';
+import { currentDecisions, pastDecisions } from './decision-collection.js';
+import type { DecisionRecord } from '../../types/decision-collection.js';
 import { readProjectState } from './project-state.js';
 import { foldedWorkerStates } from './worker-events.js';
-import { shippingWatch } from './shipping-watch.js';
 import { inboxDismissals } from './inbox-dismissals.js';
 import { getEvents } from '../../session-history/repository.js';
-import { getEventStorage } from '../../harness/event-message-reader.js';
-import { deriveSessionStatusFromEvents, type RunFailure } from '../../harness/derive-session-status.js';
 import { endsAskingTurn } from '../../types/decisions.js';
 import { sessionTitle, UNNAMED_SESSION } from '../../types/session-title.js';
 import { sessionTopic } from './session-topic.js';
@@ -23,7 +21,7 @@ import { pluginInboxProviders } from '../plugins/plugin-registry.js';
 import { pluginInboxItem } from './inbox-plugin-items.js';
 import { createLogger } from '../infrastructure/logger.js';
 import type { InboxItem } from '../../types/inbox-feed.js';
-import type { InboxConversation, InboxSources } from './inbox-feed.js';
+import { decisionTitle, type InboxConversation, type InboxSources } from './inbox-feed.js';
 
 const logger = createLogger('InboxFeedSources');
 
@@ -31,21 +29,8 @@ const MAX_CONVERSATIONS = 500;
 const MAX_EXCERPT_CHARS = 320;
 const MAX_CONTEXT_CACHE = 500;
 
-/** A session's failure, re-derived only when its log has grown. */
-const failures = new Map<string, { seq: number; failure: RunFailure | null }>();
 /** Cached fallback context excerpts per `${conversationId}:${decisionSeq}` (events at a seq are immutable). */
 const decisionContexts = new Map<string, string | null>();
-
-function failureOf(conversationId: string): RunFailure | null {
-  const storage = getEventStorage();
-  const seq = storage.maxSeq(conversationId);
-  if (seq === 0) return null;
-  const cached = failures.get(conversationId);
-  if (cached?.seq === seq) return cached.failure;
-  const { failure } = deriveSessionStatusFromEvents(storage.readStatusWindow(conversationId, 200));
-  failures.set(conversationId, { seq, failure });
-  return failure;
-}
 
 /** Pulls plain text from a harness `content` event, skipping thinking/tool blocks. Exported for tests. */
 export function assistantTextFromEvent(data: unknown): string {
@@ -183,13 +168,31 @@ export async function readInboxSources(now = Date.now()): Promise<InboxSources> 
   return {
     now,
     conversations,
-    openDecision,
+    openDecisions,
+    currentDecisions,
     project: readProjectState,
     workers: foldedWorkerStates,
-    failure: failureOf,
-    shipping: (conversationId) => shippingWatch().peek(conversationId),
     decisionContext: decisionContextOf,
     isDismissed: (id, signature) => dismissals.isDismissed(id, signature),
     pluginItems,
   };
+}
+
+/** The Decisions list's History, newest first, for every open session or one project. */
+export async function readDecisionHistory(project?: string): Promise<DecisionRecord[]> {
+  const conversations = await openConversations();
+  const records: DecisionRecord[] = [];
+  for (const conversation of conversations) {
+    const { conversationId, title, coordinator } = conversation;
+    if (project !== undefined && conversationId !== project) continue;
+    const past = pastDecisions(conversationId);
+    if (past.length === 0) continue;
+    const state = coordinator ? readProjectState(conversationId) : null;
+    const threads = [...(state?.open ?? []), ...(state?.closed ?? [])];
+    for (const { seq: _seq, ...row } of past) {
+      const thread = threads.find((candidate) => candidate.seq === row.asked.thread) as Parameters<typeof decisionTitle>[1];
+      records.push({ ...row, conversationId, project: { id: conversationId, name: title, kind: coordinator ? 'project' : 'session' }, title: decisionTitle(row.asked, thread), holding: null, background: null });
+    }
+  }
+  return records.sort((a, b) => b.since - a.since);
 }

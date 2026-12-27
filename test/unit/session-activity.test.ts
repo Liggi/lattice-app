@@ -53,6 +53,15 @@ describe('deriveSessionActivity', () => {
       .toEqual({ kind: 'working', level: 2, busyWorkers: 2 });
   });
 
+  it('shows a turn held open by a command it started as waiting, and its project too', () => {
+    const [worker] = workers(1);
+    const project = conv('conv-p', { coordinator: true });
+    const held = { ...worker, turnWait: 'the benchmark' };
+    expect(deriveSessionActivity(held, [project, held], false, NOW)).toEqual({ kind: 'waiting', waitingOn: 'the benchmark', waitingWorkers: 0 });
+    expect(deriveSessionActivity(project, [project, held], false, NOW)).toEqual({ kind: 'waiting', waitingWorkers: 1 });
+    expect(deriveSessionActivity(project, [project, worker], false, NOW).kind).toBe('working');
+  });
+
   it('shows a running turn held on its question card as needing the user, not working', () => {
     const session = conv('conv-c', { latestProvider: 'codex', status: 'ongoing', awaitingAnswer: true });
     expect(deriveSessionActivity(session, [session], false, NOW)).toEqual({ kind: 'needs-you' });

@@ -16,9 +16,13 @@ import type { RawEvent } from '../../src/session-history/types.js';
 
 let storedEvents = new Map<string, RawEvent[]>();
 let nextSeq = 1000;
+/** Sessions the harness says are in a turn. */
+const running = new Set<string>();
 
 vi.mock('../../src/harness/setup.js', () => ({
-  getHarnessSessionManager: () => ({ inspect: () => null }),
+  getHarnessSessionManager: () => ({
+    inspect: (id: string) => (running.has(id) ? { status: 'streaming', processAlive: true } : null),
+  }),
 }));
 vi.mock('../../src/harness/harness-custom-events.js', () => ({
   appendCustomHarnessEvent: (_manager: unknown, sessionId: string, type: string, data: unknown) => {
@@ -39,8 +43,13 @@ const { SessionInfoService } = await import('../../src/services/sessions/session
 const { createUnifiedConversationRoutes } = await import('../../src/routes/conversation/unified-conversation.routes.js');
 const { buildCoordinatorRestore } = await import('../../src/services/sessions/context-compaction.js');
 const { buildProjectStateNudge } = await import('../../src/services/sessions/project-state.js');
+const { enqueueInboxItem } = await import('../../src/services/sessions/session-inbox.js');
+const { setArchived } = await import('../../src/session-history/repository.js');
+const { SqliteEventStorageAdapter } = await import('../../src/harness/sqlite-event-storage.js');
+const { initEventMessageReader } = await import('../../src/harness/event-message-reader.js');
 const { renderProjectState } = await import('../../src/types/project-state.js');
 type ProjectState = import('../../src/types/project-state.js').ProjectState;
+type WorkersResponse = import('../../src/types/worker-events.js').WorkersResponse;
 
 function push(conversationId: string, type: string, data: unknown): number {
   nextSeq += 1;
@@ -55,7 +64,7 @@ function app(): express.Express {
   application.use('/api/conv', createUnifiedConversationRoutes({
     historyReader: {} as never,
     activeConversationRegistry: { get: () => undefined } as never,
-    sessionInfoService: new SessionInfoService(':memory:'),
+    sessionInfoService,
     permissionTracker: {} as never,
   }));
   return application;
@@ -63,13 +72,16 @@ function app(): express.Express {
 
 let coordinator: string;
 let worker: string;
+let sessionInfoService: InstanceType<typeof SessionInfoService>;
 
 beforeEach(async () => {
   storedEvents = new Map();
   nextSeq = 1000;
+  running.clear();
   ConversationService.resetInstance();
   DatabaseProvider.resetInstance();
-  await new SessionInfoService(':memory:').initialize();
+  sessionInfoService = new SessionInfoService(':memory:');
+  await sessionInfoService.initialize();
   const service = ConversationService.getInstance();
   coordinator = service.createConversation({ workingDirectory: '/tmp', provider: 'codex', providerSessionId: 'p-front', coordinator: true }).conversationId;
   worker = service.createConversation({ workingDirectory: '/tmp', provider: 'claude', providerSessionId: 'p-w', pickedUpFrom: coordinator }).conversationId;
@@ -141,7 +153,7 @@ describe('the note route', () => {
       expect(refused.body.error).toContain('--ask is retired');
       expect(refused.body.error).toContain('lattice ask');
       expect(refused.body.error).toContain('--thread <id>');
-      expect(refused.body.error).toContain('--kind info or --kind access');
+      expect(refused.body.error).toContain('ask ordinary questions in chat');
     }
     expect(storedEvents.get(coordinator)?.filter((event) => event.type === 'project:noted')).toHaveLength(1);
   });
@@ -174,7 +186,7 @@ describe('the note route', () => {
     expect((await note({ kind: 'update', text: '', ref: id, owner: { kind: 'coordinator' }, waitingOn: null })).status).toBe(200);
     const settled = await note(handOver);
     expect(settled.status).toBe(400);
-    expect(settled.body.error).toContain('settled');
+    expect(settled.body.error).toContain('an earlier card has closed');
     card('card-2', id);
     expect((await note(handOver)).status).toBe(200);
   });
@@ -414,6 +426,73 @@ describe('a compacted worker', () => {
     push(worker, 'input:sent', { text: 'go' });
     push(worker, 'turn:end', {});
     expect(buildCoordinatorRestore(worker)).toBe('');
+  });
+});
+
+describe('a compacted coordinator', () => {
+  const openThread = (text: string) => push(coordinator, 'project:noted', { kind: 'open', text, by: 'coordinator' });
+  const close = (ref: number) => push(coordinator, 'project:noted', { kind: 'close', text: 'done', ref, by: 'coordinator' });
+  /** A worker whose process has exited, archived, that reported on `thread`. */
+  const finished = (name: string, thread: number): string => {
+    const id = ConversationService.getInstance().createConversation({
+      workingDirectory: '/tmp', provider: 'claude', providerSessionId: `p-${name}`, pickedUpFrom: coordinator,
+    }).conversationId;
+    const db = DatabaseProvider.getInstance().getDb();
+    db.prepare("INSERT INTO sessions (session_id, created_at, updated_at, version, archived, created_hidden) VALUES (?, '', '', 1, 1, 0)").run(id);
+    db.prepare("INSERT INTO harness_events (session_id, seq, run_id, timestamp, type, data) VALUES (?, 1, 'r', 1, 'run:end', '{}')").run(id);
+    push(coordinator, 'worker:started', { worker: id, provider: 'claude', model: null, task: `task ${name}`, thread });
+    push(coordinator, 'worker:reported', { worker: id, model: null, text: `result ${name}` });
+    return id;
+  };
+
+  beforeEach(() => initEventMessageReader(new SqliteEventStorageAdapter(DatabaseProvider.getInstance().getDb())));
+
+  it('is given back every worker with something outstanding and the latest few, and a count of the finished rest', async () => {
+    push(coordinator, 'project:noted', { kind: 'accounting', text: 'from here', by: 'coordinator' });
+    const done = openThread('finished work');
+    const still = openThread('work under way');
+    const earlier = openThread('closed before its worker reported');
+    close(earlier);
+
+    const settled = [finished('settled one', done), finished('settled two', done)];
+    const kept = {
+      'not archived': finished('not archived', done),
+      'on an open thread': finished('on an open thread', still),
+      'waited on by an open thread': finished('waited on', done),
+      'has a message queued': finished('queued', done),
+      'is in a turn': finished('running', done),
+      'has a question open': finished('asking', done),
+      'sent a report nobody has dealt with': finished('owed', earlier),
+      'carried on after its report': finished('carried on', done),
+    };
+    setArchived(kept['not archived'], false);
+    push(coordinator, 'project:noted', {
+      kind: 'update', text: '', ref: still, by: 'coordinator',
+      waitingOn: { kind: 'worker', text: 'its check', worker: kept['waited on by an open thread'] },
+    });
+    enqueueInboxItem({ sessionId: kept['has a message queued'], source: 'user', text: 'one more thing' });
+    running.add(kept['is in a turn']);
+    push(coordinator, 'worker:asked', { worker: kept['has a question open'], text: 'Which branch?' });
+    DatabaseProvider.getInstance().getDb()
+      .prepare("INSERT INTO harness_events (session_id, seq, run_id, timestamp, type, data) VALUES (?, 2, 'r', ?, 'content', '{}')")
+      .run(kept['carried on after its report'], nextSeq + 1);
+    const recent = Array.from({ length: 8 }, (_, i) => finished(`recent ${i}`, done));
+    close(done);
+
+    push(coordinator, 'input:sent', { text: 'go' });
+    push(coordinator, 'turn:end', { compact: true, trigger: 'auto' });
+    const restored = buildCoordinatorRestore(coordinator);
+
+    for (const [why, id] of Object.entries(kept)) expect(restored, why).toContain(`- ${id} `);
+    for (const id of recent) expect(restored).toContain(`- ${id} `);
+    for (const id of settled) expect(restored).not.toContain(id);
+    expect(restored).toContain('2 older finished workers are archived and not listed');
+    expect(restored).toContain(`session workers ${coordinator} --all`);
+
+    // The panel and `session workers --json` still get every worker, marked by the same rule.
+    const { workers } = (await request(app()).get(`/api/conv/${coordinator}/workers`)).body as WorkersResponse;
+    expect(workers).toHaveLength(settled.length + Object.keys(kept).length + recent.length);
+    expect(workers.filter((entry) => entry.settled).map((entry) => entry.worker)).toEqual([...settled, ...recent]);
   });
 });
 

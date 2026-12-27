@@ -263,6 +263,24 @@ describe('SessionManager — multi-run lifecycle', () => {
   })
 })
 
+describe('SessionManager — skills an input asks for', () => {
+  it('reach the process with their own turn, and no later run or run:start', async () => {
+    await manager.start('s1', { prompt: 'hello', extra: { provider: 'codex', skillRequests: ['a'] } })
+    const fake1 = adapter.latest
+    fake1.emitLine(JSON.stringify(INIT_EVENT))
+    fake1.emitLine(JSON.stringify(RESULT_SUCCESS))
+    await vi.advanceTimersByTimeAsync(0)
+    fake1.exit(0)
+    await vi.advanceTimersByTimeAsync(0)
+    const respawn = vi.spyOn(adapter, 'spawn')
+
+    await manager.send('s1', 'plain')
+    expect(respawn.mock.calls[0][0].extra).toEqual({ provider: 'codex' })
+    const starts = manager.getLog('s1')!.all().filter((e) => e.type === 'run:start')
+    expect(JSON.stringify(starts)).not.toContain('skillRequests')
+  })
+})
+
 describe('SessionManager — a host-named input source', () => {
   const inputs = () => manager.getLog('s1')!.all().filter((e) => e.type === 'input:sent').map((e) => e.data)
 

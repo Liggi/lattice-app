@@ -12,11 +12,12 @@ vi.mock('../../src/web/chat/services/api', () => ({ api: { unifiedUpdateConversa
 vi.mock('../../src/web/chat/contexts/ConversationsContext', () => ({
   useConversations: () => ({ conversations: [], invalidateConversations: refresh }),
 }));
+vi.mock('../../src/web/chat/contexts/PreferencesContext', () => ({ usePreferencesContext: () => ({ serverConfig: null }) }));
 vi.mock('../../src/web/chat/components/CommandPalette/CommandPalette', () => ({ useCommandPalette: () => ({}) }));
 vi.mock('../../src/web/chat/components/Annotations/AnnotationsProvider', () => ({ useAnnotate: () => ({}) }));
 vi.mock('../../src/web/chat/components/ConversationView/RunningJobsStrip', () => ({ useLiveJobs: () => [], useNow: () => 0 }));
 vi.mock('../../src/web/chat/components/ConversationHeader/PlanUsageControl', () => ({
-  PlanUsageControl: () => null, PlanUsageMenuRow: () => null, usePlanUsageAlert: () => null,
+  PlanUsageControl: () => null, CompactUsageControl: () => null, PlanUsageMenuRow: () => null, usePlanUsageAlert: () => null,
 }));
 vi.mock('../../src/web/chat/components/Settings/settings-route', () => ({
   useOpenSettings: () => vi.fn(), useResumePlanSignIn: () => {},

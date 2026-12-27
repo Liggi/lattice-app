@@ -14,6 +14,7 @@ import {
   projectInputs,
   projectTools,
   projectTranscript,
+  projectUsage,
   renderGrep,
   renderList,
   renderTools,
@@ -239,6 +240,28 @@ describe('grep', () => {
 
   it('says so when nothing matched', () => {
     expect(renderGrep([], 'nothing')).toContain('(no matches for "nothing")');
+  });
+});
+
+describe('projectUsage', () => {
+  it("adds up whole turns, and counts the Codex turns that recorded only their last response", () => {
+    const usage = { input_tokens: 10, cache_read_input_tokens: 90, cache_creation_input_tokens: 0, output_tokens: 1 };
+    const events = [
+      event('turn:end', { usage }),
+      event('turn:end', { usage, turnUsage: { input_tokens: 50, cache_read_input_tokens: 400, cache_creation_input_tokens: 20, output_tokens: 7 } }),
+      event('turn:end', { compact: true }),
+    ];
+    const totals = { inputTokens: 60, cacheReadInputTokens: 490, cacheCreationInputTokens: 20, outputTokens: 8, turnCount: 2 };
+    expect(projectUsage(events, 'codex')).toEqual({ ...totals, lastResponseOnlyTurns: 1 });
+    expect(projectUsage(events, 'claude')).toEqual(totals);
+  });
+
+  it("keeps what Claude's subagents and compactions used apart from its turns", () => {
+    const usage = { input_tokens: 10, cache_read_input_tokens: 90, cache_creation_input_tokens: 0, output_tokens: 1 };
+    const other = { input_tokens: 1, cache_read_input_tokens: 2, cache_creation_input_tokens: 3, output_tokens: 4 };
+    const extra = { inputTokens: 1, cacheReadInputTokens: 2, cacheCreationInputTokens: 3, outputTokens: 4, turnCount: 1 };
+    expect(projectUsage([event('turn:end', { usage }), event('turn:end', { usage, usageByModel: { opus: usage, sonnet: other } })], 'claude'))
+      .toEqual({ inputTokens: 20, cacheReadInputTokens: 180, cacheCreationInputTokens: 0, outputTokens: 2, turnCount: 2, extra });
   });
 });
 

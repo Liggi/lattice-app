@@ -10,6 +10,7 @@
  * run:ready) produce one push, not two.
  */
 
+import { foldDecisions } from '../../src/types/decisions.js';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { SessionEvent } from '@liggi/agent-ui-harness/protocol';
 import { createEventSideEffectsCallback } from '../../src/harness/event-side-effects.js';
@@ -26,9 +27,12 @@ const { onTurnEnd, deliverWorkerReport } = vi.hoisted(() => ({
 
 vi.mock('../../src/services/insights/insights-engine.js', () => ({
   InsightsEngine: {
-    getInstance: () => ({ onTurnEnd }),
+    getInstance: () => ({ onInputSent: vi.fn(), onAgentWrote: vi.fn(), onTurnEnd }),
   },
 }));
+
+const { placeHint } = vi.hoisted(() => ({ placeHint: vi.fn() }));
+vi.mock('../../src/services/sessions/study-hints.js', () => ({ placeHint }));
 
 vi.mock('../../src/services/sessions/worker-report-delivery.js', () => ({
   deliverWorkerReport,
@@ -41,7 +45,8 @@ vi.mock('../../src/services/sessions/session-info-service.js', () => ({
 
 const { shownAt } = vi.hoisted(() => ({ shownAt: new Map<string, number>() }));
 vi.mock('../../src/services/sessions/open-decision.js', () => ({
-  openDecision: (id: string) => (shownAt.has(id) ? { asked: { id: 'card' }, seq: 1, shownAt: shownAt.get(id) } : null),
+  decisionsIn: (id: string) => foldDecisions(shownAt.has(id) ? [{ type: 'decision:asked', data: { id: 'card', question: 'Go?', options: [] } }] : []),
+  shownDecisions: (id: string, open: unknown[]) => open.map(() => ({ asked: { id: 'card' }, seq: 1, shownAt: shownAt.get(id) })),
 }));
 
 const { harnessStatus } = vi.hoisted(() => ({ harnessStatus: { value: 'idle' } }));
@@ -102,6 +107,7 @@ describe('createEventSideEffectsCallback — lifecycle pushes', () => {
     expect(idlePushes).toEqual(['conv-a']);
     expect(onTurnEnd).toHaveBeenCalledWith('conv-a');
     expect(deliverWorkerReport).toHaveBeenCalledWith('conv-a');
+    expect(placeHint).toHaveBeenCalledWith(expect.objectContaining({ type: 'turn:end', sessionId: 'conv-a' }));
   });
 
   // A message sent while Claude compacts is answered as a turn of its own the

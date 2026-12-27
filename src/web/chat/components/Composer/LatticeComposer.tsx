@@ -25,6 +25,7 @@ import type { Provider } from '@/types/unified-messages';
 import { supportsAttachments } from '@/types/provider-capabilities';
 import {
   INLINE_TEXT_FILE_MAX_BYTES,
+  RECORDINGS,
   UPLOADED_TEXT_FILE_MAX_BYTES,
   formatAttachedTextFile,
   formatUploadedTextFile,
@@ -47,7 +48,7 @@ function toContentBlockParam(block: AttachmentBlock): ContentBlockParam {
     return {
       type: 'text' as const,
       text: formatAttachedTextFile(
-        block.fileName,
+        block.fileName.replace(/[\]\r\n]/g, '_'),
         block.uploadId ? formatUploadedTextFile(block.uploadId, block.size ?? 0) : block.textContent ?? '',
       ),
     };
@@ -63,29 +64,30 @@ function toContentBlockParam(block: AttachmentBlock): ContentBlockParam {
   }
 }
 
-// ── Large text files ──
+// ── Large text files and recordings ──
 
 /**
- * A text file too large to send inline is streamed to the server as it is
+ * A recording, or a text file too large to send inline, is streamed to the server as it is
  * attached, so its bytes never sit in the page or a message body; the
  * message carries the upload id and the server saves the file for the agent
  * (large-attached-files.ts).
  */
-async function uploadTextFile(file: File): Promise<string> {
+async function uploadFile(file: File): Promise<string> {
   const response = await fetch('/api/attachment-uploads', {
     method: 'POST',
     headers: { 'Content-Type': 'application/octet-stream' },
     body: file,
-  });
+  }).catch(() => { throw new Error('The upload was cut off. Attach it again'); });
   const result = await response.json().catch(() => ({})) as { uploadId?: string; error?: string };
   if (!response.ok || !result.uploadId) throw new Error(result.error ?? `Upload failed (HTTP ${response.status})`);
   return result.uploadId;
 }
 
 const LARGE_TEXT_FILES: LargeTextFileUpload = {
+  recordings: RECORDINGS,
   overBytes: INLINE_TEXT_FILE_MAX_BYTES,
   maxBytes: UPLOADED_TEXT_FILE_MAX_BYTES,
-  upload: uploadTextFile,
+  upload: uploadFile,
 };
 
 // ── Props ──

@@ -21,11 +21,12 @@ import { drainInbox, enqueueInboxItem } from './session-inbox.js';
 import { ConfigService } from '../infrastructure/config-service.js';
 import { compactingFromNewestFirst } from '../../harness/derive-session-status.js';
 import { getHarnessSessionManager } from '../../harness/setup.js';
+import { SERVER_SENDER } from '../../types/inbox.js';
 
 const logger = createLogger('RestartCarryOn');
 
 /** Who the carry-on note is from, in the voice of the server's other notes. */
-export const RESTART_NOTE_SENDER = 'the server';
+export const RESTART_NOTE_SENDER = SERVER_SENDER;
 
 export type RestartKind = 'server' | 'daemon';
 
@@ -62,29 +63,63 @@ export function restartResumeNote(
  * should be woken. A Stop during its latest turn (a stop:requested after the
  * input that started the turn) keeps it asleep, whether or not the turn had
  * finished stopping.
+ *
+ * A compaction cut off with it is run again unless it was stopped. One the
+ * provider ran inside a turn leaves that turn to carry on. A `/compact` is no
+ * work of its own: the session is woken only for tasks it was waiting on when
+ * the `/compact` came, and not if it had been stopped by then. Messages
+ * steered in while it compacted are still in the inbox.
  */
 export function shouldCarryOn(events: readonly SessionEvent[], lostTasks: readonly LostTask[]): CarryOn {
   const status = deriveStatus(events as SessionEvent[]);
-  const inTurn = status === 'starting' || status === 'streaming';
-  let stopped = false;
-  for (let i = events.length - 1; i >= 0 && events[i].type !== 'input:sent' && events[i].type !== 'run:start'; i--) {
-    if (events[i].type === 'stop:requested') stopped = true;
-  }
-  const wake = status !== 'stopping' && !stopped && (inTurn || lostTasks.length > 0);
-  const compacting = wake && compactingFromNewestFirst([...events].reverse());
-  // A turn that was nothing but the compaction has no work to carry on; one
-  // the provider compacted in the middle of does, once the compaction is
-  // redone. Messages steered in while it compacted are still in the inbox.
-  return { wake: wake && !(compacting && compactionWasTheTurn(events)), inTurn, compacting };
+  const cutOffCompaction = compactingFromNewestFirst([...events].reverse());
+  const onlyCompacting = cutOffCompaction && compactionWasTheTurn(events);
+  const inTurn = !onlyCompacting && (status === 'starting' || status === 'streaming');
+  const stopped = status === 'stopping' || stoppedSinceInput(events);
+  const stoppedBefore = onlyCompacting && stoppedSinceInput(events.filter((event) => !isCompactCommand(event)));
+  return {
+    wake: !stopped && !stoppedBefore && (inTurn || lostTasks.length > 0),
+    inTurn,
+    compacting: cutOffCompaction && !stopped,
+  };
 }
 
-/** Whether the input that opened the newest compaction was `/compact` itself. */
+function stoppedSinceInput(events: readonly SessionEvent[]): boolean {
+  for (let i = events.length - 1; i >= 0 && events[i].type !== 'input:sent' && events[i].type !== 'run:start'; i--) {
+    if (events[i].type === 'stop:requested') return true;
+  }
+  return false;
+}
+
+function isCompactCommand(event: SessionEvent): boolean {
+  return event.type === 'input:sent' && (event.data as { text?: string } | undefined)?.text?.trim() === '/compact';
+}
+
+/**
+ * Whether the newest compaction is a `/compact`'s own, rather than one inside
+ * a turn. A turn the agent began by itself logs no input, so the `/compact`
+ * further back is an older one if its compaction has finished, or if the agent
+ * has spoken in a turn still open. A turn:end alone does not tell: Claude can
+ * finish another turn between taking a `/compact` and starting on it. Nor does
+ * a message sent while it compacted, after which Claude reports the start again.
+ */
 function compactionWasTheTurn(events: readonly SessionEvent[]): boolean {
   let i = events.length - 1;
   while (i >= 0 && events[i].type !== 'context:compaction') i--;
+  let turnEnded = false;
+  let message = false;
   for (i -= 1; i >= 0; i--) {
-    if (events[i].type !== 'input:sent') continue;
-    return (events[i].data as { text?: string } | undefined)?.text?.trim() === '/compact';
+    const { type, data } = events[i];
+    if (type === 'turn:end') turnEnded = true;
+    if (type === 'context:compaction') {
+      if ((data as { phase?: string } | undefined)?.phase !== 'started') return false;
+      message = false;
+    }
+    if (type === 'input:sent') {
+      if (isCompactCommand(events[i])) return !message;
+      message = true;
+    }
+    if (type === 'content' && !turnEnded && (data as { parentToolUseId?: string | null } | undefined)?.parentToolUseId == null) return false;
   }
   return false;
 }

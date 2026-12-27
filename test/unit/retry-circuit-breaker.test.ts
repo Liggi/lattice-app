@@ -14,7 +14,7 @@ function clock(start = 1_000_000) {
 }
 
 describe('RetryCircuitBreaker', () => {
-  it('backs off 2s then 6s and opens on the third failure inside two minutes', () => {
+  it('backs off 2s then 6s and opens on the third failure inside the window', () => {
     const time = clock();
     const breaker = new RetryCircuitBreaker(undefined, time.now);
     expect(breaker.noteFailure('s', 'boom')).toEqual({ open: false, tripped: false, delayMs: 2_000 });
@@ -28,12 +28,23 @@ describe('RetryCircuitBreaker', () => {
     expect(breaker.noteFailure('s', 'again')).toEqual({ open: true, tripped: false, delayMs: 0 });
   });
 
+  it('stops automatic retries after three slow thread resumes', () => {
+    const time = clock();
+    const breaker = new RetryCircuitBreaker(undefined, time.now);
+    for (const delay of [2_000, 6_000, 0]) {
+      time.advance(185_000);
+      expect(breaker.noteFailure('s', 'resume timed out').delayMs).toBe(delay);
+      time.advance(delay);
+    }
+    expect(breaker.isOpen('s')).toBe(true);
+  });
+
   it('does not count failures older than the window', () => {
     const time = clock();
     const breaker = new RetryCircuitBreaker(undefined, time.now);
     breaker.noteFailure('s', 'a');
     breaker.noteFailure('s', 'b');
-    time.advance(2 * 60_000 + 1);
+    time.advance(10 * 60_000 + 1);
     expect(breaker.noteFailure('s', 'c')).toEqual({ open: false, tripped: false, delayMs: 2_000 });
   });
 

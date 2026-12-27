@@ -1,7 +1,7 @@
 /**
  * What the user does from a row of the coordinator panel's Your calls list
- * (2026-10-09, thread 35804): answer a card, dismiss it, or reply about a
- * project thread in their own words. Each is held for `REPLY_HOLD_MS` before
+ * or the Decisions list: answer a card, dismiss it,
+ * ask for its options to be changed, or reply about a project thread in their own words. Each is held for `REPLY_HOLD_MS` before
  * it goes, so Undo means the agent never got it.
  *
  * Three events in the coordinator's log:
@@ -31,6 +31,8 @@ export type ReplyTarget =
   | { kind: 'answer'; decision: string }
   /** Dismissing the open card without answering it. */
   | { kind: 'dismiss'; decision: string }
+  /** What to change about the open card before the user chooses. */
+  | { kind: 'changes'; decision: string }
   /** The user's own words about a project thread, which go as their message. */
   | { kind: 'thread'; thread: number };
 
@@ -83,6 +85,8 @@ export function foldHeldReplies(events: readonly { type: string; data?: unknown;
  * card, the row or a message that settled it) or a thread reply that went.
  * A Your calls row answered since it started waiting is done with, until a
  * new ask makes it fresh. A dismissed card does not count for its thread.
+ * `m:<thread>` counts only messages about the thread: while another question
+ * on it is still open, an answer to one does not deal with the thread.
  */
 export function repliedAt(events: readonly { type: string; data?: unknown; timestamp?: number }[]): Map<string, number> {
   const at = new Map<string, number>();
@@ -102,7 +106,7 @@ export function repliedAt(events: readonly { type: string; data?: unknown; times
     } else if (event.type === REPLY_HELD_EVENT) held.set(data.id, event.data as ReplyHeldData);
     else if (event.type === REPLY_SENT_EVENT) {
       const reply = held.get(data.id);
-      if (reply?.target.kind === 'thread') mark(`t:${reply.target.thread}`, event.timestamp);
+      if (reply?.target.kind === 'thread') for (const key of ['t', 'm']) mark(`${key}:${reply.target.thread}`, event.timestamp);
     }
   }
   return at;

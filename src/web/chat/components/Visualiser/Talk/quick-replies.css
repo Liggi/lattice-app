@@ -1,0 +1,79 @@
+/* The field at the foot of the letter, and what opens over it. Pressing the same place again must never send, however
+   long after. Where there is little sky the letter moves down as it opens, by up to a row: so the row over the field is
+   the one that sends nothing. After Go ahead, what sends is on its left, and Cancel is where it was. */
+.letter-reply { margin: 0 14px; padding: 2px 0 11px; }
+.reply-field {
+  cursor: text; touch-action: manipulation; display: flex; align-items: flex-end; position: relative; border-radius: 10px;
+  background: var(--color-bg); box-shadow: inset 0 0 0 1px var(--color-line-2);
+}
+.reply-field:focus-within { box-shadow: inset 0 0 0 2px var(--color-accent); }
+.reply-field textarea {
+  flex: 1; min-width: 0; min-height: 44px; max-height: 110px; padding: 11px 4px 11px 13px; resize: none;
+  background: transparent; color: var(--color-fg); font-size: 16px; line-height: 22px; outline: none; cursor: text; touch-action: manipulation;
+  scrollbar-width: thin; user-select: text; -webkit-user-select: text;
+}
+.reply-field textarea::placeholder { color: var(--color-fg-2); opacity: 1; }
+.reply-field [role='status'] { align-self: center; color: var(--color-accent); font-size: 14px; font-weight: 560; }
+.reply-field button { flex: none; display: grid; place-items: center; width: 44px; height: 44px; color: var(--color-accent); touch-action: manipulation; }
+.reply-field button svg { box-sizing: content-box; padding: 6px; border-radius: 8px; background: var(--color-accent); color: white; }
+.reply-field button:disabled { pointer-events: none; }
+.reply-field button:disabled svg { background: transparent; color: var(--color-fg-3); }
+.reply-field button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -4px; border-radius: 12px; }
+
+.quick {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 44px; column-gap: 12px;
+  margin-bottom: 7px; padding-top: 3px; border-top: 1px solid var(--color-line);
+  max-height: var(--quick-room); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+  user-select: none; -webkit-user-select: none;
+}
+.quick button {
+  display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 9px; text-align: left; white-space: nowrap;
+  color: var(--color-accent); font-size: 15px; font-weight: 560; line-height: 1.24; touch-action: manipulation;
+}
+.quick button:active { background: var(--color-surface-2); }
+.quick button:disabled { color: var(--color-fg-3); opacity: .55; pointer-events: none; }
+.quick button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+.quick svg { flex: none; }
+.quick .quick-quote { grid-column: 1; color: var(--color-fg-2); }
+.quick .quick-go > :last-child { margin-left: -4px; }
+.quick p { grid-area: 1/1/3/-1; padding-top: 6px; align-self: center; font-size: 16px; font-weight: 550; text-align: center; text-wrap: balance; }
+.quick :is(.quick-send, .quick-cancel) { grid-row: 3; justify-content: center; text-align: center; }
+.quick:not([data-choices]) { padding-bottom: 5px; }
+.quick .quick-cancel { color: var(--color-fg-2); box-shadow: inset 0 0 0 1px var(--color-line-2); }
+.quick .quick-send { color: white; background: var(--color-accent); }
+.quick-send > span > span { white-space: nowrap; }
+.quick .quick-send:active { background: var(--color-accent); filter: brightness(.9); }
+@media (hover: hover) {
+  .quick button:hover { background: var(--color-surface-2); }
+  .quick .quick-send:hover { background: var(--color-accent); filter: brightness(1.12); }
+}
+@media (max-width: 420px) {
+  .quick { column-gap: 6px; }
+  .quick button { gap: 6px; font-size: 14px; }
+}
+@media (max-width: 365px) {
+  .letter-reply { margin-inline: 11px; }
+  .quick button { padding-inline: 5px; }
+  /* On one line it runs into Go ahead. */
+  .quick .quick-quote { white-space: normal; }
+}
+
+/* Over a phone's keyboard, which PhoneSwitcher measures. There isn't the room for the reply box as well, and it is back
+   once this is put away. Not before there is a keyboard: with that room the letter would move down, and leave one of the
+   choices under the finger that opened it. */
+.scene:has([data-reply-choices]) + .lattice-chat-footer[style*='--switch-keyboard'] [data-composer-box] > * { display: none; }
+/* What is being answered matters more than the choices once something else is being said. */
+.scene:has(+ .lattice-chat-footer[style*='--switch-keyboard']) [data-typed] .quick[data-choices] { display: none; }
+/* Otherwise they are one row to swipe, so that a short message is all still there. */
+.scene:has(+ .lattice-chat-footer[style*='--switch-keyboard']) .letter-reply:not([data-typed]) .quick[data-choices] { display: flex; overflow: auto hidden; scrollbar-width: none; min-height: 47px; }
+.scene:has(+ .lattice-chat-footer[style*='--switch-keyboard']) .letter-reply:not([data-typed]) .quick[data-choices] button { flex: none; height: 44px; }
+
+/* On shorter screens keep what is being answered in view. What the user had said returns when this is put away. */
+.talk[data-quick-compact] ~ .talk-asked { display: none; }
+.talk[data-quick-compact][data-phase='voice'] .talk-inside { padding-bottom: 5px; }
+.talk[data-quick-compact][data-phase='voice'] .talk-line[data-by='them']:last-child { padding-top: 9px; }
+.talk[data-quick-compact][data-phase='voice'] .talk-line .prose.text-sm { font-size: 15.5px; line-height: 1.4; }
+/* At this height the field has the name already, and the tools fit beside the speaker. */
+.scene .talk[data-quick][data-tight] .talk-who { display: none; }
+.talk[data-quick][data-tight] .talk-tools { top: calc(100% + 4px); }
+.talk[data-quick][data-tight][data-brief] { width: min(calc(100% - 32px), 32rem); }

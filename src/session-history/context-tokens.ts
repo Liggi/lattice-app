@@ -8,9 +8,9 @@
  * creation + cache read (input being the uncached remainder; the Codex
  * adapter splits it that way since 2026-09-19, before which its turn:end
  * input_tokens held the whole prompt and this sum over-counts old events).
- * A compaction boundary carries the post-compaction size for Claude and
- * nothing for Codex, so after a Codex compaction the size is unknown until
- * its next turn.
+ * A compaction boundary carries the post-compaction size when the provider
+ * gives one. Codex boundaries logged before 2026-12-24 have none, so the size
+ * after those is unknown until the next turn.
  */
 
 interface UsageFields {

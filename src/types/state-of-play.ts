@@ -99,6 +99,18 @@ function heldOn(thread: ProjectOpenThread, threads: readonly ProjectOpenThread[]
   return null;
 }
 
+/**
+ * The thread a worker was on at a moment, such as when it started a job that
+ * has outlived the assignment: null when it was on none, or nothing says.
+ */
+export function threadOfWorkerAt(worker: Pick<WorkerCardState, 'worker' | 'thread' | 'movedOn' | 'earlier'>, at: number, open: readonly ProjectOpenThread[]): number | null {
+  if (!worker.movedOn) return threadOfWorker(worker, open);
+  // An older server says that it moved on, and not when.
+  if (!worker.earlier) return null;
+  const then = worker.earlier.find(({ until }) => at < until);
+  return then ? then.thread : worker.thread;
+}
+
 /** Whether the worker carries the thread, by the rule the auto-archive keeps it by (`worker-auto-archive.ts`). */
 function carries(thread: ProjectOpenThread, worker: Pick<WorkerCardState, 'worker' | 'thread' | 'movedOn'>): boolean {
   return thread.seq === worker.thread || (!worker.movedOn && (thread.workers.includes(worker.worker)

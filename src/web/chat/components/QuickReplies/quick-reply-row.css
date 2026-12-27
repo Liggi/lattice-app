@@ -1,0 +1,27 @@
+/* Cancel is where Go ahead was, so pressing the same place twice never sends. */
+.quick-row { display: grid; margin-inline: -10px; user-select: none; -webkit-user-select: none; }
+.quick-row > * { grid-area: 1/1; display: flex; flex-wrap: wrap; align-items: center; align-content: flex-end; column-gap: 2px; }
+.quick-row > [inert] { visibility: hidden; }
+.quick-row button {
+  display: flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 10px; border-radius: 8px; white-space: nowrap;
+  color: var(--color-fg-2); font-size: 13.5px; font-weight: 500; cursor: pointer; touch-action: manipulation;
+}
+.quick-row button:disabled { opacity: .5; pointer-events: none; }
+.quick-row button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+.quick-row button:active { background: var(--color-surface-2); }
+.quick-row svg { flex: none; }
+.quick-row [data-permission] { margin-left: auto; color: var(--color-accent); }
+.quick-row p { padding-left: 10px; margin-right: auto; color: var(--color-fg); font-size: 14px; font-weight: 500; }
+.quick-row .quick-row__send { color: var(--color-bg); background: var(--color-accent); }
+.quick-row .quick-row__cancel { min-width: 108px; justify-content: flex-end; }
+@media (hover: hover) {
+  .quick-row button:hover { background: var(--color-surface-2); color: var(--color-fg); }
+  .quick-row [data-permission]:hover { color: var(--color-accent); }
+  .quick-row .quick-row__send:hover { color: var(--color-bg); background: var(--color-accent); filter: brightness(1.1); }
+}
+@media (max-width: 767px) {
+  .quick-row button { min-height: 44px; font-size: 14px; }
+  .quick-row p { width: 100%; margin-bottom: 6px; }
+  .quick-row .quick-row__send { margin-left: 10px; }
+  .quick-row .quick-row__cancel { margin-left: auto; }
+}

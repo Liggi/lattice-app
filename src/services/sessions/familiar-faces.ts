@@ -44,7 +44,7 @@ export function forgetRecentWork(): void { recent = null; }
 
 const BUSY = new Set(['working', 'starting', 'stopping']);
 /** At work in a session that has been put away, which `free` can't see. One the user stopped stays out until it is put away, so isn't free. */
-const isAway = (characterId: string): boolean => sittingsOf(characterId).some((id) => BUSY.has(readWorkerRuntime(id)));
+export const isAway = (characterId: string): boolean => sittingsOf(characterId).some((id) => BUSY.has(readWorkerRuntime(id)));
 
 /** What anybody has kept that may be read from this conversation, the newest first; or the one with this id. */
 export function keptHere(conversationId: string, { id, limit = 1 }: { id?: string; limit?: number }): CharacterItem[] {

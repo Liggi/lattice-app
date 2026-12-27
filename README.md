@@ -20,6 +20,14 @@
 </p>
 
 <p align="center">
+  <img src="docs/images/harbour.png" alt="A project shown as a pixel-art harbour at dusk, with a giant fox asleep beside a waterfall. Six agents are at work around the quay, reading, drawing, testing and looking into a problem, and the side panel lists what each is doing" width="100%">
+</p>
+
+<p align="center">
+  The same kind of project in the Classic view:
+</p>
+
+<p align="center">
   <img src="docs/images/desktop.png" alt="Lattice in a desktop browser: a project's coordinator conversation with a decision card and the project side panel" width="100%">
 </p>
 
@@ -34,14 +42,17 @@ There is no hosted service. Lattice is pre-release software.
 ## What's in the workspace
 
 - **Projects.** Each project's side panel shows its track (the steps agreed with you, and which one it is on), the workers and jobs running now, and the pull requests and releases it has shipped. Its Outputs shelf keeps the screenshots, diagrams and mockups the project's agents have shown you in one place, so you can find them again without scrolling back through chats.
-- **Home and scenes.** Home is a pixel-art landscape, on Earth or the Moon, whose places lead to your projects, sessions, Inbox and jobs. Any chat can also be shown as a harbour or a Moon base where the agents are people at work: tap one to see what it is doing, read the coordinator's replies as letters and answer from there. One tap goes back to Chat. To turn all of it off in a browser, use **Pixel art** in Settings → General. The sky follows your clock; if you choose a town for it, your browser asks [Open-Meteo](https://open-meteo.com) for that town's weather.
+- **Views.** Look at a project in whichever view suits you, and switch from its **⋯** menu. **Classic** is the conversation with the work in a panel beside it. **Harbour** and **Moon** are pixel-art places where the agents are people at work: tap one to see what it is doing, read replies as letters and answer on them. **Board** puts decisions, recent changes and work in progress on one page. **Transcript** in the header goes to the conversation from any of them. Choose the view projects open in with **Default view** in Settings → General.
+- **Home.** Home is a pixel-art landscape, on Earth or the Moon, whose places lead to your projects, sessions, Inbox and jobs. To turn all the pixel art off in a browser, use **Pixel art** in Settings → General. The sky follows your clock; if you choose a town for it, your browser asks [Open-Meteo](https://open-meteo.com) for that town's weather.
 - **Characters.** Each worker and coordinator has a name, a history of its work and up to three traits drawn from how it has worked. A new session on similar work can go to someone who has done it before, with what they kept from it. You can read, correct, share or forget anything they keep, and it stays on your machine apart from what goes to the agent's own model provider.
+- **Notifications.** The bell opens a tray of what has finished or needs an answer in any project, without leaving the page you are on. The button beside it lists the jobs running now.
+- **Quick replies.** Under an agent's last message, one press sends “Sounds good”, “What’s next?”, “Show me” or “Where are we?”. The agent is told that none of them gives permission. **Go ahead** does, for what that message proposes, and asks you to confirm first. In Harbour and Moon, tap the reply field on the letter to see them.
 - **Inbox.** Decisions, go-aheads and alerts from every project, in one list. A coordinator asks with a card you can answer in one tap. Each card is checked on this machine for the basics before it reaches you. Turn on **Check agent questions** in Settings → Background and an Anthropic API call also reads each card cold, sending back a question you could not answer without opening the project.
-- **Jobs.** Long-running work an agent starts with `lattice run` shows in Jobs and in its project's panel, with live progress, recent output, why it is running and a Stop button.
+- **Jobs.** Long-running work an agent starts with `lattice run` shows in Jobs and in its project's panel, with live progress, recent output, why it is running and a Stop button. A job waiting on CI shows the pull request's checks, read with the GitHub CLI (`gh`) if you have it.
 - **Search.** `⌘K` (Ctrl+K on Linux) jumps to any chat, project or page. Turn on **Search past messages** in Settings → General and it also finds past messages, reports and project notes, from an index kept on this machine.
 - **Model & Effort.** The composer picks the model and how hard it thinks; Claude chats can change effort mid-conversation, and Antigravity chats take a thinking level.
-- **Usage.** The header shows your Claude and Gemini plan limits, and estimated Gemini and OpenAI API spend. Spend is compared with a budget only when you set one (see [Configuration](#configuration)). On a phone, open **More → Usage**.
-- **Rich replies.** Agents can show images, step through a series of annotated screenshots, and write maths, which renders as LaTeX.
+- **Usage.** The header shows your Claude and Gemini plan limits, and estimated Gemini and OpenAI API spend. If Codex is signed in with a ChatGPT plan and no OpenAI API key is saved, it shows that plan's limits too. Spend is compared with a budget only when you set one (see [Configuration](#configuration)). On a phone, open **More → Usage**.
+- **Rich replies.** Agents can show images, which open in a viewer you can zoom, step through a series of annotated screenshots, and write maths, which renders as LaTeX.
 - **Margin notes.** Highlight a passage in a reply, or open an image and drag a box over part of it, and leave a note as you read. Your notes collect above the reply box and go back to the agent together in your next message, each tied to the words or the spot it is about.
 - **Screen notes (optional).** Turn on **Annotate the screen** in Settings → General to pin a note with a screenshot anywhere in Lattice (⌥A), queue it in Inbox and hand it to an agent to fix.
 - **Side chats.** In Claude chats, select a passage and ask a quick question about it in a side thread. The side chat stays out of the main conversation unless you choose to add it.
@@ -98,6 +109,8 @@ To work on Lattice itself, build it from a clone instead; see [Development](#dev
 3. **Start a project.** Describe the outcome you want on the first screen and send it. For later ones, click **+** next to **Projects** in the sidebar.
 
 The coordinator is the conversation you talk to. It agrees the goal with you, starts worker sessions to do the work, and reports back in the same thread. When it needs a decision from you, it puts a card in your **Inbox**. It starts workers with a `lattice` command that the server writes to `~/.lattice-app/bin/lattice` each time it starts, so you don't need to install anything on your PATH.
+
+Lattice also starts a coordinator's turn by itself, without a new message from you: when a worker reports or stops without reporting, when a job it was waiting for ends or stalls, when a wait it set runs out, and when agreed work is left with nobody on it. Each of these turns uses the Claude, ChatGPT or Google plan, or the API key, that coordinator runs on. Pressing Stop, or telling it to pause, holds them until you write again.
 
 To run a single agent without a coordinator, click **+** next to **Sessions** and pick a model.
 
@@ -157,12 +170,25 @@ Anyone on your tailnet who can open that address can run agents as you, so check
 | `features.screenAnnotations` | Annotate the screen: notes with screenshots on any page, and fixes from them (default off; Settings → General) |
 | `features.historySearch` | Index past messages on this machine so `⌘K` finds them (default off; Settings → General) |
 | `generation.questionCheck` | An Anthropic API call checks each agent question before it reaches Inbox (default off; Settings → Background) |
+| `generation.journal` | Writes a journal for each character from the work it finishes, shown on its sheet (default off; see [Character journals](#character-journals)) |
 | `openai.spendBudgetUsd` | Your budget in US dollars for Lattice's estimated OpenAI API spend; unset shows the spend alone |
 | `gemini.spendBudgetUsd` | Your budget in US dollars for estimated Gemini API spend over 30 days; unset shows the spend alone |
 | `feedback.enabled` | Whether you can send feedback about Lattice (default on; the switch in Settings → System) |
 | `feedback.collectorUrl` | Where feedback goes; a fork running its own feedback collector points this at it |
 
 Asking for permission (`default` mode) needs Lattice to register hooks in `~/.claude/settings.json`. It only does that for the instance you allow; see [docs/host-integration-marker.md](docs/host-integration-marker.md).
+
+### Character journals
+
+Each character can keep a journal: what was worth remembering of the work it finished, written by Claude from its reports. It is off by default. To turn it on, add this to `config.json`:
+
+```json
+{ "generation": { "journal": true } }
+```
+
+It needs an Anthropic API key and is billed to it. The first time, it also reads the reports of all the work your characters have already finished, one at a time, and sends them to Anthropic. It stops for the day before its estimated cost would pass $20, and the header shows what it has spent.
+
+If **Settings → Background** sends your background work somewhere other than the Anthropic API, or to a model you picked, also add `"jobs": { "journal": { "provider": "anthropic-api" } }` inside `backgroundInference`. Lattice versions before 0.15 don't accept that part, so take it out before going back to one.
 
 ## Feedback
 

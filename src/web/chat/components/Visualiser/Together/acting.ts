@@ -16,6 +16,7 @@ import { LANDS_AT, LASTS } from './lasts';
 import type { Thing } from './deeds';
 import { beacon, carving } from '../Camp/carving';
 import { habit } from '../Camp/habits';
+import { handwork } from '../Deskwork/acting';
 import { consult } from '../Belongings/routines';
 import * as props from './props';
 
@@ -101,6 +102,8 @@ export function perform(a: Part, f: Frame, layout: Layout, t: number): Hands | u
   // Somebody at rest stands whichever way they like, and turns to what they do now.
   if (kept || kind === 'habit') f.flip = a.face === 'left';
   switch (kind) {
+    case 'web': case 'slack': case 'pr': case 'handoff': case 'reply': return handwork(a, f, layout, kind, age);
+
     // At their own place, between one bit of the work and the next, and the work with the pace up.
     case 'back': case 'stretch': case 'gaze': case 'rub': return rests(a, f, layout, k, t, kind, tool);
     case 'delve': case 'stroke': case 'test': case 'spot': return hurries(a, f, layout, k, t, kind, tool);
@@ -139,7 +142,7 @@ export function perform(a: Part, f: Frame, layout: Layout, t: number): Hands | u
     case 'shelve': {
       keys([[0, 0, 0, 0, 0, 6, -8, -6, -8], [0.45, 0, -1, 0, -1, 7, -24, -6, -8], [0.8, 0, -1, 0, -1, 5, -26, -6, -8], [1.1, 0, 0, 0, 0, 6, -11, -6, -8], [1.4, 0, 1, 0, 1, 6, -9, -6, -9], [1.8, 0, -1, 0, -1, 4, -18, -8, -23], [2.3, 0, -1, 0, -1, 5, -17, -7, -25], [2.7, 0, 1, 0, 1, 5, -9, -6, -11], [3.4, 0, 0, 0, 0, 6, -8, -6, -8]]);
       f.view = 'away';
-      const out = during(k, 0.3, 0.95), back = during(k, 2.1, 2.75), [x, y] = back ? f.free : f.wrist, left = k < 0.3 ? 3 : k < 2.75 ? 2 : 3;
+      const out = during(k, 0.3, 0.95), back = during(k, 2.1, 2.75), [x, y] = back ? f.free : f.wrist, left = k < 0.3 ? 2 : k < 2.75 ? 1 : 2;
       return { behind: (p) => props.books(p, 4, -7, moon, left), front: out || back ? (p) => props.books(p, x, y - 1, moon, 1) : undefined, over: out ? ['wrist'] : back ? ['free'] : [] };
     }
     case 'hang': {

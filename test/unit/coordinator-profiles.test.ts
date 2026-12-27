@@ -50,7 +50,7 @@ const NEON_FRONT: CoordinatorProfile = {
     { label: 'Fable', provider: 'claude', model: 'claude-fable-5-2', effort: 'high', when: 'when the evidence shows a hard design problem.' },
   ],
 };
-const FIXED_ROUTING = 'Dispatch Opus (`--provider claude --model claude-opus-5-5`) for everyday work:';
+const FIXED_ROUTING = 'Dispatch Opus (`--provider claude --model claude-opus-5-6`) for everyday work:';
 
 function push(conversationId: string, type: string, data: unknown, seq: number): void {
   storedEvents.set(conversationId, [
@@ -123,6 +123,36 @@ describe('the routing front is given', () => {
     expect(text).toContain(`session consult --from conv-front`);
   });
 
+  it('keeps mixed-provider routing without a standing adviser on launch and restore', () => {
+    const astra = { provider: 'codex', model: 'gpt-6.3-astra', effort: 'high' } as const;
+    config.coordinatorProfiles = {
+      'astra-front': {
+        front: astra,
+        workers: [
+          { label: 'Neon', provider: 'antigravity', model: 'agy:gemini-4-neon-high', when: 'engineering' },
+          { label: 'Astra', ...astra, when: 'research' },
+          { label: 'Opus', provider: 'claude', model: 'claude-opus-5-5', when: 'independent review' },
+        ],
+      },
+    };
+    const profile = profileForNewCoordinator('astra-front', config);
+    if ('error' in profile) throw new Error(profile.error);
+    const front = ConversationService.getInstance().createConversation({
+      ...astra, workingDirectory: '/tmp', providerSessionId: 'p-astra', coordinator: true, profile: profile.name,
+    }).conversationId;
+    push(front, 'input:sent', { text: 'go' }, 1);
+    push(front, 'turn:end', { compact: true, trigger: 'manual' }, 2);
+    for (const text of [buildCoordinatorPreamble({ ...base, profile }), buildCoordinatorRestore(front)]) {
+      expect(text).toContain('--provider antigravity --model agy:gemini-4-neon-high');
+      expect(text).toContain('--provider codex --model gpt-6.3-astra --reasoning-effort high');
+      expect(text).toContain('--provider claude --model claude-opus-5-5');
+      expect(text).toContain('--provider claude|codex|antigravity');
+      expect(text).not.toContain('an Opus that can do the work');
+      expect(text).not.toContain(FIXED_ROUTING);
+      expect(text).not.toContain('session consult');
+    }
+  });
+
   it('is the same after a compaction, from the profile recorded on the coordinator', () => {
     const front = ConversationService.getInstance().createConversation({
       workingDirectory: '/tmp', provider: 'antigravity', providerSessionId: 'p-front', coordinator: true,
@@ -149,8 +179,22 @@ describe('the routing front is given', () => {
 describe('the chief of staff', () => {
   it('is told its role, which an ordinary worker is not', () => {
     const input = { conversationId: 'conv-cos', parentConversationId: 'conv-front', parentProvider: null, parentModel: null, workingDirectory: '/tmp', cli: latticeCli() };
-    expect(buildWorkerPreamble({ ...input, chiefOfStaff: true })).toContain("you are front's chief of staff");
+    const chief = buildWorkerPreamble({ ...input, chiefOfStaff: true });
+    expect(chief).toContain("you are front's chief of staff");
+    expect(chief).toContain('addressed directly to the worker');
+    expect(chief).toContain('original speaker and wording');
     expect(buildWorkerPreamble(input)).not.toContain('chief of staff');
+  });
+
+  it('keeps its adviser brief-audience wording after a compaction', () => {
+    const service = ConversationService.getInstance();
+    const front = service.createConversation({ workingDirectory: '/tmp', provider: 'antigravity', providerSessionId: 'p-f', coordinator: true, profile: 'neon-front' }).conversationId;
+    const chief = service.createConversation({ workingDirectory: '/tmp', provider: 'claude', providerSessionId: 'p-c', pickedUpFrom: front, workerRole: 'chief-of-staff' }).conversationId;
+    push(chief, 'input:sent', { text: 'go' }, 1);
+    push(chief, 'turn:end', { compact: true, trigger: 'auto' }, 2);
+    const restored = buildCoordinatorRestore(chief);
+    expect(restored).toContain('addressed directly to the worker');
+    expect(restored).toContain('original speaker and wording');
   });
 
   it('is found by its coordinator, so a second consult reaches the same session', () => {

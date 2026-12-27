@@ -10,7 +10,7 @@ import { LatticeError } from '@/types/index.js';
 import { allowGeneration } from '../infrastructure/generation-gates.js';
 import { InsightAuditRepository } from './insight-audit-repository.js';
 import { homedir } from 'os';
-import { capMessage, humanTextOfInput, isGenericFolder, pickupBriefOf } from './human-input.js';
+import { attachmentOnlyInput, capMessage, humanTextOfInput, isGenericFolder, pickupBriefOf } from './human-input.js';
 import { ConfigService } from '../infrastructure/config-service.js';
 import { userName } from '../user-profile.js';
 
@@ -127,10 +127,6 @@ export type { SessionInsights, TodoItem } from '@/types/index.js';
  * cache, how to detect staleness, how to batch-query, and the audit trail
  * behind a small public API.
  */
-// Minimum number of user messages before computing insights on turn:end.
-const MIN_USER_MESSAGES = 2;
-
-// Debounce: skip if insights were computed within this window.
 /** The one folder every session is launched from (Settings → Launch folder). */
 function launchFolder(): string | undefined {
   try {
@@ -140,14 +136,42 @@ function launchFolder(): string | undefined {
   }
 }
 
-const RECOMPUTE_COOLDOWN_MS = 60_000;
-
 /**
- * After a failed turn-end call, the session waits this long before trying
+ * After a failed call, the session waits this long before trying
  * again. Without it every turn end retried at once: 589 failed attempts in the
  * eleven hours after the ChatGPT plan paused on 2026-10-01.
  */
 const FAILURE_BACKOFF_MS = 10 * 60_000;
+
+/** What asked for a read: a message to the session, something the agent wrote, or the end of its turn. */
+type NamingTrigger = 'sent' | 'wrote' | 'ended';
+
+/** The last read of a session whose topic is not known yet. */
+interface OpenTopic {
+  /** User messages it read. */
+  count: number;
+  /** How much the agent had written, so that nothing is read twice. */
+  written: number;
+  /** Reads since the user's latest message, that one's included. */
+  reads: number;
+  at: number;
+  /** The agent has answered the latest message; the next read waits for another. */
+  answered: boolean;
+}
+
+/**
+ * How long after the agent writes a session without a topic is read again, so
+ * that the read has more than an opening such as "I'll open the link", which
+ * comes about 3 seconds in. The time between reads doubles from here. However
+ * long the agent then works in silence, what it wrote is read, and an hour's turn
+ * takes about nine reads.
+ */
+const READ_AFTER_WRITING_MS = 10_000;
+
+/** Up to this many user messages, the agent's explanation still helps to name the session. */
+const EARLY_MESSAGES = 3;
+
+const writtenIn = (texts: string[]): number => texts.reduce((sum, text) => sum + text.length, 0);
 
 /** The largest of 2, 4, 8, 16… that is at most `count`; 0 below 2. */
 function namingMilestone(count: number): number {
@@ -155,10 +179,9 @@ function namingMilestone(count: number): number {
 }
 
 /**
- * Whether a turn end should name the session again. The first run waits for
- * the user's second message (or a worker's brief); after that, only reaching
- * the next of 4, 8, 16… does. Re-running on every message in a long session
- * mostly swapped synonyms: 107 calls in a day for one coordinator whose
+ * Whether a session that has a name should be named again: only on reaching
+ * the next of 2, 4, 8, 16… user messages. Re-running on every message in a long
+ * session mostly swapped synonyms: 107 calls in a day for one coordinator whose
  * mission cycled between "Fix de-identification and backfill user data" and
  * "Ship de-identification fix and backfill affected data".
  */
@@ -172,7 +195,6 @@ export class InsightsEngine {
 
   private logger: Logger;
   private sessionInfoService: SessionInfoService;
-  private lastComputedAt = new Map<string, number>();
 
   // Database handle + prepared statements for session_insights table
   private db: Database.Database;
@@ -408,9 +430,9 @@ export class InsightsEngine {
     let brief: string | null = null;
     const name = userName();
     for (const row of this.readEventsOfTypes(sessionId, ['input:sent'])) {
-      const text = (parseJson(row.data) as Record<string, unknown>).text as string | undefined;
+      const { text, blocks } = parseJson(row.data) as { text?: string; blocks?: unknown[] };
       if (text?.trim()) inputCount++;
-      const human = text ? humanTextOfInput(text, name) : null;
+      const human = (text ? humanTextOfInput(text, name) : null) ?? attachmentOnlyInput(text ?? '', blocks?.length ?? 0);
       if (human) userPrompts.push(human);
       brief ??= text ? pickupBriefOf(text) : null;
     }
@@ -473,6 +495,9 @@ export class InsightsEngine {
    * flight, which defeats the sidebar's job of orienting on what the session
    * is FOR. Earliest prompts anchor the session's purpose; recent prompts show
    * where it has gone. Anything omitted in between is marked explicitly.
+   *
+   * `explained` hands over the replies as the agent's explanation, which may say
+   * what an unclear request is about, rather than as current activity.
    */
   private buildInsightsConversationText(
     userPrompts: string[],
@@ -480,13 +505,14 @@ export class InsightsEngine {
     todoState: TodoItem[] | null,
     workingDirectory: string | undefined,
     brief: string | null = null,
+    explained = false,
   ): string {
     const todoContext = todoState
       ? `\nCurrent task list (the sub-task in flight right now — context for theme/tags, NOT the mission):\n${todoState.map(t => `- [${t.status}] ${t.content}`).join('\n')}`
       : '';
-    const assistantContext = assistantTexts.length > 0
-      ? `\nMost recent assistant responses (current activity — context, NOT the mission):\n${assistantTexts.slice(-3).map(t => `- "${capMessage(t, 300)}"`).join('\n')}`
-      : '';
+    const assistantContext = assistantTexts.length === 0 ? '' : explained
+      ? `\nThe agent's explanation (its latest replies; may show what an unclear user request is about):\n${assistantTexts.slice(-3).map(t => `- "${capMessage(t, 800)}"`).join('\n')}`
+      : `\nMost recent assistant responses (current activity — context, NOT the mission):\n${assistantTexts.slice(-3).map(t => `- "${capMessage(t, 300)}"`).join('\n')}`;
     const projectContext = isGenericFolder(workingDirectory, homedir(), launchFolder())
       ? ''
       : `\nWorking directory: ${workingDirectory}`;
@@ -519,6 +545,13 @@ export class InsightsEngine {
     return `${projectContext}${briefSection}\n${promptsSection}\n${todoContext}${assistantContext}`;
   }
 
+  /** A project's own name is what its card shows, so it doesn't wait for a mission. */
+  private hasProjectName(sessionId: string): boolean {
+    const row = this.db.prepare('SELECT project_name FROM sessions WHERE session_id = ?').get(sessionId) as
+      { project_name?: string | null } | undefined;
+    return Boolean(row?.project_name?.trim());
+  }
+
   /** Archived, or named by hand: either way nobody reads a generated title. */
   private skipsNaming(sessionId: string): boolean {
     const row = this.db.prepare('SELECT archived, custom_name FROM sessions WHERE session_id = ?').get(sessionId) as
@@ -526,29 +559,80 @@ export class InsightsEngine {
     return row?.archived === 1 || Boolean(row?.custom_name?.trim());
   }
 
+  /** The user, or something else, wrote to the session: a clear message names it, and a later one may refine that. */
+  async onInputSent(sessionId: string): Promise<void> {
+    await this.nameSession(sessionId, 'sent');
+  }
+
   /**
-   * Called on turn:end from the harness event pipeline.
-   * Runs in the background — never blocks the event pipeline.
+   * The agent wrote to the user. Called for every piece of a reply. The first
+   * piece since the last read sets the time of the next, which takes in whatever
+   * has been written by then.
    */
+  onAgentWrote(sessionId: string): void {
+    const last = this.openTopics.get(sessionId);
+    // A read under way may be about to find no topic, without this piece in it.
+    if (!last && !this.namingInFlight.has(sessionId)) return;
+    if (last?.answered || this.nextRead.has(sessionId)) return;
+    const gap = last ? last.at + READ_AFTER_WRITING_MS * 2 ** (last.reads - 1) - Date.now() : 0;
+    const timer = setTimeout(() => {
+      this.nextRead.delete(sessionId);
+      void this.nameSession(sessionId, 'wrote');
+    }, Math.max(READ_AFTER_WRITING_MS, gap));
+    timer.unref();
+    this.nextRead.set(sessionId, timer);
+  }
+
   async onTurnEnd(sessionId: string): Promise<void> {
-    // Two turn ends can arrive together (a turn cut by a restart and the
-    // resumed one); without this both pass the cooldown and both call the model.
-    if (this.turnEndInFlight.has(sessionId)) return;
-    this.turnEndInFlight.add(sessionId);
+    clearTimeout(this.nextRead.get(sessionId));
+    this.nextRead.delete(sessionId);
+    await this.nameSession(sessionId, 'ended');
+  }
+
+  /**
+   * One read at a time per session, the sidebar's backfill included. What happens
+   * during a read, such as another message, is looked at when it finishes.
+   */
+  private async nameSession(sessionId: string, trigger: NamingTrigger): Promise<void> {
+    if (this.namingInFlight.has(sessionId)) {
+      this.namingAgain.set(sessionId, trigger);
+      return;
+    }
+    this.namingInFlight.add(sessionId);
     try {
-      await this.computeOnTurnEnd(sessionId);
+      await this.readForName(sessionId, trigger);
     } finally {
-      this.turnEndInFlight.delete(sessionId);
+      this.endNaming(sessionId);
     }
   }
 
-  private turnEndInFlight = new Set<string>();
-  private failedUntil = new Map<string, number>();
+  private endNaming(sessionId: string): void {
+    this.namingInFlight.delete(sessionId);
+    const again = this.namingAgain.get(sessionId);
+    if (!again) return;
+    this.namingAgain.delete(sessionId);
+    void this.nameSession(sessionId, again);
+  }
 
-  private async computeOnTurnEnd(sessionId: string): Promise<void> {
+  private namingInFlight = new Set<string>();
+  private namingAgain = new Map<string, NamingTrigger>();
+  private failedUntil = new Map<string, number>();
+  /** Sessions with no name, or one that only says what the user pointed at ("Review pull request 482"). */
+  private openTopics = new Map<string, OpenTopic>();
+  private nextRead = new Map<string, NodeJS.Timeout>();
+
+  /** Keeps a session's topic open after a read that didn't find it, and closes it after one that did. */
+  private noteTopic(sessionId: string, known: boolean, read: Pick<OpenTopic, 'count' | 'written' | 'answered'>): void {
+    const last = this.openTopics.get(sessionId);
+    if (known) this.openTopics.delete(sessionId);
+    else this.openTopics.set(sessionId, { ...read, reads: last?.count === read.count ? last.reads + 1 : 1, at: Date.now() });
+  }
+
+  /** Runs in the background and never throws: the event pipeline doesn't wait for it. */
+  private async readForName(sessionId: string, trigger: NamingTrigger): Promise<void> {
     try {
-      // Feature switch, checked before the key and cooldown gates. This fires
-      // on every turn of every session, so its bill tracks how much Lattice
+      // Feature switch, checked before the key and the reads. This fires on
+      // every turn of every session, so its bill tracks how much Lattice
       // gets used rather than anything anyone asked for.
       if (!allowGeneration('insights')) return;
 
@@ -563,22 +647,27 @@ export class InsightsEngine {
       const failedUntil = this.failedUntil.get(sessionId);
       if (failedUntil !== undefined && Date.now() < failedUntil) return;
 
-      // Cooldown gate
-      const lastComputed = this.lastComputedAt.get(sessionId);
-      if (lastComputed && (Date.now() - lastComputed) < RECOMPUTE_COOLDOWN_MS) {
-        this.logger.debug('Skipping insights — cooldown active', { sessionId: sessionId.slice(0, 8) });
-        return;
-      }
-
-      // Read events and check minimum threshold
       const { userPrompts, inputCount, brief } = this.readUserInputs(sessionId);
       // A worker's brief says what it is for on its own; anything else waits for the user to say.
-      if (userPrompts.length < MIN_USER_MESSAGES && !brief) return;
+      if (userPrompts.length === 0 && !brief) return;
 
-      // Only a new message from the user can change what the session is for,
-      // and in a long session one more message rarely does; see namingDue.
       const existing = await this.getInsightsRecord(sessionId);
-      if (!namingDue(existing ? existing.message_count ?? 0 : null, userPrompts.length, brief !== null)) return;
+      const storedCount = existing ? existing.message_count ?? 0 : null;
+      const named = Boolean(existing?.context?.mission) || this.hasProjectName(sessionId);
+      // An early label still improves when the topic arrives. A project's name is not one.
+      const open = !named || (this.openTopics.has(sessionId) && !this.hasProjectName(sessionId));
+      const last = this.openTopics.get(sessionId)
+        ?? (storedCount === null ? null : { count: storedCount, written: 0, answered: false });
+      const newMessage = !last || userPrompts.length > last.count;
+      if (open ? !newMessage && (trigger === 'sent' || last.answered) : !namingDue(storedCount, userPrompts.length, brief !== null)) return;
+
+      const { assistantTexts, todoState, contentCount } = this.readAssistantContent(sessionId);
+      const written = writtenIn(assistantTexts);
+      if (open && !newMessage && written <= last.written) {
+        const topic = this.openTopics.get(sessionId);
+        if (topic && trigger === 'ended') topic.answered = true;
+        return;
+      }
 
       // Get working directory from conversation record
       let workingDirectory: string | undefined;
@@ -588,30 +677,37 @@ export class InsightsEngine {
         workingDirectory = conv?.workingDirectory;
       } catch { /* optional context */ }
 
-      const { assistantTexts, todoState, contentCount } = this.readAssistantContent(sessionId);
       this.logger.info('Computing insights from harness events', {
         sessionId: sessionId.slice(0, 8),
+        trigger,
         userPromptCount: userPrompts.length,
         messageCount: inputCount + contentCount,
       });
 
-      // Build prompt and call Anthropic
+      const early = open || userPrompts.length <= EARLY_MESSAGES;
       const conversationText = this.buildInsightsConversationText(
         userPrompts, assistantTexts, todoState, workingDirectory, brief,
+        early,
       );
 
       const result = await anthropicService.extractSessionInsights(conversationText, sessionId);
 
-      // Declined: keep whatever was shown before, but note the count so the
-      // same messages are not sent again on every later turn.
-      if (!result.context) {
+      this.noteTopic(sessionId, !open || Boolean(result.context && !result.topicUnclear), {
+        count: userPrompts.length, written, answered: trigger === 'ended',
+      });
+
+      // Declined, or only a label for a session that has a real name: keep
+      // whatever was shown before, but note the count so the same messages are
+      // not sent again on every later turn.
+      if (!result.context || (result.topicUnclear && !open)) {
         await this.setInsightsRecord(existing
           ? { ...existing, message_count: userPrompts.length }
           : {
             session_id: sessionId, context: null, tags: null, theme: null, categories: null,
             computed_at: new Date().toISOString(), stale: false, message_count: userPrompts.length,
           });
-        this.lastComputedAt.set(sessionId, Date.now());
+        // The next list fetch has nothing newer to read either.
+        if (!named) this.startBackfillCooldown([sessionId]);
         return;
       }
 
@@ -628,8 +724,6 @@ export class InsightsEngine {
         purpose: result.context?.mission || undefined,
       });
 
-      this.lastComputedAt.set(sessionId, Date.now());
-
       // Emit SSE so the frontend updates
       try {
         const { getSessionActivityWatcher } = await import('../sessions/session-activity-watcher.js');
@@ -645,8 +739,9 @@ export class InsightsEngine {
       });
     } catch (error) {
       this.failedUntil.set(sessionId, Date.now() + FAILURE_BACKOFF_MS);
-      this.logger.warn('Insights computation failed on turn:end', {
+      this.logger.warn('Insights computation failed', {
         sessionId: sessionId.slice(0, 8),
+        trigger,
         error: error instanceof Error ? error.message : String(error),
       });
     }
@@ -952,16 +1047,22 @@ export class InsightsEngine {
       projectPath = conv?.workingDirectory;
     } catch { /* optional context */ }
 
+    const previous = await this.getInsightsRecord(canonicalSessionId);
     const conversationText = this.buildInsightsConversationText(
       userPrompts, assistantTexts, todoState, projectPath, brief,
+      !previous?.context?.mission || userPrompts.length <= EARLY_MESSAGES,
     );
 
     const result = await anthropicService.extractSessionInsights(conversationText, canonicalSessionId);
+    if (!previous?.context?.mission) {
+      this.noteTopic(canonicalSessionId, Boolean(result.context && !result.topicUnclear), {
+        count: userPrompts.length, written: writtenIn(assistantTexts), answered: false,
+      });
+    }
 
     // Declined: callers cache what this returns, so hand back the previous
     // insights rather than overwrite them with nothing.
     if (!result.context) {
-      const previous = await this.getInsightsRecord(canonicalSessionId);
       return {
         ...(previous ? this.cachedToSessionInsights(previous) : { context: null, tags: null, theme: null }),
         sessionId: canonicalSessionId,
@@ -975,7 +1076,7 @@ export class InsightsEngine {
       tags: result.tags || null,
       theme: result.theme || null,
       categories: result.categories || null,
-      // The user-message count, as onTurnEnd stores it, so its new-message check holds after this path too.
+      // The user-message count, as readForName stores it, so its new-message check holds after this path too.
       messageCount: userPrompts.length,
     };
   }
@@ -1077,7 +1178,7 @@ export class InsightsEngine {
             computed++;
 
             // A new session is usually named here, by the sidebar's backfill,
-            // before its first turn ends; onTurnEnd then has nothing new to
+            // before its first turn ends; the turn end then has nothing new to
             // compute, so without this event the open sidebar never shows it.
             if (insights.context) {
               try {
@@ -1125,6 +1226,7 @@ export class InsightsEngine {
               });
               return;
             }
+            this.failedUntil.set(sessionId, Date.now() + FAILURE_BACKOFF_MS);
             this.logger.warn('Failed to compute insights for session', { traceId, sessionId, error });
           }
         })
@@ -1202,10 +1304,6 @@ export class InsightsEngine {
     return contextParts.join('\n\n');
   }
 
-  // In-flight dedup for backfillMissing — prevents duplicate API calls when
-  // the list endpoint is hit concurrently.
-  private backfillInFlight = new Set<string>();
-
   /**
    * Failure memory for backfillMissing: conversationId -> epoch ms before
    * which we will not attempt another mission compute.
@@ -1249,14 +1347,15 @@ export class InsightsEngine {
         this.backfillCooldownUntil.delete(id);
         return false;
       }
-      if (this.backfillInFlight.has(`mission:${id}`)) return false;
+      if (this.namingInFlight.has(id)) return false;
+      if ((this.failedUntil.get(id) ?? 0) > now) return false;
       const cooldownUntil = this.backfillCooldownUntil.get(id);
       if (cooldownUntil !== undefined && cooldownUntil > now) return false;
       return true;
     });
 
     if (missingMissionIds.length > 0) {
-      for (const id of missingMissionIds) this.backfillInFlight.add(`mission:${id}`);
+      for (const id of missingMissionIds) this.namingInFlight.add(id);
       this.recomputeStaleInsights(missingMissionIds, 2)
         .then(() => this.recordBackfillOutcome(missingMissionIds))
         .catch((err: unknown) => {
@@ -1267,7 +1366,7 @@ export class InsightsEngine {
           this.startBackfillCooldown(missingMissionIds);
         })
         .finally(() => {
-          for (const id of missingMissionIds) this.backfillInFlight.delete(`mission:${id}`);
+          for (const id of missingMissionIds) this.endNaming(id);
         });
     }
 

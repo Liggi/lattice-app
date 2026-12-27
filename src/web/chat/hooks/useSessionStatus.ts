@@ -4,6 +4,7 @@ import { api } from '../services/api';
 import { useActivityStream, useActivityStreamSubscription } from '../contexts/ActivityStreamContext';
 import type { NeedsYouItem, PendingWork, RunFailure } from '../types';
 import type { Provider } from '@/types/unified-messages';
+import type { ProjectProgressSignal } from '@/types/project-progress';
 
 export interface SessionStatusInfo {
   status: 'ongoing' | 'idle' | 'completed' | 'pending';
@@ -33,8 +34,12 @@ export interface SessionStatusInfo {
   workerTasks?: Record<string, string> | null;
   /** On a coordinator: what each of its workers declared it is waiting on, while it still is. */
   workerWaits?: Record<string, string> | null;
+  /** On a coordinator: runtime-grounded at-a-glance progress signal. */
+  projectProgress?: ProjectProgressSignal | null;
   /** When a scheduled wake-up fires, epoch ms. */
   wakeAt?: number | null;
+  /** What the running turn is waiting on (event-log derived). */
+  turnWait?: string | null;
   /** Context size now; null when it is not known. Optional: older servers omit it. */
   contextTokens?: number | null;
   /** The context size at which the session is compacted. */
@@ -76,7 +81,9 @@ export function useSessionStatus(conversationId: string | undefined): {
   providerSessionId: SessionStatusInfo['providerSessionId'];
   transitionReason: SessionStatusInfo['transitionReason'];
   pendingWork: SessionStatusInfo['pendingWork'];
+  turnWait: string | null;
   compacting: boolean;
+  projectProgress: ProjectProgressSignal | null;
   lastTurnUsage: SessionStatusInfo['lastTurnUsage'];
   isOngoing: boolean;
   isIdle: boolean;
@@ -100,7 +107,9 @@ export function useSessionStatus(conversationId: string | undefined): {
         return COMPLETED_STATUS;
       }
 
-      const response = await api.getSessionsStatus([normalizedConversationId]);
+      // Fresh: a push is often what asked, and the short response cache can
+      // still hold the answer from just before it.
+      const response = await api.getSessionsStatus([normalizedConversationId], { fresh: true });
       const result = response.sessions[normalizedConversationId] ?? COMPLETED_STATUS;
       // eslint-disable-next-line no-console
       console.debug(`[status:query] ${normalizedConversationId.slice(0, 12)} fetched=${result.status} sid=${result.streamingId?.slice(0, 8) ?? '-'}`);
@@ -108,8 +117,9 @@ export function useSessionStatus(conversationId: string | undefined): {
     },
     enabled,
     // With the activity stream connected, session transitions arrive as push
-    // events (invalidated below) and the bulk poll in ConversationsContext
-    // write-throughs into this cache — the interval is only a safety net.
+    // events (invalidated below) — the interval is only a safety net. The bulk
+    // poll in ConversationsContext also writes through into this cache, but
+    // only for sessions in the loaded list: not an archived or an older one.
     // Without the stream, fall back to the old 5s poll.
     refetchInterval: enabled ? (isConnected ? 60_000 : 5_000) : false,
     refetchIntervalInBackground: false,
@@ -127,7 +137,8 @@ export function useSessionStatus(conversationId: string | undefined): {
 
     if (payload.sessionId !== normalizedConversationId) return;
 
-    if (payload.type === 'session-started' || payload.type === 'session-ended' || payload.type === 'session-idle') {
+    if (payload.type === 'session-started' || payload.type === 'session-ended' || payload.type === 'session-idle'
+      || payload.type === 'session-status-changed') {
       void queryClient.invalidateQueries({ queryKey: sessionStatusKeys.one(normalizedConversationId) });
     }
   });
@@ -180,7 +191,9 @@ export function useSessionStatus(conversationId: string | undefined): {
     providerSessionId: query.data?.providerSessionId ?? null,
     transitionReason: query.data?.transitionReason ?? null,
     pendingWork: query.data?.pendingWork ?? null,
+    turnWait: query.data?.turnWait ?? null,
     compacting: query.data?.compacting ?? false,
+    projectProgress: query.data?.projectProgress ?? null,
     lastTurnUsage: query.data?.lastTurnUsage ?? null,
     isOngoing: query.data?.status === 'ongoing',
     isIdle: query.data?.status === 'idle',

@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useSyncExternalStore } from 'react';
-import type { LargeTextFileUpload } from '../components/Composer/types.js';
+import type { LargeTextFileUpload, RecordingFormat } from '../components/Composer/types.js';
 
 // ── Supported file types ──
 
@@ -55,6 +55,8 @@ export interface Attachment {
   base64: string | null;
   textContent: string | null;
   uploadId?: string;
+  /** Set for an audio or video recording, which is always uploaded. */
+  recording?: RecordingFormat;
   status: 'pending' | 'processing' | 'ready' | 'error';
   error?: string;
   size: number;
@@ -89,6 +91,8 @@ function getAttachmentType(file: File): 'image' | 'document' | 'text' | null {
   if (TEXT_TYPES.includes(mimeType)) return 'text';
   return null;
 }
+
+const hasExtension = (name: string, { extension }: RecordingFormat) => name.toLowerCase().endsWith(`.${extension}`);
 
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -219,9 +223,21 @@ export function useAttachments(largeTextFiles?: LargeTextFileUpload, draftKey?: 
       const errors: string[] = [];
 
       for (const file of fileArray) {
-        const type = getAttachmentType(file);
+        // A recording is a file reference in a text block, never inline text or a PDF.
+        const formats = largeTextFiles?.recordings ?? [];
+        const recording = formats.find((format) => hasExtension(file.name, format))
+          ?? formats.find((format) => format.mimeTypes.includes(file.type));
+        const type = recording ? 'text' : getAttachmentType(file);
+        if (!type && formats.length > 0 && /^(audio|video)\//.test(file.type)) {
+          errors.push(`${file.name}: Unsupported recording (${file.type}); use ${formats.map((format) => format.extension.toUpperCase()).join(', ')}`);
+          continue;
+        }
         if (!type) {
           errors.push(`${file.name}: Unsupported file type (${file.type || 'unknown'})`);
+          continue;
+        }
+        if (recording && file.size === 0) {
+          errors.push(`${file.name}: The file is empty`);
           continue;
         }
         const maxSize = type === 'text' && largeTextFiles ? largeTextFiles.maxBytes : MAX_FILE_SIZE;
@@ -233,7 +249,8 @@ export function useAttachments(largeTextFiles?: LargeTextFileUpload, draftKey?: 
         newAttachments.push({
           id: generateId(),
           file,
-          name: file.name,
+          name: recording && !hasExtension(file.name, recording) ? `${file.name}.${recording.extension}` : file.name,
+          recording,
           type,
           mimeType: file.type,
           base64: null,
@@ -253,7 +270,9 @@ export function useAttachments(largeTextFiles?: LargeTextFileUpload, draftKey?: 
           prev.map((a) => (a.id === attachment.id ? { ...a, status: 'processing' as const } : a)),
         );
 
-        const uploadLarge = attachment.type === 'text' && largeTextFiles && attachment.size > largeTextFiles.overBytes
+        const uploadLarge = attachment.type === 'text' && largeTextFiles && (
+          attachment.size > largeTextFiles.overBytes || attachment.recording
+        )
           ? largeTextFiles
           : null;
         const processFile: Promise<{ base64: string | null; textContent: string | null; mimeType: string; uploadId?: string }> =

@@ -32,6 +32,12 @@ describe('names over the Home landscape', () => {
     expect(layOutLabels([inbox], { ...phone, from: 600 })[0].cut).toBe(false);
   });
 
+  it('lowers a label in view until it clears a button over the picture', () => {
+    const [spot] = layOutLabels([label('inbox', 640, 40)], phone, [{ left: 278, top: 0, right: 400, bottom: 60 }]);
+    expect(spot).toMatchObject({ cut: false, down: 24 });
+    expect(layOutLabels([label('inbox', 640, 70)], phone, [{ left: 278, top: 0, right: 400, bottom: 60 }])[0].down).toBe(0);
+  });
+
   it('leaves the menu button clear', () => {
     const [spot] = layOutLabels([label('today', 200, 20)], phone, [{ left: 0, top: 0, right: 60, bottom: 60 }]);
     expect(spot.edgeTop).toBe(70);

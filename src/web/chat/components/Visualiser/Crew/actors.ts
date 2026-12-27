@@ -49,6 +49,8 @@ export interface Act { kind: 'lamp' | 'radio' | 'walkLamp' | 'look' | 'host' | '
 /** Someone as they are drawn in one frame. `id` is who they are, and `place` where they are: -1 on the way from one to another. */
 export interface Part extends Person {
   id: number;
+  /** Their card is open. */
+  marked?: boolean;
   /** How far they are through putting away what they had in hand, from 0 to 1. */
   stowing?: number;
   /** The spots of their own that they are going to or have come from, which are in front of all that is there. */

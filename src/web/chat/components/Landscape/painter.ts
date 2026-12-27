@@ -1,11 +1,12 @@
 import type { Sky, Totals } from './art/types';
 import { isHome, type FromPainter, type SceneEnv, type SceneName, type ToPainter } from './scene';
 
-type Heard = (message: FromPainter | { type: 'failed' }) => void;
+type Heard = (message: Exclude<FromPainter, { type: 'gone' }> | { type: 'failed' }) => void;
 
 /** A view's canvas while a page shows it. */
 interface Hanging {
-  canvas: HTMLCanvasElement;
+  /** It is another once the painter has had to start again. */
+  readonly canvas: HTMLCanvasElement;
   update: (env: SceneEnv, awake: boolean) => void;
   point: (at: [x: number, y: number] | null) => void;
   pick: (at: [x: number, y: number]) => void;
@@ -17,6 +18,9 @@ interface Kept {
   canvas: HTMLCanvasElement;
   /** What it was last drawn for. */
   env: SceneEnv | null;
+  awake: boolean;
+  /** What takes the canvas's place as soon as it has its picture. */
+  next?: HTMLCanvasElement;
   /** The page showing it now. */
   shownBy: Heard | null;
 }
@@ -39,8 +43,19 @@ function getPainter(name: Painter): Worker {
   const painter = new Worker(new URL('./landscape.worker.ts', import.meta.url), { type: 'module' });
   painters.set(name, painter);
   painter.onmessage = ({ data }: MessageEvent<FromPainter>) => {
+    // One that has been replaced may still have been heard from.
+    if (painters.get(name) !== painter) return;
+    if (data.type === 'gone') {
+      painter.terminate();
+      painters.delete(name);
+      for (const [scene, it] of kept) if (painterOf(scene) === name) again(scene, it);
+      return;
+    }
     const it = kept.get(data.scene);
-    if (data.type === 'drawn') it?.canvas.classList.replace('opacity-0', 'opacity-100');
+    if (data.type === 'drawn' && it) {
+      if (it.next) replace(it, it.next);
+      else it.canvas.classList.replace('opacity-0', 'opacity-100');
+    }
     it?.shownBy?.(data);
   };
   painter.onerror = (event) => {
@@ -50,18 +65,42 @@ function getPainter(name: Painter): Worker {
   return painter;
 }
 
+/** Has a new painter draw it as it was. The last picture stays up until there is another. */
+function again(scene: SceneName, it: Kept): void {
+  it.next = newCanvas(scene);
+  if (!it.env) return;
+  if (it.shownBy) send({ type: 'update', scene, env: it.env, awake: it.awake });
+  else settle(scene, it, it.env);
+}
+
+function replace(it: Kept, next: HTMLCanvasElement): void {
+  // It reaches the page a frame after the painter has finished it.
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (it.next !== next) return;
+    next.style.transition = it.canvas.style.transition;
+    next.classList.replace('opacity-0', 'opacity-100');
+    it.canvas.replaceWith(next);
+    it.canvas = next;
+    it.next = undefined;
+  }));
+}
+
+function newCanvas(scene: SceneName): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  // A picture kept from a visit at another size is cropped, never stretched, until it is drawn again.
+  canvas.className = 'block h-full w-full object-cover opacity-0 transition-opacity duration-200 motion-reduce:transition-none';
+  const offscreen = canvas.transferControlToOffscreen();
+  send({ type: 'hang', scene, canvas: offscreen }, [offscreen]);
+  return canvas;
+}
+
 /** Null in a browser that can't draw away from the page (Safari before 16.4). */
 function canvasFor(scene: SceneName): Kept | null {
   const known = kept.get(scene);
   if (known) return known;
   if (typeof Worker === 'undefined' || !('transferControlToOffscreen' in HTMLCanvasElement.prototype)) return null;
-  const canvas = document.createElement('canvas');
-  // A picture kept from a visit at another size is cropped, never stretched, until it is drawn again.
-  canvas.className = 'block h-full w-full object-cover opacity-0 transition-opacity duration-200 motion-reduce:transition-none';
-  const offscreen = canvas.transferControlToOffscreen();
-  const it: Kept = { canvas, env: null, shownBy: null };
+  const it: Kept = { canvas: newCanvas(scene), env: null, awake: false, shownBy: null };
   kept.set(scene, it);
-  send({ type: 'hang', scene, canvas: offscreen }, [offscreen]);
   return it;
 }
 
@@ -75,9 +114,10 @@ export function hang(scene: SceneName, heard: Heard): Hanging | null {
   if (!it) return null;
   it.shownBy = heard;
   return {
-    canvas: it.canvas,
+    get canvas() { return it.canvas; },
     update: (env, awake) => {
       it.env = env;
+      it.awake = awake;
       send({ type: 'update', scene, env, awake });
     },
     point: (at) => send({ type: 'point', scene, at }),

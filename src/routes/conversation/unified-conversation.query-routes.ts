@@ -22,7 +22,7 @@ import type { InsightsEngine } from '@/services/insights/insights-engine.js';
 import { mapUnifiedMessageToConversationMessage } from '@/services/sessions/unified-message-mapper.js';
 import { thumbnailImageBlocks } from '@/services/sessions/message-truncation.js';
 import { createLogger } from '@/services/infrastructure/logger.js';
-import { readWorkerHistory, readWorkerStates, workerReportTimes } from '@/services/sessions/worker-events.js';
+import { latestWorkerEventSeqs, readWorkerHistory, readWorkerStates, workerReportTimes } from '@/services/sessions/worker-events.js';
 import { latestWorkerItemReached, retryInbox, unreadInboxSummaries } from '@/services/sessions/session-inbox.js';
 import { autoCompactThresholdTokens, conversationContextTokens } from '@/services/sessions/context-compaction.js';
 import type { ProjectStateResponse, WorkerCardState, WorkersResponse } from '@/types/worker-events.js';
@@ -32,19 +32,22 @@ import { profileRoster } from '@/services/sessions/coordinator-profile-roster.js
 import { readMessageStretch } from '@/services/sessions/message-stretches.js';
 import { readWorkerActivity, watchPanel } from '@/services/sessions/worker-activity.js';
 import { noteWorkerWaits, readWaitPhrases } from '@/services/sessions/worker-wait-phrase.js';
+import { readTurnWait } from '@/services/sessions/turn-wait.js';
 import { placesOf } from '@/services/sessions/project-places.js';
 import { peopleHere } from '@/services/sessions/character-book.js';
 import { characterOf } from '@/services/sessions/characters.js';
 import { promote } from '@/services/sessions/promotion.js';
 import { placeInScenes } from '@/services/sessions/worker-stations.js';
 import { readWorkerRuntime } from '@/services/sessions/worker-runtime.js';
-import { archiveFinishedWorkers } from '@/services/sessions/worker-auto-archive.js';
+import { archiveFinishedWorkers, isSettled } from '@/services/sessions/worker-auto-archive.js';
 import { appendProjectNote, readProjectState } from '@/services/sessions/project-state.js';
-import { decisionsIn } from '@/services/sessions/open-decision.js';
-import { isOpenDecision } from '@/types/decisions.js';
-import { isDealtWith, PROGRESS_GONE, ProgressError, type ReporterFacts } from '@/services/sessions/job-progress.js';
+import { decisionsIn, listDecisions } from '@/services/sessions/open-decision.js';
+import { needsAnswer } from '@/types/decisions.js';
+import { followProjectNote, putAwayByUser } from '@/services/sessions/decisions.js';
+import { isDealtWith, PROGRESS_GONE, ProgressError, readFinish, type ReporterFacts } from '@/services/sessions/job-progress.js';
 import { omitLocalPidWatchers } from '@/services/sessions/job-orientation.js';
 import { jobWatch } from '@/services/sessions/job-watch.js';
+import { scheduleFinishedJobReconcile } from '@/services/sessions/project-reconciler.js';
 import { shippingWatch } from '@/services/sessions/shipping-watch.js';
 import { isUsersMove } from '@/types/state-of-play.js';
 import { backfillProjectName } from '@/services/sessions/project-name.js';
@@ -199,9 +202,9 @@ export interface UnifiedConversationQueryRoutesContext {
 /** The longest summary a thread that needs the user may carry: one line in the panel's detail. */
 const NEEDS_YOU_SUMMARY_MAX = 160;
 /** The refusal a coordinator still passing `session note --ask` reads. */
-const ASK_RETIRED = '--ask is retired: a question to the user now goes on a card, the only way into their Inbox. '
+const ASK_RETIRED = '--ask is retired: ask ordinary questions in chat. For decisions that need tracking, use an Inbox card. '
   + 'Post it with `lattice ask "<question>" --session <your conv> --thread <id> --kind <go-ahead|decision|review|access|info> --context "<what it is about>"`, '
-  + 'adding 2-4 `--option "<label>" --because "<what it sets in motion>"` (none for an open-ended --kind info or --kind access), '
+  + 'adding 2-4 `--option "<label>" --because "<what it sets in motion>"`, '
   + 'and `--image` for anything visual or `--draft` for wording to approve. '
   + 'Then hand the thread over without --ask: `session note --thread <id> --owner user --waiting-on decision:"…"`.';
 /** The longest short name a thread may carry: a few words beside its label in the panel. */
@@ -502,7 +505,11 @@ export function registerUnifiedConversationQueryRoutes(
     // instruction has not landed. One grouped query answers for the whole
     // roster, which a per-worker check cannot do at forty workers.
     const unread = unreadInboxSummaries(states.map((state) => state.worker), conversationId);
-    const waitPhrases = readWaitPhrases(conversationId, new Map(states.flatMap((state) => (state.waitingOn ? [[state.worker, state.waitingOn] as const] : []))));
+    const turnWaits = new Map(states.map((state) => [state.worker, runtimes.get(state.worker) === 'working' ? readTurnWait(state.worker) : null]));
+    const waitPhrases = readWaitPhrases(conversationId, new Map(states.flatMap((state) => {
+      const wait = turnWaits.get(state.worker) ?? state.waitingOn;
+      return wait ? [[state.worker, wait] as const] : [];
+    })));
     // Which profile role each worker fills, so the panel can tell a chief of
     // staff or a Fable worker from the usual ones (coordinator-profile-roster.ts).
     const coordinator = conversationService.getConversation(conversationId)?.coordinator;
@@ -527,6 +534,7 @@ export function registerUnifiedConversationQueryRoutes(
       // An idle worker with something in its inbox is about to run again, so
       // the card can say that rather than calling it stopped.
       queued: unread.has(state.worker),
+      turnWait: turnWaits.get(state.worker) ?? null,
       // Between turns, what it armed and is still running: its own subagents
       // mean it is working, a background command or wake-up that it is
       // waiting. Only an idle process can hold any, so only those are read.
@@ -544,9 +552,19 @@ export function registerUnifiedConversationQueryRoutes(
       waitPhrase: waitPhrases.get(state.worker) ?? null,
       ...(roles.has(state.worker) ? { role: roles.get(state.worker) } : {}),
     }));
+    const project = coordinator ? readProjectState(conversationId) : null;
+    if (project) {
+      const latestEventSeqs = latestWorkerEventSeqs(conversationId);
+      for (const worker of workers) {
+        worker.settled = isSettled(worker, {
+          archived: worker.archived,
+          live: (worker.runtime !== 'exited' && worker.runtime !== 'idle') || worker.queued === true || Boolean(worker.pendingWork),
+          latestEventSeq: latestEventSeqs.get(worker.worker) ?? null,
+        }, project);
+      }
+    }
     const stations = placeInScenes(conversationId, workers);
     for (const worker of workers) worker.station = stations.get(worker.worker) ?? null;
-    const project = coordinator ? readProjectState(conversationId) : null;
     // Names for the sessions that have written to this one, so a message from
     // another session says who sent it rather than showing its id. Served
     // here because the panel already refetches this on every worker event and
@@ -563,7 +581,7 @@ export function registerUnifiedConversationQueryRoutes(
       // Names for the other sessions the wait lines mention by id, so a wait
       // on one never shows its raw id.
       references: sessionReferences(
-        workers.flatMap((worker) => [worker.waitingOn, worker.waitPhrase].filter((text): text is string => Boolean(text))),
+        workers.flatMap((worker) => [worker.turnWait, worker.waitingOn, worker.waitPhrase].filter((text): text is string => Boolean(text))),
         new Set([conversationId, ...workers.map((worker) => worker.worker)]),
         conversationId,
       ),
@@ -616,7 +634,7 @@ export function registerUnifiedConversationQueryRoutes(
     // failed, get a name the first time their panel asks for state. Guarded
     // against repeats inside; this route is refetched on every worker event.
     void backfillProjectName(conversationId, state.outcome);
-    res.json({ ...state, unread: Object.fromEntries(unreadInboxSummaries(carrying, conversationId)) } satisfies ProjectStateResponse);
+    res.json({ ...state, unread: Object.fromEntries(unreadInboxSummaries(carrying, conversationId)), questions: listDecisions(conversationId) } satisfies ProjectStateResponse);
   }));
 
   // ==========================================================================
@@ -665,9 +683,12 @@ export function registerUnifiedConversationQueryRoutes(
         pid: number('pid'),
         pgid: number('pgid'),
         managed: flag('managed'),
+        wrapperPid: number('wrapperPid'),
         runCommand: text('runCommand'),
         each: number('each'),
         waiting: text('waiting'),
+        service: flag('service'),
+        background: text('background'),
       });
       res.json(started);
     } catch (err) {
@@ -686,6 +707,18 @@ export function registerUnifiedConversationQueryRoutes(
     const num = (key: string) => (typeof body[key] === 'number' && Number.isFinite(body[key] as number) ? body[key] as number : undefined);
     const text = (key: string) => (typeof body[key] === 'string' ? body[key] as string : undefined);
     const logTail = Array.isArray(body.logTail) ? body.logTail.filter((line): line is string => typeof line === 'string') : undefined;
+    if (body.service === true) {
+      try {
+        res.json({ job: jobs.markService(conversationId, label) });
+      } catch (err) {
+        if (err instanceof ProgressError) {
+          res.status(400).json({ error: err.message });
+          return;
+        }
+        throw err;
+      }
+      return;
+    }
     // A title on its own renames how Jobs shows the job and touches nothing else.
     const title = text('title');
     const progressKeys = ['done', 'total', 'skipped', 'failedCount', 'failed', 'stage', 'message', 'waiting', 'logTail', 'outputAt'];
@@ -712,21 +745,10 @@ export function registerUnifiedConversationQueryRoutes(
     if (!knownConversation(conversationId, res)) return;
     const body = (req.body ?? {}) as Record<string, unknown>;
     const label = typeof body.label === 'string' ? body.label : '';
-    const exitCode = typeof body.exitCode === 'number' && Number.isFinite(body.exitCode) ? Math.trunc(body.exitCode) : 1;
-    const num = (key: string) => (typeof body[key] === 'number' && Number.isFinite(body[key] as number) ? body[key] as number : undefined);
-    const text = (key: string) => (typeof body[key] === 'string' ? body[key] as string : undefined);
-    const logTail = Array.isArray(body.logTail) ? body.logTail.filter((line): line is string => typeof line === 'string') : undefined;
-    const job = jobs.finish(conversationId, label, {
-      exitCode,
-      done: num('done'),
-      total: num('total'),
-      skipped: num('skipped'),
-      failedCount: num('failedCount') ?? num('failed'),
-      stage: text('stage'),
-      message: text('message'),
-      logTail,
-      reason: text('reason'),
-    });
+    const job = jobs.finish(conversationId, label, readFinish(body));
+    if (job?.finishedAt !== undefined) {
+      scheduleFinishedJobReconcile(conversationId);
+    }
     res.json({ job });
   });
   router.post('/:conversationId/jobs/stop', (req: RequestWithRequestId, res) => {
@@ -754,7 +776,7 @@ export function registerUnifiedConversationQueryRoutes(
     // been dealt with (thread 36545), read from the same record `session
     // state` lists as waiting on a disposition.
     const workers = readWorkerStates(conversationId).map((state) => state.worker);
-    const listed = omitLocalPidWatchers(jobs.forSessions([conversationId, ...workers]));
+    const listed = omitLocalPidWatchers(jobs.forSessions([conversationId, ...workers])).filter((job) => !job.service);
     if (listed.every((job) => !job.finishedAt && !job.stopped)) {
       res.json({ jobs: listed });
       return;
@@ -883,10 +905,10 @@ export function registerUnifiedConversationQueryRoutes(
       return;
     }
     const { target, text } = (req.body ?? {}) as { target?: ReplyTarget; text?: unknown };
-    const valid = target && ((target.kind === 'answer' || target.kind === 'dismiss') ? typeof target.decision === 'string'
+    const valid = target && ((target.kind === 'answer' || target.kind === 'dismiss' || target.kind === 'changes') ? typeof target.decision === 'string'
       : target.kind === 'thread' && Number.isInteger(target.thread));
     if (!valid) {
-      res.status(400).json({ error: 'target is { kind: answer | dismiss, decision } or { kind: thread, thread }' });
+      res.status(400).json({ error: 'target is { kind: answer | dismiss | changes, decision } or { kind: thread, thread }' });
       return;
     }
     if (target.kind === 'thread' && !conversation.coordinator) {
@@ -911,7 +933,7 @@ export function registerUnifiedConversationQueryRoutes(
       return;
     }
     try {
-      undoReply(req.params.conversationId, req.params.id);
+      await undoReply(req.params.conversationId, req.params.id);
       res.json({ ok: true });
     } catch (err) {
       if (!(err instanceof HeldReplyError)) throw err;
@@ -1058,12 +1080,21 @@ export function registerUnifiedConversationQueryRoutes(
         res.status(400).json({ error: `thread ${target.seq} is not parked` });
         return;
       }
+      const putAway = kind === 'unpark' && isUsersMove(target) ? putAwayByUser(conversationId, target.seq) : null;
+      if (putAway) {
+        res.status(409).json({
+          error: `thread [${target.seq}] waits on the user for "${putAway.question}", which they put away; only they can bring it back. `
+            + `If the work can go on without it, take the thread back first: session note --thread ${target.seq} --owner you --next "…" --ready, then unpark it.`,
+        });
+        return;
+      }
       const seq = appendProjectNote(conversationId, { kind, text, by: body.by === 'user' ? 'user' : 'coordinator', ref: body.ref });
       if (seq === null) {
         res.status(503).json({ error: 'Note not recorded' });
         return;
       }
-      res.json({ seq, state: readProjectState(conversationId) });
+      const cards = followProjectNote(conversationId, { kind, text, ref: body.ref });
+      res.json({ seq, state: readProjectState(conversationId), cards });
       return;
     }
 
@@ -1077,7 +1108,8 @@ export function registerUnifiedConversationQueryRoutes(
         res.status(503).json({ error: 'Note not recorded' });
         return;
       }
-      res.json({ seq, state: readProjectState(conversationId) });
+      const cards = followProjectNote(conversationId, { kind, text, supersedes });
+      res.json({ seq, state: readProjectState(conversationId), cards });
       return;
     }
 
@@ -1258,13 +1290,14 @@ export function registerUnifiedConversationQueryRoutes(
           return;
         }
         // A card asked earlier in this turn counts, though it shows only once the turn ends.
-        const card = [...decisionsIn(conversationId).values()].find(isOpenDecision);
-        if (card?.asked.thread !== thread.seq) {
+        const cards = [...decisionsIn(conversationId).values()].filter(needsAnswer);
+        if (!cards.some((card) => card.asked.thread === thread.seq)) {
+          const others = cards.map((card) => (card.asked.thread !== undefined ? `thread [${card.asked.thread}]` : 'no thread'));
           res.status(400).json({
             error: `thread [${thread.seq}] would wait on the user's decision with no open question card about it`
-              + (card ? ` (the open card is about ${card.asked.thread !== undefined ? `thread [${card.asked.thread}]` : 'no thread'})` : '')
+              + (others.length > 0 ? ` (the open ${others.length === 1 ? 'card is' : 'cards are'} about ${others.join(', ')})` : '')
               + `. Post \`lattice ask --thread ${thread.seq}\` first (--kind, --context, and --option, --image or --draft as the question needs), then make this update. `
-              + 'If the user wrote to you while an earlier card was open, their message settled it: ask again, mockups, draft and options included.',
+              + 'If an earlier card has closed and the question still stands, ask again, mockups, draft and options included.',
           });
           return;
         }
@@ -1309,7 +1342,9 @@ export function registerUnifiedConversationQueryRoutes(
     // Dealing with a report or closing a thread is what finishes a worker, so
     // this is when the finished ones are archived. See worker-auto-archive.ts.
     const archivedWorkers = archiveFinishedWorkers(conversationId);
-    res.json({ seq, state: readProjectState(conversationId), archivedWorkers });
+    // A question resting on what this note changed is not asked as it stood.
+    const cards = followProjectNote(conversationId, data);
+    res.json({ seq, state: readProjectState(conversationId), archivedWorkers, cards });
   }));
 
   // ==========================================================================
@@ -1361,6 +1396,7 @@ export function registerUnifiedConversationQueryRoutes(
     conversationId: string,
     pageLimit: number | undefined,
     beforeCursor: string | undefined,
+    withMessages: boolean,
     traceId: string | undefined,
     assertConnected: () => void,
   ): Promise<ConversationDetailsResponse> {
@@ -1426,7 +1462,10 @@ export function registerUnifiedConversationQueryRoutes(
 
     mark('store_key_check');
 
-    if (canServeFromTail) {
+    if (!withMessages) {
+      // The chat takes its messages from the harness stream and wants only the
+      // metadata here, so the history is not read at all.
+    } else if (canServeFromTail) {
       const tail = readMessagesTail(conversationId, pageLimit || DEFAULT_DETAILS_PAGE_SIZE);
       responseMessages = tail.messages.map((message) =>
         mapUnifiedMessageToConversationMessage(message, conversationId)
@@ -1531,14 +1570,17 @@ export function registerUnifiedConversationQueryRoutes(
       status,
       streamingId: activeStreamingId,
       sessionInfo: mergedSessionInfo,
-      totalMessages,
-      hasMore,
-      oldestMessageId,
-      deduplication: {
-        storesMerged: 1,
-        duplicateMessagesDropped,
-        uniqueMessages: totalMessages,
-      },
+      // Left out rather than sent as zero when the messages were not read.
+      ...(withMessages ? {
+        totalMessages,
+        hasMore,
+        oldestMessageId,
+        deduplication: {
+          storesMerged: 1,
+          duplicateMessagesDropped,
+          uniqueMessages: totalMessages,
+        },
+      } : {}),
       mcpServers,
       branchPointMessageId,
       coordinator: conversation.coordinator,
@@ -1585,6 +1627,8 @@ export function registerUnifiedConversationQueryRoutes(
     const beforeCursor = typeof req.query.before === 'string' && req.query.before.trim().length > 0
       ? req.query.before
       : undefined;
+    // `?messages=none`: everything but the messages.
+    const withMessages = req.query.messages !== 'none';
     const traceId = typeof req.headers['x-trace-id'] === 'string'
       ? req.headers['x-trace-id']
       : undefined;
@@ -1603,7 +1647,7 @@ export function registerUnifiedConversationQueryRoutes(
     };
 
     // Fix 3: Request coalescing — concurrent identical requests share one execution.
-    const coalesceKey = `${conversationId}:${pageLimit ?? ''}:${beforeCursor ?? ''}`;
+    const coalesceKey = `${conversationId}:${pageLimit ?? ''}:${beforeCursor ?? ''}:${withMessages}`;
     const inflight = inflightDetails.get(coalesceKey);
     if (inflight) {
       logger.debug('[CONV] Coalescing detail request', { conversationId, coalesceKey });
@@ -1619,7 +1663,7 @@ export function registerUnifiedConversationQueryRoutes(
     }
 
     const detailPromise = fetchConversationDetails(
-      conversationId, pageLimit, beforeCursor, traceId, assertConnected,
+      conversationId, pageLimit, beforeCursor, withMessages, traceId, assertConnected,
     );
     inflightDetails.set(coalesceKey, detailPromise);
 

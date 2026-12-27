@@ -19,6 +19,7 @@ import type { SessionEvent } from '@liggi/agent-ui-harness/protocol';
 import { getEvents } from '../../session-history/repository.js';
 import type { WorkerCardState } from '../../types/worker-events.js';
 import { stepActivity, type Activity } from '../../utils/work-activity.js';
+import { blocksOf, meantBy, type Gestured } from '../../utils/work-gestures.js';
 import { follow, PLACES, seat, shown, type Post, type Station, type Step } from '../../utils/worker-stations.js';
 import { DatabaseProvider } from '../infrastructure/database-provider.js';
 import { createLogger } from '../infrastructure/logger.js';
@@ -86,6 +87,25 @@ function catchUp(posts: readonly Post[], now: number): { posts: Post[]; next: nu
   return follow(read, steps.sort((a, b) => a.at - b.at), now);
 }
 
+/**
+ * What each worker was last seen doing with its hands. Only which it was and
+ * when is kept, and only here: an open page shows it once, and there is nothing to catch up on.
+ */
+const gestures = new Map<string, Gestured>();
+/** The projects with one to tell their pages of, by who did it last. */
+const untold = new Map<string, string>();
+
+/** What an event shows a session doing, if anything. */
+function gestureIn(event: SessionEvent): Gestured | undefined {
+  const { timestamp } = event;
+  let found: Gestured | undefined;
+  for (const block of blocksOf(event)) {
+    const kind = block.type === 'tool_use' ? meantBy(block.name ?? '', block.input) : undefined;
+    if (kind) found = { kind, at: timestamp };
+  }
+  return found;
+}
+
 const timers = new Map<string, { timer: ReturnType<typeof setTimeout>; at: number }>();
 /** Looks again at `at`, or sooner if that was already meant to happen. */
 function lookAgain(coordinator: string, at: number): void {
@@ -108,8 +128,9 @@ function advance(coordinator: string): void {
   const before = readPosts(coordinator), { posts, next } = catchUp(before, Date.now());
   writePosts(coordinator, posts);
   if (next !== null) lookAgain(coordinator, next);
-  const changed = posts.find((post, i) => post.place !== before[i].place || post.doing !== before[i].doing);
-  if (changed) getWorkerActivityService().emit('changed', { coordinator, worker: changed.worker });
+  const changed = posts.find((post, i) => post.place !== before[i].place || post.doing !== before[i].doing)?.worker ?? untold.get(coordinator);
+  untold.delete(coordinator);
+  if (changed) getWorkerActivityService().emit('changed', { coordinator, worker: changed });
 }
 
 /** The look that makes somebody known from before the same person here, whose crew is turned round by their project's own amount. Nobody has the coordinator's. */
@@ -127,7 +148,7 @@ export function placeInScenes(coordinator: string, workers: readonly WorkerCardS
   const { posts, next } = catchUp(seat(before, here), now);
   if (JSON.stringify(posts) !== JSON.stringify(before)) writePosts(coordinator, posts);
   if (next !== null) lookAgain(coordinator, next);
-  return new Map(posts.filter((post) => post.here).map(({ worker, look, place, doing }) => [worker, { look, place, doing }]));
+  return new Map(posts.filter((post) => post.here).map(({ worker, look, place, doing }) => [worker, { look, place, doing, gesture: gestures.get(worker) }]));
 }
 
 /**
@@ -150,9 +171,15 @@ export function lookOf(coordinator: string, worker: string, take: boolean): numb
 export function noteWorkerStep(event: SessionEvent): void {
   if (!(STEP_TYPES as readonly string[]).includes(event.type)) return;
   try {
-    if (stepsIn(event).length === 0) return;
+    const gesture = gestureIn(event);
+    if (!gesture && stepsIn(event).length === 0) return;
     const row = db().prepare('SELECT coordinator FROM worker_stations WHERE worker = ? AND here = 1').get(event.sessionId) as { coordinator: string } | undefined;
-    if (row) lookAgain(row.coordinator, Date.now() + TOGETHER_MS);
+    if (!row) return;
+    if (gesture) {
+      gestures.set(event.sessionId, gesture);
+      untold.set(row.coordinator, event.sessionId);
+    }
+    lookAgain(row.coordinator, Date.now() + TOGETHER_MS);
   } catch (err) {
     logger.debug('Worker step not noted', { worker: event.sessionId, error: err instanceof Error ? err.message : String(err) });
   }

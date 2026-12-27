@@ -153,6 +153,16 @@ export function pastedSpansFromExtra(extra: Record<string, unknown> | undefined)
   return Array.isArray(raw) ? (raw as PastedSpan[]) : []
 }
 
+/** Key under which a host names the skills an input's own authors asked for
+ *  (`string[]`) in the `extra` bag of start() or send(), when it has put text of
+ *  its own around theirs. For that turn only. */
+export const SKILL_REQUESTS_EXTRA_KEY = 'skillRequests'
+
+/** Key under which a host says where in the input a command the user typed
+ *  starts (a character count), when it has put text of its own in front, in the
+ *  `extra` bag of start(), send() or steer(). For that turn only. */
+export const COMMAND_START_EXTRA_KEY = 'commandStart'
+
 // ---- Event payloads ----
 
 export interface RunStartData {
@@ -181,6 +191,11 @@ export type RunEndReason =
    *  are listed in `lostTasks`. */
   | 'process_lost'
 
+export interface StopRequestedData {
+  /** Set when the host retires an idle process to free its memory. Absent on a Stop somebody asked for. */
+  reason?: 'idle_timeout'
+}
+
 export interface RunEndData {
   reason: RunEndReason
   code?: number | null
@@ -203,6 +218,10 @@ export interface RunErrorData {
 
 export interface ApiUsage {
   input_tokens: number
+  /**
+   * Claude's stream gives the count as the response began, far below the final
+   * one. The turn's output is on its `turn:end`; do not add these up.
+   */
   output_tokens: number
   cache_creation_input_tokens: number
   cache_read_input_tokens: number
@@ -221,20 +240,69 @@ export interface ResultData {
   blocks: ResultBlock[]
 }
 
+/**
+ * Why a turn failed, in words of our own, which can be counted and sent on where the provider's text can't.
+ * Read from the codes a provider gives, never from its text, whose wording changes.
+ */
+export const TURN_FAILURES = [
+  /** The account has used all that its plan or a spending limit allows. */
+  'usage_limit',
+  /** Too many requests, with no word that a plan's limit was reached. */
+  'rate_limit',
+  /** Not signed in, or the sign-in was refused. */
+  'sign_in',
+  /** Refused access: a missing permission, or a firewall in the way. */
+  'forbidden',
+  /** The provider won't answer until it is paid. */
+  'billing',
+  'model_unavailable',
+  /** The provider would not take the request as it was: too long, say. */
+  'invalid_request',
+  /** The model or the provider's policy declined to answer. */
+  'refusal',
+  'server_error',
+  /** The provider could not be reached, or the connection was lost. */
+  'connection',
+  /** The agent's process ended during the turn. */
+  'process_exited',
+  /** The provider gave no code, or none that says which of these it was. */
+  'unknown',
+] as const
+
+export type TurnFailure = typeof TURN_FAILURES[number]
+
+/** The value if it is one of ours, so that nothing else can pass for one. */
+export function turnFailure(value: unknown): TurnFailure {
+  return TURN_FAILURES.find((failure) => failure === value) ?? 'unknown'
+}
+
 export interface TurnError {
   /** The provider's own text for the failure, as it showed it in the thread. */
   message: string
   /** The provider's machine reason when it gives one, such as Claude's `api_error`. */
   reason?: string
+  /** Missing from turns logged before there was one. */
+  kind?: TurnFailure
+}
+
+export interface TurnUsageData {
+  /** Input neither read from nor written to the cache. The three input counts add up to the prompt. */
+  input_tokens?: number
+  output_tokens?: number
+  cache_creation_input_tokens?: number
+  cache_read_input_tokens?: number
 }
 
 export interface TurnEndData {
-  usage?: {
-    input_tokens?: number
-    output_tokens?: number
-    cache_creation_input_tokens?: number
-    cache_read_input_tokens?: number
-  }
+  /** The whole turn's usage, except from Codex, whose `usage` is its last response alone: the context size. */
+  usage?: TurnUsageData
+  /** The whole turn's usage, from a provider whose `usage` is not that. */
+  turnUsage?: TurnUsageData
+  /**
+   * Everything the provider called since its last result, by model: `usage` again, with its subagents,
+   * compactions and helper calls. Only from Claude (seen in 2.1.353, which doesn't document it).
+   */
+  usageByModel?: Record<string, TurnUsageData>
   duration?: number
   costUsd?: number
   /** The provider ended the turn on an error: a usage limit, a sign-in failure, an API error. */
@@ -266,6 +334,16 @@ export interface ContextCompactionData {
   result?: string
   /** Human-readable failure detail when the provider supplies one. */
   error?: string
+}
+
+/**
+ * The provider said it could not save all of its own copy of the session, so a
+ * process resumed from that copy may know less than this log shows. Claude says
+ * it as it exits, and doesn't say which part.
+ */
+export interface ContextUnsavedData {
+  /** The system error behind it, such as `ENOSPC`, when the provider gave one. */
+  code?: string
 }
 
 export interface InputSentData {
@@ -319,6 +397,7 @@ export const EVENT_TYPES = [
   'result',
   'turn:end',
   'context:compaction',
+  'context:unsaved',
   'input:sent',
   'task:started',
   'task:updated',

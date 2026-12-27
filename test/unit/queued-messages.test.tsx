@@ -8,8 +8,8 @@
  * whole phone viewport (2026-09-21).
  */
 
-import { afterEach, describe, expect, it } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 
 const { QueuedMessages } = await import(
   '../../src/web/chat/components/ConversationView/QueuedMessages.js'
@@ -26,7 +26,7 @@ function queued(seq: number, text: string, extra: Partial<Queued> = {}): Queued 
   } as Queued;
 }
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('QueuedMessages', () => {
   it('renders nothing when nothing is pending', () => {
@@ -69,5 +69,20 @@ describe('QueuedMessages', () => {
     const notes = screen.getAllByTestId('pending-message-delivery');
     expect(notes).toHaveLength(1);
     expect(notes[0].textContent).toContain('the session was not accepting input');
+  });
+
+  it('asks about a command that may already have run, and says when the answer did not go through', async () => {
+    const fetched = vi.fn(async () => new Response(JSON.stringify({ error: 'That command is no longer waiting' }), { status: 404 }));
+    vi.stubGlobal('fetch', fetched);
+    render(<QueuedMessages messages={[queued(1, 'first'), queued(2, '/deploy', { unsettled: 'item-2' })]} />);
+    const line = screen.getByTestId('unsettled-command');
+    expect(line.textContent).toContain('may already have run');
+    fireEvent.click(screen.getByText('Send again'));
+    await vi.waitFor(() => expect(line.textContent).toContain('no longer waiting'));
+    fireEvent.click(screen.getByText('Remove'));
+    expect(fetched.mock.calls.map(([url, init]: unknown[]) => [url, (init as RequestInit).body])).toEqual([
+      ['/api/harness/s/unsettled/item-2', '{"as":"send"}'],
+      ['/api/harness/s/unsettled/item-2', '{"as":"remove"}'],
+    ]);
   });
 });

@@ -24,7 +24,8 @@ import { iterateEventsNewestFirst } from '../../session-history/repository.js';
 import { userName } from '../user-profile.js';
 import { ConversationService } from './conversation-service.js';
 import { readWorkerStates } from './worker-events.js';
-import { SERVER_NOTE_END, SERVER_NOTE_PREFIX, type WorkerState } from '../../types/worker-events.js';
+import { ITEM_HEADER } from '../insights/human-input.js';
+import { SERVER_NOTE_END, SERVER_NOTE_PREFIX, stripContextRestore, type WorkerState } from '../../types/worker-events.js';
 
 const logger = createLogger('WorkerDrift');
 
@@ -51,22 +52,36 @@ export interface WorkerLogRow {
   seq: number;
   timestamp: number;
   type: 'input:sent' | 'turn:end' | 'content';
-  /** Start of the input text, for `input:sent`. */
+  /** The input's text, for `input:sent`. */
   text?: string;
+  /** What sent it when it was not a message, for `input:sent`. */
+  source?: string;
 }
 
+/** The note `composeInboxInput` puts in front of several messages it delivers as one. */
+const SEVERAL = /\[From the server: \d+ (?:unread )?items\b/;
+
 /**
- * Who sent an input, from the prefix the server writes on it. Null for inputs
- * that start nothing the coordinator does not know of: its dispatch, a
- * compaction and the context restored after one.
+ * Who sent an input, from the header the server writes on each message, past
+ * its own notes in front: most of a worker's messages carry one, because
+ * anything delivered into a running turn or after a compaction does. Several
+ * senders when it delivered several messages. None for inputs that start
+ * nothing the coordinator does not know of: its dispatch and a compaction.
  */
-export function inputStarter(text: string): string | null {
-  if (text.startsWith('/compact') || text.startsWith('[Context restored') || text.startsWith('Picked up from ')) return null;
-  if (text.startsWith('[From the server')) return 'a server note';
-  if (text.startsWith('[From an unidentified sender')) return 'an unidentified sender (a `session send` with no --from)';
-  const from = /^\[From ([^\s·\]]+)/.exec(text);
-  if (from) return from[1];
-  return `${userName()}, typing into it directly`;
+export function inputStarters(text: string, source?: string): string[] {
+  if (source === 'command') return [];
+  if (source === 'scheduled_wakeup') return ['a wakeup it had scheduled'];
+  const sent = stripContextRestore(text);
+  if (sent.startsWith('Picked up from ')) return [];
+  // Split only a batch: a single message can quote another's header.
+  const several = SEVERAL.test(text.slice(0, text.length - sent.length));
+  return (several ? sent.split(ITEM_HEADER) : [sent]).map((item) => {
+    if (item.startsWith('[From the server')) return 'a server note';
+    if (item.startsWith('[From an unidentified sender')) return 'an unidentified sender (a `session send` with no --from)';
+    // `[From conv-a, relaying Sam's decision · 11:53]` is from conv-a.
+    const from = /^\[(?:From|Report from worker|Question from worker) ([^·,\]\n]+)/.exec(item)?.[1].trim();
+    return from && from !== userName() ? from : `${userName()}, typing into it directly`;
+  });
 }
 
 /** Folds a worker's log after its report. Null when nothing started work the coordinator does not know about. */
@@ -79,11 +94,16 @@ export function activitySinceReport(rows: readonly WorkerLogRow[], coordinator: 
   let foreign = false;
   for (const row of rows) {
     if (row.type === 'input:sent') {
-      const starter = inputStarter(row.text ?? '');
-      if (starter === null) continue;
-      if (starter !== coordinator) {
+      const senders = inputStarters(row.text ?? '', row.source);
+      if (senders.length === 0) {
+        // What it puts out until this ends is the compaction's or the dispatch's, not a wake.
+        inTurn = true;
+        continue;
+      }
+      for (const sender of senders) {
+        if (sender === coordinator) continue;
         foreign = true;
-        if (!starters.includes(starter)) starters.push(starter);
+        if (!starters.includes(sender)) starters.push(sender);
       }
       if (firstAt === 0) firstAt = row.timestamp;
       turnSeq = row.seq;
@@ -109,12 +129,13 @@ export function activitySinceReport(rows: readonly WorkerLogRow[], coordinator: 
 function readWorkerLogSince(worker: string, since: number): WorkerLogRow[] {
   const rows = DatabaseProvider.getInstance().getDb().prepare(
     `SELECT seq, timestamp, type,
-       CASE WHEN type = 'input:sent' THEN substr(json_extract(data, '$.text'), 1, 120) END AS text
+       CASE WHEN type = 'input:sent' THEN json_extract(data, '$.text') END AS text,
+       CASE WHEN type = 'input:sent' THEN json_extract(data, '$.source') END AS source
      FROM harness_events
      WHERE session_id = ? AND timestamp > ? AND type IN ('input:sent', 'turn:end', 'content')
      ORDER BY seq ASC`,
-  ).all(worker, since) as Array<{ seq: number; timestamp: number; type: WorkerLogRow['type']; text: string | null }>;
-  return rows.map((row) => ({ seq: row.seq, timestamp: row.timestamp, type: row.type, text: row.text ?? undefined }));
+  ).all(worker, since) as Array<{ seq: number; timestamp: number; type: WorkerLogRow['type']; text: string | null; source: string | null }>;
+  return rows.map((row) => ({ ...row, text: row.text ?? undefined, source: row.source ?? undefined }));
 }
 
 function lastShown(coordinator: string): Record<string, number> {

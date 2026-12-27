@@ -1,3 +1,4 @@
+import { OpenerIcon } from '../Notifications/NotificationsProvider';
 import { type JSX, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -38,7 +39,7 @@ function ago(iso: string, now = Date.now()): string {
 }
 
 /** Model for sessions started from an inbox item to address it. */
-const ADDRESS_MODEL = 'claude-opus-5-5';
+const ADDRESS_MODEL = 'claude-opus-5-6';
 
 function contextLine(item: FeedbackInboxItem): string {
   return [
@@ -149,11 +150,11 @@ function InboxItem({ item, onMark }: { item: FeedbackInboxItem; onMark: (changes
           <button
             onClick={() => void address()}
             disabled={starting}
-            title="Start a new Opus 5.5 session with this feedback as its first message"
+            title="Start a new Opus 5.6 session with this feedback as its first message"
             className="flex items-center gap-1.5 px-2 py-1 rounded-md text-xs text-fg-3 hover:text-fg hover:bg-surface-2 transition-colors cursor-pointer disabled:cursor-default disabled:opacity-60"
           >
             {starting && <Loader2 size={12} className="animate-spin" />}
-            {starting ? 'Starting session' : 'Address with Opus 5.5'}
+            {starting ? 'Starting session' : 'Address with Opus 5.6'}
           </button>
           <button
             onClick={() => onMark({ read: !(item.readAt || item.doneAt) })}
@@ -267,10 +268,10 @@ export function FeedbackInboxPage({ sidebarOpen, onToggleSidebar }: { sidebarOpe
           {!sidebarOpen && (
             <>
               <button type="button" onClick={onToggleSidebar} aria-label="Open sessions sidebar" className="flex sm:hidden items-center justify-center w-10 h-10 ui-icon-btn touch-manipulation">
-                <PanelLeft size={20} />
+                <OpenerIcon><PanelLeft size={20} /></OpenerIcon>
               </button>
               <button onClick={onToggleSidebar} aria-label="Open sessions sidebar" className="hidden sm:block p-1.5 ui-icon-btn">
-                <PanelLeft size={18} />
+                <OpenerIcon><PanelLeft size={18} /></OpenerIcon>
               </button>
               <span className="hidden sm:flex items-center gap-2" aria-label="Lattice">
                 <LatticeLogo size={24} interactive={true} colorScheme="gradient" />

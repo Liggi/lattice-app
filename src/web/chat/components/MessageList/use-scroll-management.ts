@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { watchScroll } from './scroll-trace';
 import { anchorTo, anchorTop, pickReadingAnchor, wordsToKeep, type ReadingAnchor } from './reading-anchor';
 import { leaveReading, sentenceAt } from '../../navigation/visits';
 import { AUTO_SCROLL_THRESHOLD_PX } from './message-list-constants';
@@ -85,6 +86,7 @@ export function useScrollManagement(params: {
   const isStreamingRef = useRef(isStreaming);
   isStreamingRef.current = isStreaming;
   const draggingScrollbarRef = useRef(false);
+  const traceRef = useRef<ReturnType<typeof watchScroll>>(undefined);
   const anchorRef = useRef<ReadingAnchor | null>(null);
   const holdReadingPositionRef = useRef<((edge?: 'top' | 'bottom') => void) | null>(null);
 
@@ -151,6 +153,8 @@ export function useScrollManagement(params: {
     const rows = container?.firstElementChild;
     if (!listMounted || !container || !(rows instanceof HTMLElement)) return;
 
+    const trace = watchScroll(container, () => followingRef.current, () => !!isStreamingRef.current);
+    traceRef.current = trace;
 
     // On open, only the tail of a reply may be loaded. Until it fills the
     // viewport, an upward gesture can request history but cannot scroll.
@@ -165,6 +169,7 @@ export function useScrollManagement(params: {
       byTouch = false;
       folded = undefined;
       if (event.deltaY >= 0 || innerScrollerTakesWheelUp(event.target, container)) return;
+      trace?.record('wheel');
       startReading();
     };
     // Until a wheel says otherwise: a fling can be under way before this list hears of a finger.
@@ -193,6 +198,7 @@ export function useScrollManagement(params: {
       folded = { from, to };
       correction = lastScrollTop = to;
       if (anchorRef.current) anchorRef.current.scrollTop += to - from;
+      trace?.record('unpark', height);
     };
     // The caller scrolls next. That move is its own, not the phone's answer to the fold.
     unparkRef.current = () => {
@@ -223,6 +229,7 @@ export function useScrollManagement(params: {
       const y = event.touches[0]?.clientY;
       if (y === undefined || touchY === null) return;
       if (y > touchY) {
+        trace?.record('touch');
         startReading();
       }
       touchY = y;
@@ -230,12 +237,14 @@ export function useScrollManagement(params: {
     const onKeyDown = (event: KeyboardEvent) => {
       folded = undefined;
       if (event.key === 'PageUp' || event.key === 'ArrowUp' || event.key === 'Home' || (event.key === ' ' && event.shiftKey)) {
+        trace?.record('key');
         startReading();
       }
     };
     const onPointerDown = (event: PointerEvent) => {
       // Only the scrollbar, which sits outside the client area.
       if (event.target !== container || event.offsetX < container.clientWidth) return;
+      trace?.record('scrollbar');
       draggingScrollbarRef.current = true;
     };
     // Opening a row above the words being read must push those words down,
@@ -263,6 +272,7 @@ export function useScrollManagement(params: {
       && (coveredRef.current || (container.clientHeight !== lastRoom && rise <= window.innerHeight - lastRoom));
     let correction: number | undefined;
     const onScroll = () => {
+      trace?.record('scroll');
       if (folded && container.scrollTop !== folded.to) {
         // A finger that landed as the list was folded carries on from the old
         // position. Take that as the reader's, so the height is parked again.
@@ -271,6 +281,7 @@ export function useScrollManagement(params: {
         if (Math.abs(container.scrollTop - from) < Math.abs(container.scrollTop - to)) {
           lastScrollTop = from;
           if (anchorRef.current) anchorRef.current.scrollTop -= to - from;
+          trace?.record('undone', to - from);
         }
       }
       const moved = container.scrollTop - lastScrollTop;
@@ -294,6 +305,7 @@ export function useScrollManagement(params: {
 
     /** Moves the words back by `drift`, in whichever way the reader's input leaves standing. */
     const correct = (drift: number) => {
+      trace?.record('adjust', drift);
       if (byTouch) {
         park(parked + drift);
         unparkWhenQuiet();
@@ -301,9 +313,11 @@ export function useScrollManagement(params: {
         container.scrollTop += drift;
         correction = container.scrollTop;
       }
+      trace?.record('adjusted');
     };
 
     const holdReadingPosition = (edge: 'top' | 'bottom' = 'top') => {
+      if (edge === 'bottom') trace?.record('history');
       if (draggingScrollbarRef.current) return;
       // A jump to a message is keeping its target aligned (use-jump-to-message); it owns the position until it lets go.
       if (container.dataset.aligningJump !== undefined) return;
@@ -312,6 +326,7 @@ export function useScrollManagement(params: {
           // Layout can run after the browser moved the viewport but before
           // it dispatches scroll. Never overwrite that first upward move.
           if (container.scrollTop < lastScrollTop && !movedByLayout(lastScrollTop - container.scrollTop)) {
+            trace?.record('reading');
             startReading();
             // Earlier messages came in the same layout, so the place just taken
             // is already shifted by them. Nothing below the reader changed.
@@ -323,6 +338,7 @@ export function useScrollManagement(params: {
             return;
           }
           container.scrollTop = container.scrollHeight;
+          trace?.record('follow');
         }
         // Also when a shorter list pulled the position up with it.
         lastScrollTop = container.scrollTop;
@@ -337,6 +353,7 @@ export function useScrollManagement(params: {
         : edge === 'bottom' ? anchor.row.getBoundingClientRect().bottom : anchorTop(anchor);
       if (!anchor || now === null) {
         // Gone (a regrouped tool run, a finished block): taken again rather than corrected for.
+        trace?.record('lost-row');
         anchorRef.current = pickReadingAnchor(container);
         return;
       }
@@ -355,6 +372,7 @@ export function useScrollManagement(params: {
     };
     holdReadingPositionRef.current = holdReadingPosition;
     const resizeObserver = new ResizeObserver(() => {
+      trace?.record('resize');
       holdReadingPosition();
     });
     resizeObserver.observe(rows);
@@ -388,6 +406,8 @@ export function useScrollManagement(params: {
     return () => {
       savePlace();
       window.removeEventListener('pagehide', savePlace);
+      trace?.stop();
+      traceRef.current = undefined;
       holdReadingPositionRef.current = null;
       unparkRef.current = null;
       window.clearTimeout(quiet);
@@ -433,6 +453,7 @@ export function useScrollManagement(params: {
 
   const handleJumpToLatest = useCallback(() => {
     const container = scrollContainerRef.current;
+    traceRef.current?.record('jump');
     // A jump still holding its message in place lets go of it.
     if (container) delete container.dataset.aligningJump;
     if (container) container.scrollTop = container.scrollHeight;

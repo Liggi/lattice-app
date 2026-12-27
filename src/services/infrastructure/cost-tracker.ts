@@ -18,7 +18,7 @@ import { DatabaseProvider } from './database-provider.js';
 import type { LLMOperationType } from '../insights/insight-types.js';
 
 /**
- * Per-1M-token list prices, verified 2026-08-28.
+ * Per-1M-token list prices, verified 2026-08-28; 5.6 models added 2026-12-21 from the models overview page.
  *
  * This is a ledger's price book, so it deliberately keeps entries for models
  * nobody should pick today — historical rows still have to price correctly.
@@ -33,8 +33,11 @@ import type { LLMOperationType } from '../insights/insight-types.js';
  */
 const PRICING: Record<string, { input: number; output: number }> = {
   // Current
+  'claude-opus-5-6': { input: 4.0, output: 20.0 },
   'claude-opus-5-5': { input: 4.0, output: 20.0 },
   'claude-opus-5': { input: 5.0, output: 25.0 },
+  'claude-sonnet-5-6': { input: 2.0, output: 10.0 },
+  'claude-sonnet-5-5': { input: 2.0, output: 10.0 },
   'claude-sonnet-5': { input: 2.0, output: 10.0 },
   'claude-fable-5-2': { input: 8.0, output: 40.0 },
   'claude-fable-5-1': { input: 10.0, output: 50.0 },
@@ -79,6 +82,23 @@ const DEFAULT_PRICING = { input: 10.0, output: 50.0 };
  */
 const CACHE_WRITE_MULTIPLIER = 1.25; // 5-minute TTL; a 1h TTL would be 2.0
 const CACHE_READ_MULTIPLIER = 0.1;
+
+/**
+ * Cost in USD for one call.
+ *
+ * Cached tokens are billed at their own rates rather than the base input
+ * rate, so they are priced separately: reads at a tenth, writes at a
+ * premium. `inputTokens` is only the uncached remainder — adding the three
+ * together is what reconstructs the true prompt.
+ */
+export function calculateCost(model: string, inputTokens: number, outputTokens: number, cacheCreationInputTokens = 0, cacheReadInputTokens = 0): number {
+  const pricing = PRICING[model] || DEFAULT_PRICING;
+  const inputCost = (inputTokens / 1_000_000) * pricing.input;
+  const outputCost = (outputTokens / 1_000_000) * pricing.output;
+  const cacheWriteCost = (cacheCreationInputTokens / 1_000_000) * pricing.input * CACHE_WRITE_MULTIPLIER;
+  const cacheReadCost = (cacheReadInputTokens / 1_000_000) * pricing.input * CACHE_READ_MULTIPLIER;
+  return inputCost + outputCost + cacheWriteCost + cacheReadCost;
+}
 
 /** Which process spent the money. Answers "broken down by source". */
 export type SpendSource = 'lattice' | 'ambient-scan' | 'daemon' | 'script';
@@ -244,31 +264,6 @@ export class CostTracker {
   }
 
   /**
-   * Cost in USD for one call.
-   *
-   * Cached tokens are billed at their own rates rather than the base input
-   * rate, so they are priced separately: reads at a tenth, writes at a
-   * premium. `inputTokens` is only the uncached remainder — adding the three
-   * together is what reconstructs the true prompt.
-   */
-  private calculateCost(
-    model: string,
-    inputTokens: number,
-    outputTokens: number,
-    cacheCreationInputTokens = 0,
-    cacheReadInputTokens = 0,
-  ): number {
-    const pricing = PRICING[model] || DEFAULT_PRICING;
-    const inputCost = (inputTokens / 1_000_000) * pricing.input;
-    const outputCost = (outputTokens / 1_000_000) * pricing.output;
-    const cacheWriteCost =
-      (cacheCreationInputTokens / 1_000_000) * pricing.input * CACHE_WRITE_MULTIPLIER;
-    const cacheReadCost =
-      (cacheReadInputTokens / 1_000_000) * pricing.input * CACHE_READ_MULTIPLIER;
-    return inputCost + outputCost + cacheWriteCost + cacheReadCost;
-  }
-
-  /**
    * Log an LLM API call with its cost.
    */
   log(record: LLMCallRecord): void {
@@ -287,7 +282,7 @@ export class CostTracker {
 
     const cacheCreationInputTokens = record.cacheCreationInputTokens ?? 0;
     const cacheReadInputTokens = record.cacheReadInputTokens ?? 0;
-    const estimatedCostUsd = record.billingKind === 'endpoint' ? 0 : this.calculateCost(
+    const estimatedCostUsd = record.billingKind === 'endpoint' ? 0 : calculateCost(
       record.model,
       record.inputTokens,
       record.outputTokens,

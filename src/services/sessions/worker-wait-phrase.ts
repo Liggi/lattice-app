@@ -29,6 +29,7 @@ import { getCostTracker } from '../infrastructure/cost-tracker.js';
 import { createLogger } from '../infrastructure/logger.js';
 import { readWorkerStates } from './worker-events.js';
 import { activityModel, getWorkerActivityService } from './worker-activity.js';
+import { readTurnWait } from './turn-wait.js';
 import { userName } from '../user-profile.js';
 
 const logger = createLogger('WorkerWaitPhrase');
@@ -127,8 +128,10 @@ function declaredWaits(coordinator: string): { waits: Map<string, string>; tasks
   const waits = new Map<string, string>();
   const tasks = new Map<string, string>();
   for (const state of readWorkerStates(coordinator)) {
-    if (state.phase === 'reported' && !state.workedSinceReport && state.waitingOn) {
-      waits.set(state.worker, state.waitingOn);
+    const reported = state.phase === 'reported' && !state.workedSinceReport ? state.waitingOn : null;
+    const wait = reported ?? readTurnWait(state.worker);
+    if (wait) {
+      waits.set(state.worker, wait);
       tasks.set(state.worker, state.task);
     }
   }

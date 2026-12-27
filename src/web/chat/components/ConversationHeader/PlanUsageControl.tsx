@@ -4,6 +4,8 @@ import { AlertTriangle, ChevronDown, Gauge } from 'lucide-react';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { ModelMark } from '../Composer/ModelMark';
 import { parseJson } from '../../../../utils/json.js';
+import { JournalMark, JournalSection, journalLabel, useJournalUsage } from './JournalUsage';
+import { clockTime, Heading, QuietBar, usd } from './usage-parts';
 
 interface PlanLimit { window: 'session' | 'week' | 'other'; scope: string | null; percentUsed: number; resets: string | null }
 type ClaudePlan =
@@ -17,9 +19,13 @@ interface GeminiLimit { id: string; group: string; window: 'week' | '5h' | 'othe
 type GeminiPlan =
   | { state: 'ok'; limits: GeminiLimit[]; checkedAt: number }
   | { state: 'unavailable'; reason: string; checkedAt: number };
+interface CodexPlanLimit { id: string; window: 'week' | '5h' | 'other'; windowMins: number; percentUsed: number; resetAt: number | null }
+type CodexPlan =
+  | { state: 'ok'; email: string | null; planType: string | null; limits: CodexPlanLimit[]; checkedAt: number }
+  | { state: 'unavailable'; reason: string; checkedAt: number };
 /**
  * `budget` is missing from a server started on code older than the 30-day figure,
- * and `geminiPlan` from one older than the plan reading or one billing a Cloud project.
+ * and `geminiPlan`/`openaiPlan` from one older than plan readings or billing the API.
  */
 interface PlanUsage {
   claude: ClaudePlan;
@@ -27,6 +33,8 @@ interface PlanUsage {
   geminiPlan?: GeminiPlan;
   geminiMode?: 'plan' | 'api';
   openai?: OpenAIBudget;
+  openaiPlan?: CodexPlan;
+  openaiMode?: 'plan' | 'api';
 }
 
 const POLL_MS = 5 * 60_000;
@@ -89,11 +97,6 @@ function resetText(resets: string): string {
   return resets.replace(` (${zone})`, '');
 }
 
-function usd(value: number): string {
-  if (value === 0) return '$0';
-  return value >= 10 ? `$${Math.round(value).toLocaleString('en-US')}` : `$${value.toFixed(2)}`;
-}
-
 /** "Nov 27 at 2:59am" as "Thu 3am" in the browser's zone, or the CLI's wording when it can't be read. */
 function shortReset(resets: string): string {
   const date = parseResetTime(resets);
@@ -124,29 +127,24 @@ function shortTime(date: Date): string {
   return `${day} ${hour % 12 || 12}${hour < 12 ? 'am' : 'pm'}`;
 }
 
-/** A time within the next few hours, "9:40pm", for 5-hour limits. */
-function clockTime(date: Date): string {
-  const hour = date.getHours();
-  const minutes = date.getMinutes();
-  return `${hour % 12 || 12}${minutes ? `:${String(minutes).padStart(2, '0')}` : ''}${hour < 12 ? 'am' : 'pm'}`;
-}
+interface WindowLimit { window: 'week' | '5h' | 'other'; percentUsed: number; resetAt: number | null }
 
-const windowMs = (limit: GeminiLimit): number => (limit.window === '5h' ? FIVE_HOURS_MS : WEEK_MS);
+const windowMs = (limit: WindowLimit): number => (limit.window === '5h' ? FIVE_HOURS_MS : WEEK_MS);
 
-/** Share of a Gemini limit's window already gone, 0–100, or null when agy gives no reset. */
-function geminiElapsedPercent(limit: GeminiLimit, now = Date.now()): number | null {
+/** Share of a limit's window already gone, 0–100, or null when no reset is reported. */
+function windowElapsedPercent(limit: WindowLimit, now = Date.now()): number | null {
   if (limit.window === 'other' || limit.resetAt == null) return null;
   const span = windowMs(limit);
   return Math.min(100, Math.max(0, ((now - (limit.resetAt - span)) / span) * 100));
 }
 
-/** The pace tone for a Gemini limit: rose within a day of running out for the week, half an hour for the 5-hour limit. */
-function geminiTone(limit: GeminiLimit): { text: string; fill: string } {
-  return tone(limit.percentUsed, geminiElapsedPercent(limit), limit.window === '5h' ? 10 : 100 / 7);
+/** The pace tone for a windowed limit: rose within a day of running out for the week, half an hour for the 5-hour limit. */
+function windowTone(limit: WindowLimit): { text: string; fill: string } {
+  return tone(limit.percentUsed, windowElapsedPercent(limit), limit.window === '5h' ? 10 : 100 / 7);
 }
 
-/** When a Gemini limit runs out at the pace so far, or null when it lasts until the reset. */
-function geminiRunOutAt(limit: GeminiLimit, now = Date.now()): Date | null {
+/** When a windowed limit runs out at the pace so far, or null when it lasts until the reset. */
+function windowRunOutAt(limit: WindowLimit, now = Date.now()): Date | null {
   return limit.resetAt == null || limit.window === 'other' ? null : runOutFrom(limit.percentUsed, limit.resetAt, windowMs(limit), now);
 }
 
@@ -162,9 +160,23 @@ function geminiLimits(plan: GeminiPlan | undefined): { weekly: GeminiLimit | nul
   };
 }
 
+/** The ChatGPT plan weekly and 5-hour limits Codex reports. */
+function openaiLimits(plan: CodexPlan | undefined): { weekly: CodexPlanLimit | null; fiveHour: CodexPlanLimit | null } {
+  const limits = plan?.state === 'ok' ? plan.limits : [];
+  return {
+    weekly: limits.find((l) => l.window === 'week') ?? null,
+    fiveHour: limits.find((l) => l.window === '5h') ?? null,
+  };
+}
+
 /** The Gemini plan reading when Lattice uses the plan, or undefined when it bills the API or the server predates the reading. */
 function geminiPlanOf(data: PlanUsage): GeminiPlan | undefined {
   return data.geminiMode === 'api' ? undefined : data.geminiPlan;
+}
+
+/** The ChatGPT plan reading when Lattice uses the plan, or undefined when it bills the OpenAI API or the server predates it. */
+function openaiPlanOf(data: PlanUsage): CodexPlan | undefined {
+  return data.openaiMode === 'api' ? undefined : data.openaiPlan;
 }
 
 /**
@@ -213,7 +225,6 @@ function MeterMark({ kind, meters, unreadable = false }: { kind: 'claude' | 'ant
 }
 
 type Verdict = { text: string; color: string; limit?: PlanLimit };
-const AMBER = 'text-amber-400';
 const ROSE = 'text-rose-300';
 const CALM = 'text-fg-2';
 
@@ -232,22 +243,22 @@ function claudeVerdict(main: PlanLimit | null, fable: PlanLimit | null): Verdict
   return { text: 'Lasts until the reset', color: CALM };
 }
 
-/** When the Gemini plan runs out: a used-up limit, the first to run out at this pace, or that it lasts. */
-function geminiPlanVerdict(weekly: GeminiLimit | null, fiveHour: GeminiLimit | null): Verdict & { gemini?: GeminiLimit } {
-  const when = (l: GeminiLimit, at: Date) => (l.window === '5h' ? clockTime(at) : shortTime(at));
+/** When a windowed plan (Gemini or ChatGPT) runs out: a used-up limit, the first to run out at this pace, or that it lasts. */
+function windowPlanVerdict<L extends WindowLimit>(weekly: L | null, fiveHour: L | null): Verdict & { active?: L } {
+  const when = (l: L, at: Date) => (l.window === '5h' ? clockTime(at) : shortTime(at));
   const usedUp = weekly && weekly.percentUsed >= 100 ? weekly : fiveHour && fiveHour.percentUsed >= 100 ? fiveHour : null;
   if (usedUp) {
     const until = usedUp.resetAt != null ? when(usedUp, new Date(usedUp.resetAt)) : 'the reset';
-    return { text: `${usedUp === fiveHour ? '5-hour used up' : 'Used up'} until ${until}`, color: ROSE, gemini: usedUp };
+    return { text: `${usedUp === fiveHour ? '5-hour used up' : 'Used up'} until ${until}`, color: ROSE, active: usedUp };
   }
   const first = [weekly, fiveHour]
-    .filter((l): l is GeminiLimit => Boolean(l))
-    .map((l) => ({ l, at: geminiRunOutAt(l) }))
-    .filter((x): x is { l: GeminiLimit; at: Date } => x.at != null)
+    .filter((l): l is L => Boolean(l))
+    .map((l) => ({ l, at: windowRunOutAt(l) }))
+    .filter((x): x is { l: L; at: Date } => x.at != null)
     .sort((a, b) => a.at.getTime() - b.at.getTime())[0];
   if (first) {
     const back = first.l === fiveHour && first.l.resetAt != null ? `, resets ${clockTime(new Date(first.l.resetAt))}` : '';
-    return { text: `${first.l === fiveHour ? '5-hour runs out' : 'Runs out'} ${when(first.l, first.at)}${back}`, color: geminiTone(first.l).text, gemini: first.l };
+    return { text: `${first.l === fiveHour ? '5-hour runs out' : 'Runs out'} ${when(first.l, first.at)}${back}`, color: windowTone(first.l).text, active: first.l };
   }
   return { text: 'Lasts until the reset', color: CALM };
 }
@@ -255,22 +266,6 @@ function geminiPlanVerdict(weekly: GeminiLimit | null, fiveHour: GeminiLimit | n
 function geminiVerdict(gemini: PlanUsage['gemini'], b: GeminiBudget): Verdict {
   if (b.limitUsd != null && b.usd >= b.limitUsd) return { text: `Over ${usd(b.limitUsd)} in the last ${b.days} days`, color: ROSE };
   return { text: `On pace for ${usd((gemini.last7Days.usd / 7) * b.days)} over ${b.days} days`, color: budgetTone(gemini, b).text };
-}
-
-const BAR_FILL: Record<string, string> = { [AMBER]: 'bg-amber-400', [ROSE]: 'bg-rose-400' };
-
-/**
- * A limit's bar, with a mark at how much of its window has gone when that is
- * known: a bar past its mark is using the limit faster than the window passes.
- */
-function QuietBar({ percent, color, elapsed, windowName }: { percent: number; color?: string; elapsed?: number | null; windowName?: string }): JSX.Element {
-  const title = elapsed != null && windowName ? `${Math.round(elapsed)}% of the ${windowName} gone` : undefined;
-  return (
-    <div className="relative h-1 w-full rounded-full bg-surface-2" title={title} data-elapsed={elapsed != null ? Math.round(elapsed) : undefined}>
-      <div className={`h-full rounded-full ${(color && BAR_FILL[color]) || 'bg-fg-3'}`} style={{ width: `${Math.min(100, Math.max(0, percent))}%` }} />
-      {elapsed != null && <div className="absolute -top-0.5 -bottom-0.5 w-px bg-fg-2" style={{ left: `calc(${Math.min(100, Math.max(0, elapsed))}% - 0.5px)` }} data-testid="pace-mark" />}
-    </div>
-  );
 }
 
 function Row({ label, percent, value, color, elapsed, windowName }: { label: string; percent: number; value: string; color?: string; elapsed?: number | null; windowName?: string }): JSX.Element {
@@ -283,37 +278,49 @@ function Row({ label, percent, value, color, elapsed, windowName }: { label: str
   );
 }
 
-function Heading({ title, aside }: { title: string; aside?: string | null }): JSX.Element {
-  return (
-    <div className="flex items-baseline justify-between gap-3">
-      <span className="text-[13px] font-medium text-fg">{title}</span>
-      {aside && <span className="text-[11px] text-fg-3">{aside}</span>}
-    </div>
-  );
-}
-
 /** A model group's name short enough for a bar label: "Claude and GPT models" as "Claude, GPT". */
 const groupLabel = (group: string): string => group.replace(/\s+models$/i, '').replace(/\s+and\s+/gi, ', ');
 
 /** The Gemini plan's weekly and 5-hour limits, and the weekly limit of any other model group once it has been used. */
 function GeminiPlanSection({ plan, grid }: { plan: GeminiPlan; grid: string }): JSX.Element {
   const { weekly, fiveHour, others } = geminiLimits(plan);
-  const v = geminiPlanVerdict(weekly, fiveHour);
+  const v = windowPlanVerdict(weekly, fiveHour);
   const usedGroups = [...new Set(others.filter((l) => l.percentUsed > 0).map((l) => l.group))]
     .map((group) => others.find((l) => l.group === group && l.window === 'week'))
     .filter((l): l is GeminiLimit => Boolean(l));
   return (
     <>
-      <Heading title="Gemini plan" aside={weekly?.resetAt != null && !(v.gemini === weekly && weekly.percentUsed >= 100) ? `${fiveHour ? 'Weekly resets' : 'Resets'} ${shortTime(new Date(weekly.resetAt))}` : null} />
+      <Heading title="Gemini plan" aside={weekly?.resetAt != null && !(v.active === weekly && weekly.percentUsed >= 100) ? `${fiveHour ? 'Weekly resets' : 'Resets'} ${shortTime(new Date(weekly.resetAt))}` : null} />
       {plan.state !== 'ok' ? (
         <p className="text-xs text-fg-3">Couldn't read the plan: {plan.reason}</p>
       ) : (
         <>
           <VerdictLine v={v} />
           <div className={grid}>
-            {weekly && <Row label="Weekly" percent={weekly.percentUsed} value={`${weekly.percentUsed}%`} color={v.gemini === weekly ? v.color : undefined} elapsed={geminiElapsedPercent(weekly)} windowName="week" />}
-            {fiveHour && <Row label="5-hour" percent={fiveHour.percentUsed} value={`${fiveHour.percentUsed}%`} color={v.gemini === fiveHour ? v.color : undefined} elapsed={geminiElapsedPercent(fiveHour)} windowName="5 hours" />}
+            {weekly && <Row label="Weekly" percent={weekly.percentUsed} value={`${weekly.percentUsed}%`} color={v.active === weekly ? v.color : undefined} elapsed={windowElapsedPercent(weekly)} windowName="week" />}
+            {fiveHour && <Row label="5-hour" percent={fiveHour.percentUsed} value={`${fiveHour.percentUsed}%`} color={v.active === fiveHour ? v.color : undefined} elapsed={windowElapsedPercent(fiveHour)} windowName="5 hours" />}
             {usedGroups.map((l) => <Row key={l.group} label={groupLabel(l.group)} percent={l.percentUsed} value={`${l.percentUsed}%`} />)}
+          </div>
+        </>
+      )}
+    </>
+  );
+}
+
+function OpenAIPlanSection({ plan, grid }: { plan: CodexPlan; grid: string }): JSX.Element {
+  const { weekly, fiveHour } = openaiLimits(plan);
+  const v = windowPlanVerdict(weekly, fiveHour);
+  return (
+    <>
+      <Heading title="ChatGPT plan" aside={weekly?.resetAt != null && !(v.active === weekly && weekly.percentUsed >= 100) ? `${fiveHour ? 'Weekly resets' : 'Resets'} ${shortTime(new Date(weekly.resetAt))}` : null} />
+      {plan.state !== 'ok' ? (
+        <p className="text-xs text-fg-3">Couldn't read the plan: {plan.reason}</p>
+      ) : (
+        <>
+          <VerdictLine v={v} />
+          <div className={grid}>
+            {weekly && <Row label="Weekly" percent={weekly.percentUsed} value={`${weekly.percentUsed}%`} color={v.active === weekly ? v.color : undefined} elapsed={windowElapsedPercent(weekly)} windowName="week" />}
+            {fiveHour && <Row label="5-hour" percent={fiveHour.percentUsed} value={`${fiveHour.percentUsed}%`} color={v.active === fiveHour ? v.color : undefined} elapsed={windowElapsedPercent(fiveHour)} windowName="5 hours" />}
           </div>
         </>
       )}
@@ -329,7 +336,11 @@ function openAIMeter(budget: OpenAIBudget): Meter | null {
   return { percent: 100 * budget.usd / budget.limitUsd, tone: budget.usd >= budget.limitUsd ? 'rose' : 'calm' };
 }
 
-function OpenAISection({ budget }: { budget: OpenAIBudget }): JSX.Element {
+function OpenAISection({ data }: { data: PlanUsage }): JSX.Element | null {
+  const plan = openaiPlanOf(data);
+  if (plan) return <OpenAIPlanSection plan={plan} grid={GRID} />;
+  const budget = data.openai;
+  if (!budget) return null;
   const meter = openAIMeter(budget);
   return (
     <>
@@ -419,12 +430,13 @@ function PaceKey({ className = '' }: { className?: string }): JSX.Element {
 
 /** Every provider's figures in one panel, for the phone menu's Usage row. */
 function Panel({ data }: { data: PlanUsage }): JSX.Element {
+  const hasOpenAI = Boolean(openaiPlanOf(data) || data.openai);
   return (
     <div className="px-3.5 py-3.5">
       <div className="space-y-3"><ClaudeSection data={data} /></div>
       <div className="mt-4 space-y-3 border-t border-line/60 pt-4"><GeminiSection data={data} /></div>
-      {(claudeHasPaceMark(data) || geminiHasPaceMark(data)) && <PaceKey className="mt-4" />}
-      {data.openai && <div className="mt-4 space-y-3 border-t border-line/60 pt-4"><OpenAISection budget={data.openai} /></div>}
+      {hasOpenAI && <div className="mt-4 space-y-3 border-t border-line/60 pt-4"><OpenAISection data={data} /></div>}
+      {(claudeHasPaceMark(data) || geminiHasPaceMark(data) || openaiHasPaceMark(data)) && <PaceKey className="mt-4" />}
     </div>
   );
 }
@@ -436,10 +448,16 @@ function claudeHasPaceMark(data: PlanUsage): boolean {
 
 function geminiHasPaceMark(data: PlanUsage): boolean {
   const { weekly, fiveHour } = geminiLimits(geminiPlanOf(data));
-  return [weekly, fiveHour].some((l) => l != null && geminiElapsedPercent(l) != null);
+  return [weekly, fiveHour].some((l) => l != null && windowElapsedPercent(l) != null);
+}
+
+function openaiHasPaceMark(data: PlanUsage): boolean {
+  const { weekly, fiveHour } = openaiLimits(openaiPlanOf(data));
+  return [weekly, fiveHour].some((l) => l != null && windowElapsedPercent(l) != null);
 }
 
 type Provider = 'claude' | 'gemini' | 'openai';
+type Meters = Provider | 'journal' | 'error';
 const MARK_KIND: Record<Provider, 'claude' | 'antigravity' | 'openai'> = { claude: 'claude', gemini: 'antigravity', openai: 'openai' };
 
 /** One provider's header meter: its bars and what a screen reader says for them. `unreadable` dims it; a spend with no budget has no bar but reads fine. */
@@ -454,7 +472,7 @@ function providerMeters(data: PlanUsage): ProviderMeter[] {
   const plan = geminiPlanOf(data);
   const { weekly, fiveHour } = geminiLimits(plan);
   const geminiMeters: Meter[] = plan
-    ? [weekly, fiveHour].filter((l): l is GeminiLimit => Boolean(l)).map((l) => ({ percent: l.percentUsed, tone: toneOf(geminiTone(l).text) }))
+    ? [weekly, fiveHour].filter((l): l is GeminiLimit => Boolean(l)).map((l) => ({ percent: l.percentUsed, tone: toneOf(windowTone(l).text) }))
     : budget && budget.limitUsd != null ? [{ percent: (budget.usd / budget.limitUsd) * 100, tone: toneOf(budgetTone(data.gemini, budget).text) }] : [];
   const geminiLabel = plan
     ? (geminiMeters.length > 0
@@ -470,7 +488,17 @@ function providerMeters(data: PlanUsage): ProviderMeter[] {
     },
     { provider: 'gemini', meters: geminiMeters, label: geminiLabel, unreadable: plan ? geminiMeters.length === 0 : !budget },
   ];
-  if (data.openai) {
+  const oPlan = openaiPlanOf(data);
+  if (oPlan) {
+    const { weekly: oWeekly, fiveHour: oFiveHour } = openaiLimits(oPlan);
+    const oMeters: Meter[] = [oWeekly, oFiveHour]
+      .filter((l): l is CodexPlanLimit => Boolean(l))
+      .map((l) => ({ percent: l.percentUsed, tone: toneOf(windowTone(l).text) }));
+    const oLabel = oMeters.length > 0
+      ? [oWeekly ? `ChatGPT weekly ${oWeekly.percentUsed}% used` : null, oFiveHour ? `5-hour ${oFiveHour.percentUsed}% used` : null].filter(Boolean).join(', ')
+      : 'ChatGPT plan unreadable';
+    result.push({ provider: 'openai', meters: oMeters, label: oLabel, unreadable: oMeters.length === 0 });
+  } else if (data.openai) {
     const openai = openAIMeter(data.openai);
     result.push({
       provider: 'openai',
@@ -494,10 +522,12 @@ function usageMeters(data: PlanUsage): { marks: JSX.Element; label: string } {
 
 /** One provider's popover body: its own section, with the pace key when it draws a pace mark. */
 function ProviderPanel({ data, provider }: { data: PlanUsage; provider: Provider }): JSX.Element {
-  const paceKey = provider === 'claude' ? claudeHasPaceMark(data) : provider === 'gemini' ? geminiHasPaceMark(data) : false;
+  const paceKey = provider === 'claude' ? claudeHasPaceMark(data)
+    : provider === 'gemini' ? geminiHasPaceMark(data)
+    : openaiHasPaceMark(data);
   return (
     <div className="space-y-3 px-3.5 py-3.5">
-      {provider === 'claude' ? <ClaudeSection data={data} /> : provider === 'gemini' ? <GeminiSection data={data} /> : data.openai ? <OpenAISection budget={data.openai} /> : null}
+      {provider === 'claude' ? <ClaudeSection data={data} /> : provider === 'gemini' ? <GeminiSection data={data} /> : <OpenAISection data={data} />}
       {paceKey && <PaceKey className="pt-1" />}
     </div>
   );
@@ -548,13 +578,18 @@ export function usePlanUsageAlert(): 'rose' | 'amber' | null {
 }
 
 export function planUsageAlert(data: PlanUsage): 'rose' | 'amber' | null {
-  if (data.openai && openAIMeter(data.openai)?.tone === 'rose') return 'rose';
+  const oPlan = openaiPlanOf(data);
+  if (!oPlan && data.openai && openAIMeter(data.openai)?.tone === 'rose') return 'rose';
   const tones = (data.claude.state === 'ok' ? data.claude.limits.filter((l) => l.window === 'week') : []).map((l) => tone(l.percentUsed, weekElapsedPercent(l)).text);
   const plan = geminiPlanOf(data);
   if (plan) {
     const { weekly, fiveHour } = geminiLimits(plan);
-    for (const l of [weekly, fiveHour]) if (l) tones.push(geminiTone(l).text);
+    for (const l of [weekly, fiveHour]) if (l) tones.push(windowTone(l).text);
   } else if (data.gemini.budget) tones.push(budgetTone(data.gemini, data.gemini.budget).text);
+  if (oPlan) {
+    const { weekly, fiveHour } = openaiLimits(oPlan);
+    for (const l of [weekly, fiveHour]) if (l) tones.push(windowTone(l).text);
+  }
   return tones.includes('text-rose-300') ? 'rose' : tones.includes('text-amber-400') ? 'amber' : null;
 }
 
@@ -566,23 +601,21 @@ export function planUsageAlert(data: PlanUsage): 'rose' | 'amber' | null {
  */
 export function PlanUsageControl({ align = 'end' }: { align?: 'start' | 'end' }): JSX.Element | null {
   const { data, error, refetch, isFetching } = useQuery({ queryKey: ['plan-usage'], queryFn: fetchPlanUsage, refetchInterval: POLL_MS, staleTime: POLL_MS });
-  const [open, setOpen] = useState<Provider | 'error' | null>(null);
+  const journal = useJournalUsage();
+  const [open, setOpen] = useState<Meters | null>(null);
   const pinned = useRef(false);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const escaped = useRef(false);
-  if (!data && !error) {
-    return <span data-testid="plan-usage" aria-label={LOADING_LABEL} className="flex items-center gap-4 h-11 px-0.5"><PendingMarks failed={false} /></span>;
-  }
 
   const cancelClose = () => { if (closeTimer.current) { clearTimeout(closeTimer.current); closeTimer.current = null; } };
-  const hoverOpen = (key: Provider | 'error') => () => {
+  const hoverOpen = (key: Meters) => () => {
     cancelClose();
     if (!pinned.current) setOpen(key);
   };
   const hoverClose = () => { if (!pinned.current) closeTimer.current = setTimeout(() => setOpen(null), 150); };
   const mouseOnly = (handler: () => void) => (event: PointerEvent) => { if (event.pointerType === 'mouse') handler(); };
 
-  const item = (key: Provider | 'error', label: string, trigger: JSX.Element, body: JSX.Element, width: string) => {
+  const item = (key: Meters, label: string, trigger: JSX.Element, body: JSX.Element, width: string) => {
     const isOpen = open === key;
     const onOpenChange = (next: boolean) => {
       cancelClose();
@@ -617,6 +650,8 @@ export function PlanUsageControl({ align = 'end' }: { align?: 'start' | 'end' })
           onPointerEnter={mouseOnly(cancelClose)}
           onPointerLeave={mouseOnly(hoverClose)}
           onOpenAutoFocus={(event) => event.preventDefault()}
+          // The reply box takes the caret once the page is ready, which isn't somebody leaving this.
+          onFocusOutside={(event) => event.preventDefault()}
           onEscapeKeyDown={() => { escaped.current = true; }}
           // Focus goes back to the meter only after Escape: after a hover it would land on the
           // meter just left, pulling focus out of the next popover and closing it.
@@ -629,9 +664,21 @@ export function PlanUsageControl({ align = 'end' }: { align?: 'start' | 'end' })
     );
   };
 
+  // What is paid for by use comes first, and doesn't wait for the plans, which take longer to read.
+  const journalMeter = journal.shown && item('journal', journalLabel(journal), <JournalMark usage={journal} />, <JournalSection usage={journal} />, 'w-72');
+  if (!data && !error) {
+    return (
+      <span data-testid="plan-usage" className="flex items-center gap-3">
+        {journalMeter}
+        <span aria-label={LOADING_LABEL} className="flex items-center gap-4 h-11 px-0.5"><PendingMarks failed={false} /></span>
+      </span>
+    );
+  }
+
   if (!data) {
     return (
-      <span data-testid="plan-usage" className="flex items-center">
+      <span data-testid="plan-usage" className="flex items-center gap-3">
+        {journalMeter}
         {item('error', FAILED_LABEL, <span className="flex items-center gap-4"><PendingMarks failed /></span>, <LoadError retry={() => void refetch()} retrying={isFetching} />, 'w-auto')}
       </span>
     );
@@ -639,6 +686,7 @@ export function PlanUsageControl({ align = 'end' }: { align?: 'start' | 'end' })
 
   return (
     <span data-testid="plan-usage" className="flex items-center gap-3">
+      {journalMeter}
       {providerMeters(data).map((p) => item(
         p.provider,
         p.label,
@@ -647,5 +695,35 @@ export function PlanUsageControl({ align = 'end' }: { align?: 'start' | 'end' })
         'w-72',
       ))}
     </span>
+  );
+}
+
+/** For a narrow header: today's journal spending, which opens onto that and every provider's figures. Nothing while no journal has been paid for. */
+export function CompactUsageControl({ tight = false }: { tight?: boolean }): JSX.Element | null {
+  const journal = useJournalUsage();
+  const { data, error, refetch, isFetching } = useQuery({ queryKey: ['plan-usage'], queryFn: fetchPlanUsage, refetchInterval: POLL_MS, staleTime: POLL_MS });
+  if (!journal.shown) return null;
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <button type="button" data-testid="compact-usage" aria-label={journalLabel(journal)} className="flex h-10 cursor-pointer touch-manipulation items-center rounded-md px-1.5 max-[359px]:px-1">
+          <JournalMark usage={journal} tight={tight} />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="center"
+        sideOffset={6}
+        collisionPadding={12}
+        onOpenAutoFocus={(event) => event.preventDefault()}
+        // The reply box takes the caret once the page is ready, which isn't somebody leaving this.
+        onFocusOutside={(event) => event.preventDefault()}
+        className="w-80 max-w-[calc(100vw-24px)] max-h-[var(--radix-popover-content-available-height)] p-0 shadow-none z-[100] overflow-y-auto"
+      >
+        <JournalSection usage={journal} />
+        <div className="border-t border-line/60">
+          {data ? <Panel data={data} /> : error ? <LoadError retry={() => void refetch()} retrying={isFetching} /> : <p className="px-3.5 py-3 text-xs text-fg-3">{LOADING_LABEL}</p>}
+        </div>
+      </PopoverContent>
+    </Popover>
   );
 }

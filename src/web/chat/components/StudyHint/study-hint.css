@@ -1,0 +1,53 @@
+/* The lamp under a reply with a hint, and the note it opens, by StudyLamp.tsx. In a letter both are on its paper. */
+.study-lamp {
+  --lamp-ink: #dfc292; --lamp-lit: #ffe5ab; --lamp-wash: #f4b85214;
+  position: relative; display: inline-flex; flex: none; align-items: center; gap: 7px; height: 28px; padding: 0 7px; border-radius: 8px;
+  color: var(--lamp-ink); font-size: 13px; font-weight: 500; line-height: 1.25; white-space: nowrap;
+  cursor: pointer; touch-action: manipulation; user-select: none; -webkit-user-select: none;
+}
+/* A finger gets the room round it as well. */
+.study-lamp::after { content: ''; position: absolute; inset: -7px -3px; }
+.study-lamp canvas, .study-note canvas { flex: none; image-rendering: pixelated; }
+.study-lamp[aria-expanded='true'] { background: var(--lamp-wash); color: var(--lamp-lit); }
+.study-lamp:focus-visible, .study-note button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
+.study-lamp[data-letter] { --lamp-ink: #775021; --lamp-lit: #513306; --lamp-wash: #bb7a1720; }
+.study-lamp[data-letter='moon'] { --lamp-ink: #195267; --lamp-lit: #0d3c4e; --lamp-wash: #1f7f9a20; }
+@media (hover: hover) { .study-lamp:hover { background: var(--lamp-wash); color: var(--lamp-lit); } }
+@media (pointer: coarse) { .study-lamp { height: 34px; font-size: 13.5px; } }
+
+.study-note {
+  position: relative; z-index: 50; display: flex; gap: 14px; width: 405px; max-width: calc(100vw - 32px); padding: 15px 42px 15px 15px;
+  border-radius: 14px; background: var(--note, var(--color-surface-2)); color: var(--note-ink, var(--color-fg)); outline: none;
+  font-size: 14.25px; line-height: 1.45; text-wrap: pretty; overflow-wrap: anywhere;
+  box-shadow: 0 7px 24px #11091355, 0 1px 6px #0004, 0 0 0 1px var(--color-line-2);
+}
+.study-note h3 { margin: 0 0 3px; font-size: 15px; font-weight: 630; letter-spacing: -.1px; }
+.study-note strong { font-weight: 560; }
+.study-note button { position: absolute; top: 5px; right: 4px; display: grid; place-items: center; width: 42px; height: 42px; border-radius: 8px; opacity: .75; cursor: pointer; }
+@media (hover: hover) { .study-note button:hover { background: #8882; opacity: 1; } }
+/* Its point is drawn towards the foot, and turned over when the note is under its lamp. */
+.study-point { display: block; width: 18px; height: 9px; overflow: hidden; }
+.study-point::before { content: ''; position: absolute; left: 3px; top: -7px; width: 12px; height: 12px; transform: rotate(45deg); background: var(--note, var(--color-surface-2)); box-shadow: 1px 1px 0 var(--color-line-2); }
+
+.study-note[data-letter] {
+  --note: #fff3d8; --note-ink: #3b2531; --lip: #de9f56; --rim: #231632; --color-accent: #016576;
+  max-width: calc(100vw - 44px); border-radius: 11px; box-shadow: 0 3px 0 var(--lip), 0 3px 0 3px var(--rim), 0 0 0 3px var(--rim), 0 8px 22px #10061980;
+}
+.study-note[data-letter='moon'] { --note: #e4f7f8; --note-ink: #13293d; --lip: #83c7da; --rim: #151831; --color-accent: #145890; }
+.study-note[data-letter] .study-point { width: 24px; height: 12px; }
+.study-note[data-letter] .study-point::before { left: 5px; top: -9px; width: 14px; height: 14px; box-shadow: 3px 3px 0 var(--rim); }
+.study-note[data-letter][data-side='top'] .study-point { margin-top: 3px; }
+
+@media (max-width: 520px) { .study-note { gap: 12px; padding: 12px 34px 13px 12px; font-size: 14px; } }
+@media (prefers-reduced-motion: no-preference) {
+  .study-note { animation: study-note .14s ease-out; }
+  @keyframes study-note { from { opacity: 0; } }
+}
+
+/* At a letter's foot, opposite Reply. */
+.reply-over .study-lamp { gap: 7px; height: 32px; margin: 0 auto 0 -7px; padding: 0 7px; color: var(--lamp-ink); font-size: 13.5px; font-weight: 550; border-radius: 8px; }
+.reply-over .study-lamp:hover, .reply-over .study-lamp[aria-expanded='true'] { color: var(--lamp-lit); background: var(--lamp-wash); }
+.reply-over .study-lamp::after { inset: -5px 0; }
+.reply-over .study-lamp[data-small] { margin-right: 0; }
+/* It is the last reply's, so it is out of sight until that one is reached, and its room is kept. */
+.talk[data-ahead] .reply-over .study-lamp { visibility: hidden; }

@@ -11,13 +11,17 @@
  *   agent_thought_chunk                 -> assistant thinking, when the thought ends
  *   agent_message_chunk                 -> assistant text, when the reply segment ends
  *   tool_call / tool_call_update        -> assistant tool_use, then user tool_result once completed or failed
- *   usage_update                        -> the context size on each message; a sharp drop is a compact boundary
+ *   usage_update                        -> ends the message, and gives its context size; a sharp drop is a compact boundary
  *   /compact prompt sent and answered   -> status compacting, then compact_result and a compact boundary
  *   session/prompt answered, none left  -> result
  *
  * A prompt sent while a turn runs steers it (agy reads it after its current
  * step), which is what `steer()` uses. SIGINT sends `session/cancel` and agy
  * stays up for the next input.
+ *
+ * Told to go by a signal, agy answers the open prompt `end_turn`, as if the
+ * turn were done, and exits 0. When its stdin closes it just exits. Either way
+ * it kills the commands it was running; only a SIGKILL leaves them behind.
  */
 
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -25,6 +29,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
+import type { TurnFailure } from '@liggi/agent-ui-harness/protocol';
 import type { ProcessAdapter, ProcessHandle, SpawnConfig, SteerOutcome, SteerRequest } from '@liggi/agent-ui-harness/server';
 import { createLogger } from '../services/infrastructure/logger.js';
 import { parseJson } from '../utils/json.js';
@@ -186,7 +191,7 @@ export class AntigravityProcessAdapter implements ProcessAdapter {
     const sessionId = stringExtra(config, 'sessionId') ?? 'session';
     const attachmentDir = path.join(os.tmpdir(), 'lattice-agy-attachments', sessionId.replace(/[^A-Za-z0-9_-]/g, '_'));
     const handle = new AntigravityProcessHandle({
-      cwd, model, resume, attachmentDir, env: { ...agyCloudEnv(this.cloudBilling()), ...config.env },
+      conversationId: sessionId, cwd, model, resume, attachmentDir, env: { ...agyCloudEnv(this.cloudBilling()), ...config.env },
     });
     // A compaction of a session whose process had gone starts a fresh one on agy's own /compact.
     if (stringExtra(config, 'internalCommand') === 'compact') await handle.start('/compact', true);
@@ -198,6 +203,7 @@ export class AntigravityProcessAdapter implements ProcessAdapter {
 }
 
 interface HandleOptions {
+  conversationId: string;
   cwd: string;
   model?: string;
   resume?: string;
@@ -223,6 +229,8 @@ class AntigravityProcessHandle implements ProcessHandle {
 
   private child!: ChildProcessWithoutNullStreams;
   private aliveValue = true;
+  /** Lattice has told agy to exit, so an `end_turn` from it no longer means the turn was finished. */
+  private terminated = false;
   private exitedResolve!: (value: { code: number; signal?: string }) => void;
   readonly exited = new Promise<{ code: number; signal?: string }>((resolve) => {
     this.exitedResolve = resolve;
@@ -252,7 +260,10 @@ class AntigravityProcessHandle implements ProcessHandle {
   private segment = 0;
   /** Per-handle nonce so a respawned agy process never reuses earlier runs' message ids. */
   private readonly runNonce = randomUUID().slice(0, 8);
-  /** Tool calls already announced as tool_use, so an update without the first event still gets one. */
+  /**
+   * Tool calls already announced as tool_use, so an update without the first event still gets one. A
+   * finished call stays: agy reports a background command it killed twice, the second time after the turn's end.
+   */
   private readonly announcedTools = new Set<string>();
   /** The context size at the newest model call, from agy's usage_update. */
   private contextUsed: number | null = null;
@@ -270,6 +281,10 @@ class AntigravityProcessHandle implements ProcessHandle {
     this.child = spawn(agyBinary(), ['acp', '--dangerously-skip-permissions'], {
       cwd: this.options.cwd,
       env: { ...process.env, ...this.options.env },
+      // Ctrl-C in Lattice's terminal goes to its whole foreground group, and agy would report its turn
+      // done. In a group of its own it leaves the turn open and goes when the server does and its stdin
+      // closes, so the next server finds the turn cut off and carries it on.
+      detached: process.platform !== 'win32',
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     this.pid = this.child.pid;
@@ -289,7 +304,7 @@ class AntigravityProcessHandle implements ProcessHandle {
     this.child.on('exit', (code, signal) => {
       if (this.turnOpen) {
         logger.warn('agy exited mid-turn', { code, signal, stderr: this.stderrTail });
-        this.emitError(this.stderrTail.trim() || `Antigravity CLI exited (${signal ?? code})`);
+        this.emitError(this.stderrTail.trim() || `Antigravity CLI exited (${signal ?? code})`, 'process_exited');
       }
       for (const waiter of this.rpcWaiters.values()) waiter.reject(new Error('Antigravity CLI exited'));
       this.rpcWaiters.clear();
@@ -409,6 +424,7 @@ class AntigravityProcessHandle implements ProcessHandle {
       if (this.turnOpen && this.sessionId) this.notify('session/cancel', { sessionId: this.sessionId });
       return;
     }
+    this.terminated = true;
     this.child.kill(sig);
   }
 
@@ -427,6 +443,7 @@ class AntigravityProcessHandle implements ProcessHandle {
       .then((result): PromptEnd => {
         const r = (result ?? {}) as { stopReason?: unknown; usage?: Record<string, unknown> };
         this.addUsage(r.usage);
+        if (this.terminated) return { ok: true, stopReason: 'cancelled' };
         return { ok: true, stopReason: typeof r.stopReason === 'string' ? r.stopReason : 'end_turn' };
       }, (err): PromptEnd => ({ ok: false, error: err instanceof Error ? err.message : String(err) }));
     void end.then((outcome) => {
@@ -568,7 +585,11 @@ class AntigravityProcessHandle implements ProcessHandle {
         this.handleTool(update);
         return;
       case 'usage_update':
+        // agy sends one as each model call ends, after the call's text and before its tool call,
+        // so the message is whole. Nothing else may follow for as long as a background command
+        // runs: a "Waiting on: …" used to reach the log only when its wait was over.
         this.handleContextSize(update.used);
+        this.flush();
         return;
       default:
         return;
@@ -587,7 +608,6 @@ class AntigravityProcessHandle implements ProcessHandle {
     }
     const status = update.status;
     if (status !== 'completed' && status !== 'failed') return;
-    this.announcedTools.delete(callId);
     const rawOutput = (update.rawOutput ?? {}) as Record<string, unknown>;
     const contentText = Array.isArray(update.content)
       ? (update.content as Array<Record<string, unknown>>)
@@ -676,14 +696,14 @@ class AntigravityProcessHandle implements ProcessHandle {
     }));
   }
 
-  private emitError(message: string): void {
+  private emitError(message: string, failure?: TurnFailure): void {
     if (!this.turnOpen) return;
     this.flush();
     this.emitAssistant({ type: 'text', text: message }, `agy-error-${Date.now()}`);
-    this.emitResult(true, 'error_during_execution');
+    this.emitResult(true, 'error_during_execution', failure);
   }
 
-  private emitResult(isError: boolean, subtype: string): void {
+  private emitResult(isError: boolean, subtype: string, failure?: TurnFailure): void {
     if (!this.turnOpen) return;
     this.turnOpen = false;
     const duration = this.turnStartedAt ? Date.now() - this.turnStartedAt : 0;
@@ -691,6 +711,7 @@ class AntigravityProcessHandle implements ProcessHandle {
       type: 'result',
       subtype,
       is_error: isError,
+      ...(failure ? { failure_kind: failure } : {}),
       duration_ms: duration,
       duration_api_ms: duration,
       num_turns: 1,

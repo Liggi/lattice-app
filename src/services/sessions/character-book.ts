@@ -4,14 +4,16 @@
  * there is to say of one of them, read when somebody opens it.
  */
 import type Database from 'better-sqlite3';
-import { BELONGINGS, BELONGING_FOR, type BelongingKind, type CharacterBook, type PersonBrief } from '../../types/character.js';
+import { BELONGINGS, BELONGING_FOR, FIRST_TRAITS, type BelongingKind, type CharacterBook, type PersonBrief, type Trait } from '../../types/character.js';
 import { personIn } from '../../utils/project-places.js';
 import { DatabaseProvider } from '../infrastructure/database-provider.js';
 import { createLogger } from '../infrastructure/logger.js';
 import { experienceOf, PAGE } from './experience.js';
+import { forgetEntry, habitsOf, isJournalId, journalOf, restoreEntry } from './journal.js';
 import { asParams, forgetItem, itemsFor, MAY_READ, restoreItem, stateOf, sweep, THEIRS, viewerOf, type Forgotten, type ItemRow, type Viewer } from './knowledge.js';
 import { peopleIn, settleLook, sittingsOf, type Person } from './people.js';
 import { placesOf } from './project-places.js';
+import { drawn, shownMessages } from './shown-messages.js';
 import { catchUp, settle, traitDetails, traitsOf } from './ways-of-working.js';
 import { lookOf } from './worker-stations.js';
 
@@ -20,18 +22,19 @@ const db = (): Database.Database => DatabaseProvider.getInstance().getDb();
 const list = (values: readonly unknown[]): string => JSON.stringify(values);
 
 /** Who they look like. Settled by where they are first drawn. */
-function lookIn(person: Person, conversationId: string, viewer: Viewer): number {
-  if (person.look !== null) return person.look;
+function lookIn(person: Person, conversationId: string, viewer: Viewer): Pick<PersonBrief, 'look' | 'figure'> {
+  if (person.look !== null) return { look: person.look, figure: person.figure ?? undefined };
   const place = placesOf([viewer.project]).get(viewer.project), who = conversationId === viewer.project ? 0 : lookOf(viewer.project, conversationId, true) ?? 0;
-  const look = place ? personIn(place, who) : who;
-  settleLook(person.characterId, look);
-  return look;
+  const { look, figure } = settleLook(person.characterId, viewer.project, place ? personIn(place, who) : who);
+  return { look, figure: figure ?? undefined };
 }
+
+const isFirst = (trait: Trait): trait is PersonBrief['traits'][number] => (FIRST_TRAITS as readonly Trait[]).includes(trait);
 
 interface Sitting { id: string; character: string; away: number | null; reopened: string | null; archived: number }
 function briefs(conversationIds: readonly string[], viewer: Viewer): Map<string, PersonBrief> {
   const people = peopleIn(conversationIds), ids = [...new Set([...people.values()].map(({ characterId }) => characterId))];
-  const traits = traitsOf(ids), belongings = new Map<string, Set<BelongingKind>>(), used = new Map<string, ItemRow>();
+  const traits = traitsOf(ids), habits = habitsOf(ids, viewer), belongings = new Map<string, Set<BelongingKind>>(), used = new Map<string, ItemRow>();
   // SQLite gives the rest of a row with its MAX.
   for (const row of db().prepare(`SELECT i.*, MAX(COALESCE(i.used_at, 0)) FROM ${THEIRS} WHERE i.character_id IN (SELECT value FROM json_each(@ids)) AND ${MAY_READ} GROUP BY i.character_id, i.kind`).all({ ...asParams(viewer), ids: list(ids) }) as ItemRow[]) {
     belongings.set(row.character_id, (belongings.get(row.character_id) ?? new Set()).add(BELONGING_FOR[row.kind]));
@@ -46,10 +49,12 @@ function briefs(conversationIds: readonly string[], viewer: Viewer): Map<string,
     return [id, {
       characterId: person.characterId,
       name: person.name,
-      look: lookIn(person, id, viewer),
+      ...lookIn(person, id, viewer),
       habit: person.habit,
       belongings: BELONGINGS.filter((kind) => belongings.get(person.characterId)?.has(kind)).map((kind) => ({ id: `b:${kind}`, kind })),
-      traits: traits.get(person.characterId) ?? [],
+      knownFor: traits.get(person.characterId) ?? [],
+      ...(habits.has(person.characterId) && { habits: habits.get(person.characterId) }),
+      traits: (traits.get(person.characterId) ?? []).filter(isFirst),
       // Put away and picked up again is the same session, which was with the same people.
       returned: reopened ? { since: reopened, sameSession: true, together: id !== viewer.project }
         : sitting?.away ? { since: sitting.away, sameSession: false, together: known } : null,
@@ -81,10 +86,13 @@ export function bookOf(characterId: string, viewerId: string): CharacterBook | n
   const { sitting, experience } = experienceOf(characterId, viewer), learned = learnedBy(characterId, viewerId)!, all = sittingsOf(characterId);
   if (!sitting && learned.total === 0) return null;
   catchUp(all);
+  const shown = shownMessages(), details = traitDetails(characterId, viewer.project).map((detail) => ({ ...detail, sources: drawn(detail.sources, shown) }));
   return {
     ...briefs([sitting ?? all[0]], viewer).values().next().value as PersonBrief,
     metAt: db().prepare('SELECT met_at FROM character_people WHERE character_id = ?').pluck().get(characterId) as number,
-    traitDetails: traitDetails(characterId, viewer.project),
+    journal: journalOf(characterId, viewer),
+    knownForDetails: details,
+    traitDetails: details.filter(({ trait }) => isFirst(trait)),
     experience,
     learned,
   };
@@ -95,11 +103,16 @@ export function learnedBy(characterId: string, viewerId: string, offset = 0): Ch
   const viewer = viewerOf(viewerId);
   if (!viewer) return null;
   const total = db().prepare(`SELECT COUNT(*) FROM ${THEIRS} WHERE i.character_id = @characterId AND ${MAY_READ}`).pluck().get({ ...asParams(viewer), characterId }) as number;
-  return { total, entries: itemsFor(characterId, viewerId, { limit: PAGE, offset }) };
+  const shown = shownMessages();
+  return { total, entries: itemsFor(characterId, viewerId, { limit: PAGE, offset }).map((item) => ({ ...item, sources: drawn(item.sources, shown) })) };
 }
 
-/** Forgets an item, or takes a trait off somebody for good. */
+/** Forgets an item, or takes a trait or something in their journal off somebody for good. */
 export function forget(characterId: string, id: string, viewerId: string): Forgotten {
+  if (isJournalId(id)) {
+    const viewer = viewerOf(viewerId);
+    return viewer && forgetEntry(characterId, id, viewer) ? 'forgotten' : 'not-found';
+  }
   if (!id.startsWith('t:')) return forgetItem(id, viewerId);
   if (!bookOf(characterId, viewerId)) return 'not-found';
   db().prepare('INSERT OR IGNORE INTO character_dropped (character_id, id) VALUES (?, ?)').run(characterId, id);
@@ -107,6 +120,10 @@ export function forget(characterId: string, id: string, viewerId: string): Forgo
   return 'forgotten';
 }
 export function restore(characterId: string, id: string, viewerId: string): boolean {
+  if (isJournalId(id)) {
+    const viewer = viewerOf(viewerId);
+    return viewer !== null && restoreEntry(characterId, id, viewer);
+  }
   if (!id.startsWith('t:')) return restoreItem(id, viewerId);
   if (!bookOf(characterId, viewerId) || db().prepare('DELETE FROM character_dropped WHERE character_id = ? AND id = ?').run(characterId, id).changes === 0) return false;
   settle(characterId);

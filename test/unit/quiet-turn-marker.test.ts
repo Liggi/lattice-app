@@ -6,7 +6,8 @@
 import { describe, expect, it } from 'vitest';
 import type { SessionEvent } from '@liggi/agent-ui-harness/protocol';
 import { withoutQuietTurnMarker } from '../../src/constants/quiet-turn.js';
-import { keptQuiet, linesOf, textOf } from '../../src/web/chat/components/Visualiser/Talk/exchange.js';
+import { linesOf, textOf } from '../../src/web/chat/project/said.js';
+import { keptQuiet } from '../../src/web/chat/components/Visualiser/Talk/exchange.js';
 import { eventsToMessages, eventsToRenderItems } from '../../src/web/chat/hooks/useHarnessSession.js';
 import { foldCoordinatorMachinery } from '../../src/web/chat/utils/coordinator-thread.js';
 

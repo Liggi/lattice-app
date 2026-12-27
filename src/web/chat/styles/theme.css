@@ -13,7 +13,12 @@
  * token in src/web/styles/index.css when a class needs it.
  */
 
-:root {
+/* The pictures (Home, Harbour, Moon) and what is drawn on them, and the black
+   image viewers, keep these values under every palette. Something drawn over a picture
+   from outside .scene says so with `data-on-picture`. A plugin's page draws its own
+   colours for a dark page, so it keeps them under a light one. */
+:root,
+:where(.home-frame, .scene, .scene + .lattice-chat-footer, [data-on-picture], [data-image-viewer], [data-outputs-compare]) {
   /* Surfaces and text. Three greys carry hierarchy; there is no fourth. */
   --color-desk: #2a2624;        /* behind the app window (desktop only) */
   --color-bg: #1c1917;          /* app background */
@@ -43,6 +48,24 @@
   --color-rose-rgb: 251 113 133;     /* rose    — destructive, failed */
   --color-violet-rgb: 167 139 250;   /* violet  — a named product concept */
   --color-blue-rgb: 96 165 250;      /* blue    — informational */
+
+  /* What used to be literals in components, all of which assumed a dark page. */
+  --color-raised: #3a3634;          /* the chosen segment, a hovered button */
+  --color-raised-soft: #34302e;
+  --color-menu: #2f2b29;
+  --color-menu-deep: #191715;       /* the model picker */
+  --color-solid: #ece9e6;           /* a filled neutral button, and its label */
+  --color-solid-hover: #ffffff;
+  --color-on-solid: #1c1917;
+  --color-fg-strong: #d6d3d1;       /* a nav icon with something waiting */
+  --color-selection: rgba(34, 211, 238, 0.25);
+  --edge-rgb: 255 255 255;          /* hairlines and sheens drawn as a tint of the ink */
+  --tile-shade: rgb(0 0 0 / 0.28);
+  --window-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 12px 40px rgba(0, 0, 0, 0.45), 0 0 0 0.5px rgba(0, 0, 0, 0.6);
+  --badge-activity-bg: #143037;
+  --badge-activity-fg: #67e8f9;
+  --job-caution: #eab566;
+  --job-failed: #f998a5;
 
   /* Typography. Geist for everything readable; Geist Mono only for code, paths
      and IDs. The wordmark is the single Orbitron use (see .wordmark). */

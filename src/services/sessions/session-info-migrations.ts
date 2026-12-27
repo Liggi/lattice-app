@@ -38,6 +38,7 @@ class SessionInfoSchemaBootstrapRunner {
     this.createProjectPlacesSchema();
     this.createCharactersSchema();
     this.createPeopleSchema();
+    this.createJournalSchema();
   }
 
   private createSessionsAndMetadataSchema(): void {
@@ -564,6 +565,7 @@ class SessionInfoSchemaBootstrapRunner {
    */
   private createPeopleSchema(): void {
     try {
+      const knew = this.db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'character_known_for'`).get() !== undefined;
       this.db.exec(`
         CREATE TABLE IF NOT EXISTS character_people (
           character_id TEXT PRIMARY KEY,
@@ -664,13 +666,43 @@ class SessionInfoSchemaBootstrapRunner {
           since INTEGER NOT NULL,
           PRIMARY KEY (character_id, trait)
         );
+        CREATE TABLE IF NOT EXISTS character_known_for (
+          character_id TEXT NOT NULL,
+          trait TEXT NOT NULL,
+          place INTEGER NOT NULL,
+          seen INTEGER NOT NULL,
+          of INTEGER NOT NULL,
+          assignments INTEGER NOT NULL DEFAULT 0,
+          days INTEGER NOT NULL DEFAULT 0,
+          since INTEGER NOT NULL,
+          PRIMARY KEY (character_id, trait)
+        );
+        CREATE TABLE IF NOT EXISTS character_chances (
+          conversation_id TEXT NOT NULL,
+          seq INTEGER NOT NULL,
+          trait TEXT NOT NULL,
+          did INTEGER NOT NULL,
+          about TEXT NOT NULL,
+          at INTEGER NOT NULL,
+          model TEXT NOT NULL,
+          PRIMARY KEY (conversation_id, seq, trait)
+        );
+        CREATE INDEX IF NOT EXISTS idx_character_chances_trait ON character_chances(trait, at);
       `);
+      // `character_traits` is left as it was for a version from before there were more than seven, which couldn't draw the others.
+      if (!knew) this.db.exec('INSERT INTO character_known_for (character_id, trait, place, seen, of, since) SELECT character_id, trait, place, seen, of, since FROM character_traits');
       const add = (table: string, column: string, type: string): void => {
         if (!(this.db.pragma(`table_info(${table})`) as { name: string }[]).some(({ name }) => name === column)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
       };
       add('character_people', 'name', 'TEXT');
+      add('character_turns', 'model', 'TEXT');
+      // Which reading of a turn `ways` is from. 0 is from before there were more than seven, and is read again.
+      add('character_turns', 'read_as', 'INTEGER NOT NULL DEFAULT 0');
+      // Beside `look` and not in it, where a version from before there were more than thirteen would read it.
+      add('character_people', 'figure', 'INTEGER');
       add('character_items', 'said', 'TEXT');
       add('character_items', 'lasting', 'INTEGER NOT NULL DEFAULT 0');
+      add('character_items', 'gist', 'TEXT');
       // NULLs are all different to a unique index, so whoever has no name yet is no trouble.
       this.db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_character_people_name ON character_people(name COLLATE NOCASE)`);
       nameNew(this.db);
@@ -678,6 +710,108 @@ class SessionInfoSchemaBootstrapRunner {
       this.db.exec(`UPDATE character_items SET kind = 'preference', said = CASE WHEN scope = 'repo' AND widened = 0 AND corrected = 0 THEN text END, scope = CASE WHEN widened = 1 THEN scope ELSE 'project' END WHERE kind = 'check'`);
     } catch (error) {
       this.logger.warn('Could not make the tables of people and what they know', { error });
+    }
+  }
+
+  /**
+   * What is worth remembering of each character's work, and how far that work
+   * has been read for it; see services/sessions/journal.ts. `began` and the
+   * conversation are an assignment. `journal_forgotten` holds hashes alone, as
+   * `character_forgotten` does.
+   */
+  private createJournalSchema(): void {
+    try {
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS journal_read (
+          conversation_id TEXT NOT NULL,
+          began INTEGER NOT NULL,
+          source_id TEXT NOT NULL,
+          character_id TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          read_to INTEGER NOT NULL,
+          tried_to INTEGER NOT NULL DEFAULT 0,
+          tries INTEGER NOT NULL DEFAULT 0,
+          reading INTEGER NOT NULL,
+          PRIMARY KEY (conversation_id, began, source_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_journal_read_character ON journal_read(character_id, project_id);
+        CREATE TABLE IF NOT EXISTS journal_moments (
+          id TEXT PRIMARY KEY,
+          character_id TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          conversation_id TEXT NOT NULL,
+          began INTEGER NOT NULL,
+          source_id TEXT NOT NULL,
+          seq INTEGER NOT NULL,
+          at INTEGER NOT NULL,
+          title TEXT NOT NULL,
+          line TEXT NOT NULL,
+          short TEXT NOT NULL,
+          limits TEXT,
+          quote TEXT NOT NULL,
+          picture TEXT,
+          settled INTEGER NOT NULL,
+          item_id TEXT,
+          from_id TEXT,
+          forgotten_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_journal_moments_project ON journal_moments(project_id, character_id);
+        CREATE TABLE IF NOT EXISTS journal_after (
+          id TEXT PRIMARY KEY,
+          moment_id TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          character_id TEXT NOT NULL,
+          conversation_id TEXT NOT NULL,
+          began INTEGER NOT NULL,
+          source_id TEXT NOT NULL,
+          seq INTEGER NOT NULL,
+          at INTEGER NOT NULL,
+          line TEXT NOT NULL,
+          short TEXT NOT NULL,
+          quote TEXT NOT NULL,
+          settled INTEGER NOT NULL,
+          clears INTEGER NOT NULL DEFAULT 0,
+          own_id TEXT,
+          item_id TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_journal_after_moment ON journal_after(moment_id);
+        CREATE INDEX IF NOT EXISTS idx_journal_after_character ON journal_after(character_id);
+        CREATE TABLE IF NOT EXISTS journal_habits (
+          id TEXT PRIMARY KEY,
+          character_id TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          place INTEGER NOT NULL,
+          word TEXT NOT NULL,
+          mark TEXT,
+          because TEXT NOT NULL,
+          moments TEXT NOT NULL,
+          forgotten_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_journal_habits_character ON journal_habits(character_id, project_id);
+        CREATE TABLE IF NOT EXISTS journal_habits_read (
+          character_id TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          works INTEGER NOT NULL,
+          PRIMARY KEY (character_id, project_id)
+        );
+        CREATE TABLE IF NOT EXISTS journal_calls (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          day TEXT NOT NULL,
+          at INTEGER NOT NULL,
+          what TEXT NOT NULL,
+          model TEXT NOT NULL,
+          held_usd REAL NOT NULL,
+          usd REAL
+        );
+        CREATE INDEX IF NOT EXISTS idx_journal_calls_day ON journal_calls(day);
+        CREATE TABLE IF NOT EXISTS journal_forgotten (
+          key TEXT NOT NULL,
+          id TEXT NOT NULL,
+          PRIMARY KEY (key, id)
+        );
+      `);
+    } catch (error) {
+      this.logger.warn('Could not make the tables of what is worth remembering', { error });
     }
   }
 
@@ -1382,6 +1516,10 @@ class SessionInfoSchemaBootstrapRunner {
     }
     this.db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_session_inbox_delivery
       ON session_inbox(session_id, delivery_id) WHERE delivery_id IS NOT NULL`);
+    // Lookups by delivery id across every session (`jobNoticeAt`), which the
+    // index above cannot serve: without this each one read the whole table.
+    this.db.exec(`CREATE INDEX IF NOT EXISTS idx_session_inbox_delivery_time
+      ON session_inbox(delivery_id, created_at) WHERE delivery_id IS NOT NULL`);
   }
 
   /** Inboxes created before delivery into a running turn: the reservation and after-turn columns. */

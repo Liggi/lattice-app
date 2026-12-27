@@ -7,7 +7,7 @@
  */
 
 import { type JSX, useCallback, useMemo, useState } from 'react';
-import { isActiveJobState, type JobRecord, type JobsFeedResponse } from '@/types/jobs';
+import { isActiveJobState, isWork, type JobRecord, type JobsFeedResponse } from '@/types/jobs';
 import { CrossSessionSidebar } from '../CrossSessionSidebar';
 import { useSessionsSidebarState } from '../../hooks/useSessionsSidebarState';
 import { RunningShell, type JobsTab } from './RunningPage';
@@ -419,10 +419,44 @@ function buildSyntheticFeed(now: number): JobsFeedResponse {
       externalUrl: null,
       detailView: null,
     },
+    {
+      id: 'local:conv-site-7:Website+preview',
+      provider: 'local',
+      providerLabel: 'Local',
+      label: 'Website preview',
+      state: 'working',
+      stateReason: null,
+      session: 'conv-site-7',
+      project: { id: 'conv-site-3', name: 'Public website redesign', kind: 'project' },
+      done: 0,
+      total: null,
+      unit: 'items',
+      why: 'Keeps the static build of the redesigned site up for review on the tailnet',
+      startedAt: now - 3 * HOUR - 12 * MIN,
+      movedAt: now - 3 * HOUR - 12 * MIN,
+      updatedAt: now - 2 * MIN,
+      endedAt: null,
+      ratePerMin: null,
+      etaAt: null,
+      etaGuess: false,
+      provenance: 'Self-reported by command',
+      command: 'python3 -m http.server 4186 --bind 100.64.0.12 --directory /tmp/site-preview',
+      pid: 61422,
+      exitCode: null,
+      logTail: [
+        `100.64.0.31 - - [${hhmmss(now - 41 * MIN)}] "GET / HTTP/1.1" 200 -`,
+        `100.64.0.31 - - [${hhmmss(now - 41 * MIN)}] "GET /assets/site.css HTTP/1.1" 200 -`,
+        `100.64.0.31 - - [${hhmmss(now - 2 * MIN)}] "GET /demo/ HTTP/1.1" 200 -`,
+      ],
+      canStop: true,
+      externalUrl: null,
+      detailView: null,
+      service: true,
+    },
     ...finishedHistory,
   ];
 
-  const active = jobs.filter((j) => isActiveJobState(j.state));
+  const active = jobs.filter((j) => isActiveJobState(j.state) && isWork(j));
   return {
     jobs,
     activeCount: active.length,
@@ -455,7 +489,7 @@ export function RunningLab(): JSX.Element {
           ? { ...job, state: 'cancelled' as const, stateReason: 'Stopped from Jobs', endedAt: now, canStop: false }
           : job,
       );
-      const active = jobs.filter((j) => isActiveJobState(j.state));
+      const active = jobs.filter((j) => isActiveJobState(j.state) && isWork(j));
       return {
         ...prev,
         jobs,

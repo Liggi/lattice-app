@@ -64,6 +64,7 @@ function Harness({ jobs }: { jobs: JobRecord[] }) {
         sidebarOpen={false}
         onToggleSidebar={() => undefined}
         feed={feed(jobs)}
+        onStop={async () => undefined}
         tab={tab}
         onSelectTab={setTab}
         providers={[{ id: 'local', label: 'Local' }]}
@@ -80,14 +81,14 @@ describe('Jobs page', () => {
   it('leads with Now: each project with work running, then Recently finished, on one screen', () => {
     render(<Harness jobs={[running, finished]} />);
     const tabs = within(screen.getAllByRole('tablist', { name: 'Job status' })[0]).getAllByRole('tab');
-    expect(tabs.map((t) => t.textContent)).toEqual(['Now', 'Finished']);
+    expect(tabs.map((t) => t.textContent)).toEqual(['Now', 'Services', 'Finished']);
     expect(tabs[0].getAttribute('aria-selected')).toBe('true');
 
     const headings = [...screen.getByTestId('running-list').querySelectorAll('h2')].map((h) => h.textContent);
     expect(headings).toEqual(['Lattice glow-up', 'Recently finished']);
     expect(screen.getByTestId('running-list').textContent).toContain('Notes indexed');
 
-    fireEvent.click(tabs[1]);
+    fireEvent.click(screen.getByRole('tab', { name: 'Finished' }));
     expect(screen.getByTestId('running-list').textContent).toContain('Notes indexed');
     expect(screen.getByTestId('running-list').textContent).not.toContain('Screens captured');
   });
@@ -114,11 +115,11 @@ describe('Jobs page', () => {
     expect(section('recent').textContent).toContain('Broke early');
     const stuckRow = list.querySelector('[data-job-row="local:conv-w:Stuck"]') as HTMLElement;
     expect(within(stuckRow).getByTestId('job-row-status').textContent).toBe('Stalled');
-    expect(stuckRow.querySelector('[data-job-cube]')?.getAttribute('data-job-cube')).toBe('stalled');
+    expect(stuckRow.querySelector('[data-job-sheets]')?.getAttribute('data-job-sheets')).toBe('stalled');
     expect(within(stuckRow).getByTestId('job-row-when').textContent).toMatch(/^(Moved|Started) (\d{2}:\d{2}|\d{1,2} [A-Z][a-z]{2})$/);
     const brokeRow = list.querySelector('[data-job-row="local:conv-w:Broke"]') as HTMLElement;
     expect(within(brokeRow).getByTestId('job-row-status').textContent).toBe('Timed out');
-    expect(brokeRow.querySelector('[data-job-cube]')?.getAttribute('data-job-cube')).toBe('failed');
+    expect(brokeRow.querySelector('[data-job-sheets]')?.getAttribute('data-job-sheets')).toBe('failed');
 
     window.matchMedia = ((query: string) => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
     fireEvent.click(list.querySelector('[data-job-row="local:conv-w:Broke"]') as HTMLElement);
@@ -129,11 +130,11 @@ describe('Jobs page', () => {
     expect(within(drawer).queryByRole('button', { name: 'Details' })).toBeNull();
   });
 
-  it('lets the cube say a plain run and the header name its project, with why in the detail pane and the worker opened from there', () => {
+  it('lets the sheets say a plain run and the header name its project, with why in the detail pane and the worker opened from there', () => {
     render(<Harness jobs={[{ ...running, done: 0, total: null }]} />);
     const row = document.querySelector('[data-job-row="local:conv-w:Screens"]') as HTMLElement;
     expect(row.textContent).toBe('Screens captured' + row.querySelector('[data-testid="job-row-when"]')?.textContent);
-    expect(row.querySelector('[data-job-cube]')?.getAttribute('data-job-cube')).toBe('running');
+    expect(row.querySelector('[data-job-sheets]')?.getAttribute('data-job-sheets')).toBe('working');
     expect(within(row).queryByTestId('job-row-status')).toBeNull();
     expect(row.textContent).not.toContain('Show the new Jobs page before review');
 
@@ -163,9 +164,9 @@ describe('Jobs page', () => {
     const section = (key: string) => list.querySelector(`[data-section="${key}"]`)?.parentElement as HTMLElement;
     const beta = section('project:pb');
     expect(beta.querySelector('[data-testid="section-count"]')).toBeNull();
-    expect([...beta.querySelectorAll('[data-job-row]')].map((r) => r.getAttribute('data-job-row'))).toEqual(['b1', 'b2']);
+    expect([...beta.querySelectorAll('[data-job-row]')].map((r) => r.getAttribute('data-job-row'))).toEqual(['b2', 'b1']);
     expect(beta.querySelector('[data-job-row="b1"] [data-project-mark]')).toBeNull();
-    expect(beta.querySelector('[data-job-row="b1"]')?.textContent).toBe('Beta newest run' + beta.querySelector('[data-job-row="b1"] [data-testid="job-row-when"]')?.textContent + '3 / 10');
+    expect(beta.querySelector('[data-job-row="b1"]')?.textContent).toBe('Beta newest run' + beta.querySelector('[data-job-row="b1"] [data-testid="job-row-when"]')?.textContent + '3 of 10');
     expect(section('sessions').textContent).toContain('A lone session');
     const recent = section('recent');
     expect([...recent.querySelectorAll('[data-job-row]')].map((r) => r.getAttribute('data-job-row'))).toEqual(['b3', 'g1']);
@@ -174,7 +175,7 @@ describe('Jobs page', () => {
     expect(recent.querySelector('[data-job-row="g1"] [data-project-mark]')).toBeTruthy();
   });
 
-  it('says what an unnamed session\'s job is doing on its row, never a placeholder or link', () => {
+  it('names no unnamed session, and leaves a program\'s own text to the job\'s page', () => {
     const waiting = job({
       id: 'w1',
       label: 'Accuracy checks on lost-context and contradicts-self monitors',
@@ -188,12 +189,53 @@ describe('Jobs page', () => {
     const named = job({ id: 'n1', label: 'Named run', state: 'working', stage: 'Reading', project: { id: 'conv-n', name: 'A lone session', kind: 'session' } });
     render(<Harness jobs={[waiting, named]} />);
     const row = screen.getByTestId('running-list').querySelector('[data-job-row="w1"]') as HTMLElement;
-    expect(row.querySelector('[data-testid="job-row-activity"]')?.textContent).toBe('p_ash_lost_prior_context=reading; n_ash_contradicts_self=scanning');
+    expect(row.textContent).not.toContain('p_ash');
     expect(row.querySelector('[data-testid="job-row-status"]')?.textContent).toBe('Waiting');
     expect(row.textContent).not.toContain('New session');
     const other = screen.getByTestId('running-list').querySelector('[data-job-row="n1"]') as HTMLElement;
     expect(other.textContent).toContain('A lone session');
-    expect(other.querySelector('[data-testid="job-row-activity"]')).toBeNull();
+    expect(other.querySelector('[data-testid="job-row-activity"]')?.textContent).toBe('Reading');
+  });
+
+  it('lists a service only on the Services tab', () => {
+    const p = { id: 'pw', name: 'Public website', kind: 'project' as const };
+    const preview = job({ id: 'svc', message: 'Expires 21 Dec, 08:30 GMT', label: 'Website preview', state: 'working', done: 0, total: null, service: true, canStop: true, project: p, command: 'python3 -m http.server 4186' });
+    const build = job({ id: 'b1', label: 'Site build', state: 'working', project: p });
+    render(<Harness jobs={[preview, build, finished]} />);
+    const list = screen.getByTestId('running-list');
+    expect([...list.querySelectorAll('h2')].map((h) => h.textContent)).toEqual(['Public website', 'Recently finished']);
+    const section = (key: string) => list.querySelector(`[data-section="${key}"]`)?.parentElement as HTMLElement;
+    expect([...section('project:pw').querySelectorAll('[data-job-row]')].map((r) => r.getAttribute('data-job-row'))).toEqual(['b1']);
+    expect(list.querySelector('[data-service-row]')).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: 'Services' }));
+    expect(list.querySelectorAll('[data-job-row]')).toHaveLength(1);
+    const row = list.querySelector('[data-job-row="svc"]') as HTMLElement;
+    expect(row.hasAttribute('data-service-row')).toBe(true);
+    expect(row.textContent).toContain('Expires 21 Dec');
+    fireEvent.click(within(list).getByRole('button', { name: 'Stop' }));
+    expect(within(list).getByText('Stop this service?')).toBeTruthy();
+    fireEvent.click(within(list).getByRole('button', { name: 'Cancel' }));
+    expect(row.textContent).toContain('Public website');
+    expect(row.textContent).not.toMatch(/Running|Waiting|Stalled/);
+    fireEvent.click(row);
+    const detail = screen.getAllByTestId('running-detail').at(-1)!;
+    expect(within(detail).getByTestId('job-card-state').textContent).toBe('Service');
+  });
+
+  it('keeps the server mark on a stopped service in Finished and its detail', () => {
+    const stopped = job({ id: 'svc-done', label: 'Docs preview', state: 'cancelled', done: 0, total: null, service: true, endedAt: now - MIN, project: { id: 'pw', name: 'Public website', kind: 'project' } });
+    render(<Harness jobs={[stopped]} />);
+    expect(screen.getByTestId('running-list').querySelector('[data-job-row]')).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: 'Services' }));
+    expect(screen.getByText('No services running')).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: 'Finished' }));
+    const row = screen.getByTestId('running-list').querySelector('[data-job-row="svc-done"]') as HTMLElement;
+    expect(row.querySelector('.lucide-server')).toBeTruthy();
+    expect(row.textContent).toContain('Stopped');
+    fireEvent.click(row);
+    const detail = screen.getAllByTestId('running-detail').at(-1)!;
+    expect(within(detail).getByTestId('job-card-state').textContent).toBe('Stopped');
+    expect(within(detail).getByTestId('job-card-state').querySelector('.lucide-server')).toBeTruthy();
   });
 
   it('reads calmly with nothing running: only Recently finished', () => {

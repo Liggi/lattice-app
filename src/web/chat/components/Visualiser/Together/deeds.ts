@@ -1,4 +1,5 @@
 /** What people do besides standing at their work: on their way about, where they stop, and with one another. Words only, for the planner and the painter to share. */
+import type { Gesture } from '@/utils/work-gestures';
 import type { Belonging } from '../Belongings/kinds';
 import type { Activity, Face } from '../Crew/actors';
 
@@ -27,7 +28,9 @@ export type Deed = Errand | Pause | Burst
   /** Bringing a report, and taking it. `leave` puts it on the table with nobody free to. */
   | 'finish' | 'hand' | 'expect' | 'receive' | 'leave'
   /** Setting down what stays, and what they do with a quiet moment. */
-  | 'place' | 'habit';
+  | 'place' | 'habit'
+  /** What really happened, as it is seen in their hands: see Deskwork. */
+  | Gesture;
 
 /** From one tick to another. */
 export interface Doing {

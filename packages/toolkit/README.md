@@ -203,7 +203,7 @@ One known gap: a few `scrollbar-*` classes in the tokens reference a Tailwind pl
 
 - **`core`** — `onSubmit(message, { workingDirectory, attachments })` (required), plus `value` / `onChange(value, cursor)` for controlled use, `placeholder`, `isLoading`, `disabled`, `sessionId`, and `inputAttributes` (attributes set on the editable element, such as an `id`, an `aria-label` or combobox state, updated live).
 - **`features`** — toggles: `enableAttachments`, `enableFileAutocomplete`, `showStatusBar`, `showMenu`.
-- **`runtimeConfig`** — what the status bar reports and what the autocompletes offer: `isSessionActive`, `isSessionConnected`, `isStopRequested`, `isInitializing`, `hasBackgroundTasks`, `scheduledWakeup`, `sessionStartTime`, `sessionUsage` (token counts), `sessionModel` / `sessionModelFallback` (the model actually serving, flagged when it differs from the configured one), `queuedMessages`, and the file/command sources `fileSystemEntries` / `onFetchFileSystem` / `availableCommands` / `onFetchCommands`.
+- **`runtimeConfig`** — what the status bar reports and what the autocompletes offer: `isSessionActive`, `isSessionConnected`, `isStopRequested`, `isInitializing`, `hasBackgroundTasks`, `isTurnWaiting` (the turn is open but parked on work the agent started), `scheduledWakeup`, `sessionStartTime`, `sessionUsage` (token counts), `sessionModel` / `sessionModelFallback` (the model actually serving, flagged when it differs from the configured one), `queuedMessages`, and the file/command sources `fileSystemEntries` / `onFetchFileSystem` / `availableCommands` / `onFetchCommands`.
 - **`permissionConfig`** — `onStop`, `onInterrupt`.
 - **`renderMenu`** — render prop for the menu area below the input, called with `{ onClose }` when `showMenu` is on.
 

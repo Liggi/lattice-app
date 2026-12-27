@@ -2,6 +2,7 @@
 
 import { workerIsWorking, workerWaitingOn, type WorkerCardState } from '@/types/worker-events';
 import { activityOf } from '@/utils/work-activity';
+import { drawnAs } from '@/utils/cast';
 import { seat, shown, type Station } from '@/utils/worker-stations';
 import type { Bearing } from '../Crew/actors';
 import type { Member } from '../Together/company';
@@ -30,18 +31,18 @@ export function placeWorkers(workers: readonly WorkerCardState[]): { at: Map<num
 /** Everybody in the project as people, by conversation. */
 export type Briefs = Readonly<Record<string, PersonBrief>>;
 
-/** Whose face each of the thirteen has here, where it is somebody's own rather than the place's. */
+/** Whose face each of the thirteen places has here, where it is somebody's own rather than the place's. */
 export function facesOf(briefs: Briefs | undefined, conversationId: string, at: ReturnType<typeof placeWorkers>['at']): Map<number, number> {
   const sessions: [number, string][] = [[0, conversationId], ...[...at].map(([who, { worker }]): [number, string] => [who, worker.worker])];
-  return new Map(sessions.flatMap(([who, session]) => (briefs?.[session] ? [[who, briefs[session].look]] : [])));
+  return new Map(sessions.flatMap(([who, session]) => (briefs?.[session] ? [[who, drawnAs(briefs[session])]] : [])));
 }
 
 /** What a scene draws of somebody besides their work. */
 export function selfOf(brief: PersonBrief | undefined): Pick<Member, 'look' | 'habit' | 'carries' | 'familiar' | 'consulted'> {
   if (!brief) return {};
-  const { look, habit, belongings, returned, used } = brief, has = new Set(belongings.map(({ kind }) => kind));
+  const { habit, belongings, returned, used } = brief, has = new Set(belongings.map(({ kind }) => kind));
   return {
-    look, habit,
+    look: drawnAs(brief), habit,
     carries: has.size ? BELONGINGS.filter((kind) => has.has(kind)) : undefined,
     familiar: returned?.together || undefined,
     consulted: used ? { at: used.at, uses: used.kind, blank: used.state === 'missing' || undefined } : undefined,

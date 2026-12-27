@@ -1,16 +1,20 @@
+import { isGesture } from '@/utils/work-gestures'
 import { isSeated, type Part } from './actors'
 import type { Frame } from './acting'
 import { type Pen, surface } from '../Quayside/paint'
 import { wornBefore, wornBehind } from '../Belongings/paint'
 import { lookOf } from '../Elsewhere/dress'
+import { figureOf } from '@/utils/cast'
+import { clothing, legs, sleeves } from './clothing'
 import { clothes, portrait, rim, silver } from './portrait'
+import { footmark } from './footmark'
 
 const glove='#fff2cc',glass='#6effef', boot='#282445',peach='#ffc579'
 const bright='#fffbe7'
 
 function feet(p:Pen,a:Part,f:Frame,moon:boolean){
   const {r,line}=p
-  const {c}=clothes(a.id)
+  const {c}=clothes(a.id),who=figureOf(a.id),own=moon||!who?null:legs(who)
   for(const side of [1,-1]){
     const step=a.step
     const [dx,dy]=step?.feet[side===1?0:1]??[0,0]
@@ -23,8 +27,8 @@ function feet(p:Pen,a:Part,f:Frame,moon:boolean){
     const kneeY=Math.round((y-7)/2)
     line(side*2-2,-7,kneeX-2,kneeY-2,rim,5)
     line(kneeX-2,kneeY-2,x-2,y-3,rim,5)
-    line(side*2-1,-7,kneeX-1,kneeY-1,moon?silver[1]:'#493453',3)
-    line(kneeX-1,kneeY-1,x-1,y-3,moon?silver[0]:boot,3)
+    line(side*2-1,-7,kneeX-1,kneeY-1,moon?silver[1]:own?.[1]??'#493453',3)
+    line(kneeX-1,kneeY-1,x-1,y-3,moon?silver[0]:own?.[0]??boot,3)
     r(kneeX-1,kneeY-1,3,1,moon?glove:'#86515a')
     const toe=f.view==='forward'||f.view==='away'?side:1
     r(x-2,y-3,5,4,rim);r(x+toe-2,y-2,5,3,rim)
@@ -42,6 +46,7 @@ function coat(p:Pen,a:Part,f:Frame,moon:boolean,t:number){
   const {id}=a
   const wind=Math.round(Math.sin(t*2.7+id)*1.2)+f.loose
   const chest=side?3:front?0:2
+  const who=figureOf(id)
   if(moon){
     // A two-piece ceramic shell over the dark flex joint. The folded collar
     // catches sky light. The cylinders sit behind the near shoulder.
@@ -62,7 +67,7 @@ function coat(p:Pen,a:Part,f:Frame,moon:boolean,t:number){
       r(-5,-12,11,10,rim);r(-4,-11,9,8,silver[2]);r(-3,-9,7,6,silver[0])
       r(-2,-8,5,2,glass);r(-1,-5,3,1,c[2])
     }
-  }else{
+  }else if(!who){
     // Long oilskin or short waistcoat, with lit pleats and side satchel.
     const long=id===0||id===5||id===11
     const hem=long?-2:-3
@@ -90,6 +95,7 @@ function coat(p:Pen,a:Part,f:Frame,moon:boolean,t:number){
     }
     }
   }
+  if(who){clothing(p,who,f,moon);return}
   if(id===0||id===9||id===5){
     // Cloth trails the shoulder instead of moving the entire head.
     const scarf=id===5?'#ffe984':trim
@@ -118,24 +124,24 @@ function hand(p:Pen,id:number,x:number,y:number,moon:boolean):void{
 }
 function arm(p:Pen,a:Part,f:Frame,moon:boolean,near:boolean){
   const {r,line,px}=p
-  const {c}=clothes(a.id)
+  const {c}=clothes(a.id),who=figureOf(a.id)
   const [x,y]=near?f.wrist:f.free
   const front=f.view==='forward'||f.view==='away'
-  const sx=(front?(near?5:-5):near?-1:-4)+f.lean
-  const sy=-10+f.lift
+  const w=who?.build??0,sx=(front?(near?5+w:-5-w):near?-1:-4-w)+f.lean
+  const sy=-10+f.lift-(who?.height??0)
   const dx=x-sx
   const raised=y<sy-2
   const bx=raised&&f.points&&near?Math.round(sx+dx*.45):raised?Math.round(sx+dx*.65)+(near?1:-1):Math.round(sx+dx*.38)
   // A signal is given with a straight arm.
   const by=raised&&(a.act||f.points&&near)?Math.round(sy+(y-sy)*.42):raised?sy-1:Math.round((sy+y)*.5)+2
-  const cloth=moon?silver:c
+  const cloth=moon?silver:c,[upper,lower]=who?sleeves(who,moon):[cloth,cloth]
   // Sleeve, elbow, cuff and palm have a shared joint in every pose.
   line(sx-2,sy-2,bx-2,by-2,rim,5)
   line(bx-2,by-2,x-2,y-2,rim,5)
-  line(sx-1,sy-1,bx-1,by-1,cloth[0],3)
-  line(bx-1,by-1,x-1,y-1,cloth[1],3)
-  line(sx-1,sy-1,bx-1,by-1,cloth[2],2)
-  line(bx-1,by-1,x-1,y-1,cloth[2])
+  line(sx-1,sy-1,bx-1,by-1,upper[0],3)
+  line(bx-1,by-1,x-1,y-1,lower[1],3)
+  line(sx-1,sy-1,bx-1,by-1,upper[2],2)
+  line(bx-1,by-1,x-1,y-1,lower[2])
   r(sx-1,sy-1,3,2,c[2]);r(sx-1,sy-2,3,1,c[3])
   px(sx+1,sy-1,moon?bright:c[3])
   if(raised)r(x-1,y+2,3,2,c[1])
@@ -147,35 +153,38 @@ function arm(p:Pen,a:Part,f:Frame,moon:boolean,near:boolean){
 export interface Layers {under?:(p:Pen)=>void;mid?:(p:Pen)=>void;/** Over both arms, for what they hold up between themselves and us. */last?:(p:Pen)=>void;/** It is on the far side of them from us, and so are both arms. */beyond?:boolean;/** The arm on the far side goes up behind their head. */past?:boolean}
 export function person(p:Pen,part:Part,f:Frame,moon:boolean,t:number,layers?:Layers):void{
   const a={...part,id:lookOf(part.id)}
-  const {id,x,y}=a
+  const {id,x,y}=a,tall=figureOf(id)?.height??0
   const seated=isSeated(a.place)
   const scene=p
   // Somebody with half of what two people hold takes up more room.
-  p=layers?roomy??=surface(ROOMY,52):actor??=surface(48,52)
+  // Hats and hair of the later ones go higher and wider.
+  // So does a parcel or a lens held up over their head.
+  const sole=isGesture(part.doing?.kind)||figureOf(id)?46:36
+  p=layers?roomy??=surface(ROOMY,62):sole===46?tallest??=surface(56,62):actor??=surface(48,52)
   const middle=p.w/2
   p.g.clearRect(0,0,p.w,p.h)
-  p.at(middle,36,f.flip,()=>{
+  p.at(middle,sole,f.flip,()=>{
     if(seated)p.g.translate(0,2)
     if(layers?.beyond){layers.mid?.(p);arm(p,a,f,moon,false);arm(p,a,f,moon,true)}
     feet(p,a,f,moon)
     if(!layers?.beyond&&(f.free[1]>-13||layers?.past))arm(p,a,f,moon,false)
     layers?.under?.(p)
-    p.at(f.lean,-1+f.lift,false,()=>{wornBehind(p,a,f,moon);coat(p,a,f,moon,t);wornBefore(p,a,f,moon)})
-    p.at(f.lean+f.turn,-17+f.lift+f.tilt,false,()=>portrait(p,id,moon,f))
+    p.at(f.lean,-1+f.lift-tall,false,()=>{wornBehind(p,a,f,moon);coat(p,a,f,moon,t);wornBefore(p,a,f,moon)})
+    p.at(f.lean+f.turn,-17+f.lift+f.tilt-tall,false,()=>portrait(p,id,moon,f))
     if(layers?.beyond)return
     if(f.free[1]<=-13&&!layers?.past)arm(p,a,f,moon,false)
     layers?.mid?.(p)
     arm(p,a,f,moon,true)
     layers?.last?.(p)
   })
-  illuminate(scene,p,a,x,y,moon)
+  illuminate(scene,p,a,f.flip,x,y,moon,sole)
 }
 
 // Shade a single sprite before it meets the scenery. The first opaque
 // pixels pick up rim light and cast a short projected shadow under the feet.
-let actor:Pen|undefined,roomy:Pen|undefined
+let actor:Pen|undefined,tallest:Pen|undefined,roomy:Pen|undefined
 const ROOMY=84
-function illuminate(p:Pen,s:Pen,a:Part,x:number,y:number,moon:boolean){
+function illuminate(p:Pen,s:Pen,a:Part,flip:boolean,x:number,y:number,moon:boolean,sole:number){
   const {w,h,g}=s
   const img=g.getImageData(0,0,w,h),d=img.data
   const lit=a.open*(a.place===5||a.place===0||a.place===1?1:.35)
@@ -193,7 +202,7 @@ function illuminate(p:Pen,s:Pen,a:Part,x:number,y:number,moon:boolean){
       const close=1-d[i+side*4+3]/255
       const edge=1-d[i-side*4+3]/255
       const up=1-d[i-w*4+3]/255
-      const floor=(v-20)*.038
+      const floor=(v-sole+16)*.038
       const band=Math.min(1,Math.max(0,.7+(u-w/2)*side*.04))
       const hot=strength*(.066*band+.39*close+.25*up)*Math.max(.35,1-floor*.67)
       const bounce=edge*.18+up*.13
@@ -202,16 +211,18 @@ function illuminate(p:Pen,s:Pen,a:Part,x:number,y:number,moon:boolean){
       d[i+1]=gr+(255-gr)*(hot*(cold?.94:.65)+.64*bounce)+4
       d[i+2]=b+(255-b)*(hot*(cold?1:.25)+bounce)+4
     }
-    if(hi>lo&&v<36){
-      const row=Math.round((36-v)*.26)
+    if(hi>lo&&v<sole){
+      const row=Math.round((sole-v)*.26)
       if(row===last)continue
       last=row
-      const off=Math.round((36-v)*side*(.28+.13*lit))
+      const off=Math.round((sole-v)*side*(.28+.13*lit))
       p.r(x+lo-w/2-off,y+row,hi-lo+1,1,'#0e113b63')
     }
   }
   g.putImageData(img,0,0)
   p.oval(x,y+1,11,3,'#140d3159');p.oval(x,y+1,7,2,'#0e10277f')
+  // Somebody still in the boat or the shuttle has no ground under them.
+  if(a.marked&&!a.aboard?.in)footmark(p,a,flip,moon)
 
-  p.add(s,x-w/2,y-36)
+  p.add(s,x-w/2,y-sole)
 }

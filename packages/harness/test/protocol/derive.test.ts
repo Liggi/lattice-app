@@ -93,6 +93,31 @@ describe('deriveStatus', () => {
     expect(deriveStatus(events)).toBe('idle')
   })
 
+  it('stays idle when late tool_result events land after turn:end (Dec 17 Codex background command)', () => {
+    const events = [
+      makeEvent('run:start'),
+      makeEvent('input:sent', { text: 'watch jobs' }),
+      makeEvent('run:ready'),
+      makeContentEvent([{ type: 'tool_use', id: 'exec-1', name: 'Bash', input: {} }]),
+      makeContentEvent([{ type: 'text', text: 'NO_REPLY' }]),
+      makeEvent('turn:end', { usage: {} }),
+      makeEvent('result', {
+        blocks: [{ type: 'tool_result', tool_use_id: 'exec-1', content: 'succeeded\nexit 0\n' }],
+        parentToolUseId: null,
+      }),
+      makeEvent('result', {
+        blocks: [{ type: 'tool_result', tool_use_id: 'exec-2', content: 'panel-s0 succeeded\n' }],
+        parentToolUseId: null,
+      }),
+    ]
+    expect(deriveStatus(events)).toBe('idle')
+
+    // Once a real new turn opens, a subsequent result reads streaming again.
+    events.push(makeEvent('input:sent', { text: 'next step' }))
+    events.push(makeEvent('result', { blocks: [{ type: 'tool_result', tool_use_id: 'exec-3', content: 'ok' }] }))
+    expect(deriveStatus(events)).toBe('streaming')
+  })
+
   it('stays idle when a background subagent keeps streaming after turn:end', () => {
     // A backgrounded Agent returns its tool_result immediately, so the main
     // thread reaches turn:end while the subagent writes into the same log.

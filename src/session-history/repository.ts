@@ -10,6 +10,7 @@ import type { SessionEvent } from '@liggi/agent-ui-harness/protocol';
 import { SESSION_TYPE_INDEX } from '../harness/sqlite-event-storage.js';
 import { DatabaseProvider } from '../services/infrastructure/database-provider.js';
 import { parseJson } from '../utils/json.js';
+import { prepared } from '../utils/prepared.js';
 import type {
   RawEvent,
   SessionCategories,
@@ -549,19 +550,48 @@ export function getEvents(conversationId: string, opts: EventQueryOptions = {}):
 
 /** The newest seq and the number of events of these types: what a fold over them depends on. */
 export function getEventsVersion(conversationId: string, types: ReadonlyArray<string>): { maxSeq: number; count: number } {
-  const row = getDb().prepare(
+  const row = prepared(getDb(),
     `SELECT MAX(seq) AS maxSeq, COUNT(*) AS count FROM harness_events
       WHERE session_id = ? AND type IN (${types.map(() => '?').join(',')})`,
   ).get(conversationId, ...types) as { maxSeq: number | null; count: number };
   return { maxSeq: row.maxSeq ?? 0, count: row.count };
 }
 
-/** Events of the given types, newest first, read lazily so a caller that stops early parses only what it read. */
+/** Reading a row by its seq costs at least as much as walking past this many. */
+const WALK_PAST = 10;
+
+/**
+ * Events of the given types, newest first, read lazily so a caller that stops early parses only what it read.
+ *
+ * Their seqs come from the type index a batch at a time, so finding the newest
+ * event does not list a long history. A batch that lies close together, as
+ * `content` usually does, is read by walking that part of the log: seeking
+ * 15,000 rows one by one took 3.5s where walking them took 40ms. One that is
+ * spread out is sought row by row, since a log can also hold 250,000 events
+ * and only a few of these (both measured 2026-12-27).
+ */
 export function* iterateEventsNewestFirst(conversationId: string, types: readonly string[]): Generator<RawEvent> {
-  const rows = getDb()
-    .prepare(`SELECT * FROM harness_events WHERE session_id = ? AND seq IN (${seqsOfTypes('session_id = ?', types)}) ORDER BY seq DESC`)
-    .iterate(conversationId, conversationId, ...types) as IterableIterator<Record<string, unknown>>;
-  for (const row of rows) yield rowToEvent(row);
+  const db = getDb();
+  const newestOfType = `SELECT seq FROM (SELECT seq FROM harness_events INDEXED BY ${SESSION_TYPE_INDEX} WHERE session_id = ? AND type = ? AND seq < ? ORDER BY seq DESC LIMIT ?)`;
+  const newest = prepared(db, `${types.map(() => newestOfType).join(' UNION ')} ORDER BY seq DESC LIMIT ?`).pluck();
+  // Compiled when there are rows to read: most sessions have none of the types asked for.
+  const walk = () => db.prepare(
+    `SELECT * FROM harness_events WHERE session_id = ? AND seq BETWEEN ? AND ? AND +type IN (${types.map(() => '?').join(',')}) ORDER BY seq DESC`,
+  );
+  const seek = () => db.prepare('SELECT * FROM harness_events WHERE session_id = ? AND seq IN (SELECT value FROM json_each(?)) ORDER BY seq DESC');
+  let before = Number.MAX_SAFE_INTEGER;
+  // Small first, for the callers that want only the newest event or two.
+  for (let size = 32; ; size = Math.min(size * 4, 2048)) {
+    const seqs = newest.all(...types.flatMap((type) => [conversationId, type, before, size]), size) as number[];
+    if (seqs.length === 0) return;
+    const [last, first] = [seqs[0], seqs[seqs.length - 1]];
+    const rows = last - first < seqs.length * WALK_PAST
+      ? walk().iterate(conversationId, first, last, ...types)
+      : seek().iterate(conversationId, JSON.stringify(seqs));
+    for (const row of rows) yield rowToEvent(row as Record<string, unknown>);
+    if (seqs.length < size) return;
+    before = first;
+  }
 }
 
 export function getEvent(conversationId: string, seq: number): RawEvent | null {

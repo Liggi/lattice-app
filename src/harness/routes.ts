@@ -5,6 +5,7 @@ import type { Provider } from '@/types/unified-messages.js';
  * POST /api/harness/:sessionId/start   → start a session
  * POST /api/harness/:sessionId/send    → send user input
  * POST /api/harness/:sessionId/reactions → add or remove the user's emoji reaction on a message
+ * POST /api/harness/:sessionId/hints   → leave a hint under the reply being written
  * POST /api/harness/:sessionId/compact → compact provider context
  * POST /api/harness/:sessionId/stop    → stop the session
  * GET  /api/harness/:sessionId/events  → SSE event stream (real-time + current turn replay)
@@ -12,11 +13,12 @@ import type { Provider } from '@/types/unified-messages.js';
  * GET  /api/harness/:sessionId/status  → current status snapshot
  */
 
+import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { SessionManager, createSSEHandler } from '@liggi/agent-ui-harness/server';
-import { PASTES_EXTRA_KEY, parsePastedSpans } from '@liggi/agent-ui-harness/protocol';
+import { COMMAND_START_EXTRA_KEY, PASTES_EXTRA_KEY, parsePastedSpans, SKILL_REQUESTS_EXTRA_KEY } from '@liggi/agent-ui-harness/protocol';
 import { createLogger } from '../services/infrastructure/logger.js';
 import { CODEX_MODELS, DEFAULT_CODEX_MODEL_ID } from '../constants/codex-models.js';
 import { CLAUDE_MODELS } from '../constants/claude-models.js';
@@ -25,7 +27,8 @@ import { supersededModelRefusal } from '../constants/superseded-models.js';
 import { unfinishedSwitchRefusal } from '../services/sessions/coordinator-switch-state.js';
 import { currentResumeModel } from '../services/sessions/resume-model.js';
 import { currentCodexReasoningEffort, knownCodexReasoningEffort } from '../services/sessions/codex-effort.js';
-import { parseAttachmentBlocks } from './attachment-blocks.js';
+import { commandStartExtra, parseAttachmentBlocks } from './attachment-blocks.js';
+import { skillsAskedFor } from './codex-quoted-skills.js';
 import { ConversationService } from '../services/sessions/conversation-service.js';
 import { appendWorkerEvent, isWorkerQuestionSeq, openQuestion, readWorkerStates } from '../services/sessions/worker-events.js';
 import { getEvent, reopenArchivedWorker } from '../session-history/repository.js';
@@ -35,15 +38,18 @@ import { buildPracticeNote } from '../services/sessions/practice.js';
 import { buildContextResourceNote, buildCoordinatorRestore } from '../services/sessions/context-compaction.js';
 import { buildProjectOrientation } from '../services/sessions/project-orientation.js';
 import { buildWorkerDriftNote } from '../services/sessions/worker-drift.js';
+import { buildUnsavedContextNote } from '../services/sessions/unsaved-context.js';
 
 import { buildProjectStateNudge, buildStaleProjectLine, readProjectState } from '../services/sessions/project-state.js';
 import { latticeCli } from '../services/sessions/pickup-prompts.js';
 import {
+  decideUnsettledCommand,
   drainHeld,
   drainInbox,
   enqueueInboxItem,
   hasUnreadInboxItems,
   resetRetryCircuit,
+  SEND_OUTCOME_UNKNOWN,
   type DrainResult,
 } from '../services/sessions/session-inbox.js';
 import { admitTurn, isAdmissionToken, type TurnAdmission } from '../services/sessions/turn-admission.js';
@@ -55,17 +61,21 @@ import {
   type ImmediateDeliveryResult,
 } from '../services/sessions/immediate-delivery.js';
 import { agentReact, reactToMessage } from '../services/sessions/message-reactions.js';
-import { answerDecision, askAgentDecision, DecisionError, dismissDecision, settleOpenDecision, stillAskingNote, withdrawDecision } from '../services/sessions/decisions.js';
-import { openDecision } from '../services/sessions/open-decision.js';
+import { offerHint } from '../services/sessions/study-hints.js';
+import { answerDecision, askAgentDecision, DecisionError, deferDecision, dismissDecision, noteUserMessage, restoreDecision, withdrawDecision, withholdDecision } from '../services/sessions/decisions.js';
+import { listDecisions, openDecisionEvents } from '../services/sessions/open-decision.js';
 import { askExplain, checkExplain, disputeIdea, ExplainError, explainTimeline, finishExplain, noteHintOpened, type ExplainRubric } from '../services/sessions/explain-back.js';
 import { isFromLatticePage } from '../middleware/trusted-origin.js';
 import { isSingleEmoji } from '../types/message-reactions.js';
+import { readHint } from '../types/study-hint.js';
 import { INBOX_READ_EVENT, INBOX_UNDELIVERABLE_EVENT, type InboxReadData, type InboxUndeliverableData } from '../types/inbox.js';
 import { persistCoordinatorImages } from '../services/sessions/coordinator-attachments.js';
 import { AttachedFileError, saveLargeAttachedFiles } from '../services/sessions/large-attached-files.js';
 import { appendCustomHarnessEvent } from './harness-custom-events.js';
 import { startedBeforePromotion } from '../services/sessions/promotion.js';
 import { noteUserSent } from '../services/sessions/project-needs-you.js';
+import { quickReplyNote } from '../services/sessions/quick-replies.js';
+import { isQuickReply } from '../types/quick-replies.js';
 import type { WorkerAnsweredData, WorkerReassignedData } from '../types/worker-events.js';
 
 const logger = createLogger('HarnessRoutes');
@@ -168,6 +178,14 @@ function receiptForDrain(drained: DrainResult, inboxId: string, extra: Record<st
     case 'nothing':
       // The row was read by another drain between the enqueue and this one: it reached the process.
       return { ok: true, delivery: 'now' satisfies SendDelivery, inboxId, ...extra };
+    case 'held':
+      return {
+        ok: true,
+        delivery: 'saved' satisfies SendDelivery,
+        inboxId,
+        note: `Saved to the inbox; automatic delivery is held while the session is ${drained.reason}.`,
+        ...extra,
+      };
     case 'failed':
       return {
         ok: true,
@@ -212,6 +230,23 @@ function receiptForImmediate(result: ImmediateDeliveryResult, inboxId: string): 
         delivery: 'saved' satisfies SendDelivery,
         note: `Handed to the provider but not acknowledged (${result.reason ?? 'no acknowledgement'}). It is held so it cannot be sent twice, and needs a look.`,
       };
+  }
+}
+
+function sendFailureStatus(err: unknown): number {
+  const code = (err as { code?: unknown } | null)?.code;
+  const unknown = typeof code === 'string'
+    && (code === 'DAEMON_DISCONNECTED' || code === 'DAEMON_REQUEST_TIMEOUT' || code.startsWith('SQLITE_'));
+  return unknown ? SEND_OUTCOME_UNKNOWN : 400;
+}
+
+/** Never fatal: the message goes without the note when it can't be built. */
+function unsavedContextNote(sessionId: string): string {
+  try {
+    return buildUnsavedContextNote(sessionId, latticeCli());
+  } catch (err) {
+    logger.warn('Unsaved history note skipped', { sessionId, error: err instanceof Error ? err.message : String(err) });
+    return '';
   }
 }
 
@@ -348,8 +383,9 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
       const resumeModel = currentResumeModel(sessionId, provider, model);
       if (resumeModel) args.unshift(`--model=${resumeModel}`);
 
+      const unsaved = unsavedContextNote(sessionId);
       const runId = await sessionManager.start(sessionId, {
-        prompt: prompt ?? '',
+        prompt: unsaved + (prompt ?? ''),
         cwd: resolvedCwd,
         resume: resumeId !== sessionId ? resumeId : undefined,
         args,
@@ -358,6 +394,7 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
           provider,
           ...(attachments.length > 0 ? { attachments } : {}),
           ...(pastes.length > 0 ? { [PASTES_EXTRA_KEY]: pastes } : {}),
+          ...commandStartExtra(prompt, unsaved.length),
           ...(provider === 'codex' ? {
             model: resumeModel ?? DEFAULT_CODEX_MODEL_ID,
             ...(knownEffort ? { reasoningEffort: knownEffort } : {}),
@@ -385,7 +422,7 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       logger.error('Failed to start session', { sessionId, error: message });
-      res.status(400).json({ error: message });
+      res.status(sendFailureStatus(err)).json({ error: message });
     }
   }));
 
@@ -589,14 +626,19 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
     // now, until the coordinator's turn on it ends (project-needs-you.ts).
     // A drain's inbox batch is not a new send: its rows were counted when sent.
     // It also answers an open question card in the thread (decisions.ts),
-    // unless it was sent as talk about that card. Talk about a card that has
-    // closed since is an ordinary message, and answers nothing else.
-    if (!fromAgent && !inboxIds) {
-      if (typeof body.discusses !== 'string') settleOpenDecision(sessionManager, sessionId);
-      else if (!typed?.startsWith('/')) {
-        const open = openDecision(sessionId);
-        if (open?.asked.id === body.discusses) input = `${stillAskingNote(open.asked.question)}${typed ?? ''}`;
-      }
+    // unless it was sent as talk about that card or the card is a project's
+    // choice, which the agent is told is still open. Talk about a card that
+    // has closed since is an ordinary message, and answers nothing else.
+    // A quick reply is for one message of the agent's, and is checked against
+    // it below, once nothing else can be sent in between.
+    const quickReplyTo = typeof body.quickReplyTo === 'string' ? body.quickReplyTo : undefined;
+    if (quickReplyTo !== undefined && (!isQuickReply(typed) || fromAgent || inboxIds)) {
+      res.status(400).json({ error: 'Not sent: that is not one of the quick replies' });
+      return;
+    }
+    if (!fromAgent && !inboxIds && quickReplyTo === undefined) {
+      const note = noteUserMessage(sessionManager, sessionId, typeof body.discusses === 'string' ? body.discusses : undefined);
+      if (note && !typed?.startsWith('/')) input = `${note}${typed ?? ''}`;
       noteUserSent(sessionManager, sessionId);
       // The user writing again is a retry of whatever had stopped (retry-circuit-breaker.ts).
       resetRetryCircuit(sessionId, 'user-send');
@@ -631,6 +673,16 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
     // exit; `admission` is null only for the drain's own request, which takes
     // none of the paths that need it.
     try {
+      if (quickReplyTo !== undefined && isQuickReply(typed)) {
+        const quick = quickReplyNote(sessionId, typed, quickReplyTo);
+        if ('refused' in quick) {
+          res.status(409).json({ error: quick.refused });
+          return;
+        }
+        input = `${quick.note}${typed}`;
+        noteUserSent(sessionManager, sessionId);
+        resetRetryCircuit(sessionId, 'user-send');
+      }
       let claudeEffortChange: { next: string | null } | null = null;
       if (provider === 'claude' && reasoningEffort !== undefined) {
         if (reasoningEffort !== 'default') {
@@ -727,6 +779,7 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
           pastes,
           model,
           reasoningEffort,
+          deliveryId: `interrupt:${randomUUID()}`,
         });
         recordWorkerAnswer();
         const outcome = await interruptTurn(sessionManager, sessionId, resolvers.interruptWaitMs);
@@ -751,6 +804,7 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
       // writing to stdin, so the pruned-transcript failure applies here too. The
       // harness owns the resumeId it will actually use, so ask it rather than
       // re-resolving. A live process needs no transcript — leave it alone.
+      sessionManager.reconcileProviderTurn?.(sessionId);
       const diagnostics = sessionManager.inspect(sessionId);
       if (diagnostics && !diagnostics.processAlive) {
         if (await refuseIfTranscriptPruned(res, resolvers, sessionId, provider, diagnostics.resumeId)) return;
@@ -831,6 +885,17 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
           res.json(receiptForImmediate(result, userInboxId));
           return;
         }
+        // If steering failed because the turn ended in between or the live
+        // provider has no active turn, reconcile and drain immediately under
+        // this admission rather than leaving the batch stranded.
+        sessionManager.reconcileProviderTurn?.(sessionId);
+        if (!isMidTurn(sessionManager.inspect(sessionId))) {
+          const drained = await drainHeld(sessionId, admission);
+          if (drained.outcome === 'delivered') {
+            res.json(receiptForDrain(drained, userInboxId, {}));
+            return;
+          }
+        }
         // Refused: the row stays in the inbox and the paths below treat it as
         // any other message the session could not be given yet.
       }
@@ -850,7 +915,8 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
         if (!userInboxId) recordWorkerAnswer();
         res.json({ ok: true, delivery: 'after-turn' satisfies SendDelivery, inboxId });
         // A no-op while the turn runs; catches the idle-with-backlog case.
-        void drainInbox(sessionId);
+        // An idle user send explicitly resumes a stopped/paused session with its backlog.
+        void drainInbox(sessionId, { explicit: delivery === 'now' });
         return;
       }
 
@@ -860,9 +926,11 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
       // state when the record has moved or its copy was compacted away; one
       // whose last turn changed things without noting them gets the nudge;
       // one whose workers were started by someone else since they reported
-      // is told so (worker-drift.ts). All are empty otherwise, and this is the path an ordinary
-      // message and a drained worker report both take. A failure to build any
-      // of them is logged, not fatal: the message still goes.
+      // is told so (worker-drift.ts); a Claude session that could not save its
+      // history is told that (unsaved-context.ts). All are empty otherwise, and
+      // this is the path an ordinary message and a drained worker report both
+      // take. A failure to build any of them is logged, not fatal: the message
+      // still goes.
       let restore = '';
       let orientation = '';
       let drift = '';
@@ -870,6 +938,7 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
       let staleLine = '';
       let resourceNote = '';
       let practice = '';
+      const unsaved = unsavedContextNote(sessionId);
       if (input) {
         try {
           restore = buildCoordinatorRestore(sessionId);
@@ -893,7 +962,14 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
           logger.warn('What they have learned was left out of a message', { sessionId, error: err instanceof Error ? err.message : String(err) });
         }
       }
-      const outgoing = restore + orientation + drift + nudge + staleLine + resourceNote + practice + (input ?? '');
+      const outgoing = restore + unsaved + orientation + drift + nudge + staleLine + resourceNote + practice + (input ?? '');
+      // Only the message can ask for a skill, not the blocks in front of it; a drain says which of its items do.
+      const skillRequests = provider !== 'codex' ? undefined
+        : inboxIds && Array.isArray(body[SKILL_REQUESTS_EXTRA_KEY]) ? body[SKILL_REQUESTS_EXTRA_KEY] : skillsAskedFor([typed ?? '']);
+      // The user's own command still runs behind these; a drain says where its batch has one.
+      const commandAt = inboxIds ? body[COMMAND_START_EXTRA_KEY] : !fromAgent && input?.startsWith('/') ? 0 : undefined;
+      const commandStart = typeof commandAt === 'number' ? outgoing.length - (input ?? '').length + commandAt : 0;
+
       // Naming an effort starts an idle Claude process again, which is also how
       // one from before its session was a project gets a coordinator's tools.
       const claudeEffortExtra = claudeEffortChange ? (claudeEffortChange.next ?? '')
@@ -904,8 +980,10 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
         ConversationService.getInstance().updateLatestSegmentReasoningEffort(sessionId, claudeEffortChange.next);
       }
 
-      const sendExtra = attachments.length > 0 || pastes.length > 0 || model || knownEffort || claudeEffortExtra !== undefined
+      const sendExtra = attachments.length > 0 || pastes.length > 0 || model || knownEffort || claudeEffortExtra !== undefined || skillRequests || commandStart
         ? {
+            ...(skillRequests ? { [SKILL_REQUESTS_EXTRA_KEY]: skillRequests } : {}),
+            ...(commandStart ? { [COMMAND_START_EXTRA_KEY]: commandStart } : {}),
             ...(attachments.length > 0 ? { attachments } : {}),
             ...(pastes.length > 0 ? { [PASTES_EXTRA_KEY]: pastes } : {}),
             ...(model ? { model } : {}),
@@ -957,6 +1035,8 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
                 provider,
                 ...(attachments.length > 0 ? { attachments } : {}),
                 ...(pastes.length > 0 ? { [PASTES_EXTRA_KEY]: pastes } : {}),
+                ...(skillRequests ? { [SKILL_REQUESTS_EXTRA_KEY]: skillRequests } : {}),
+                ...(commandStart ? { [COMMAND_START_EXTRA_KEY]: commandStart } : {}),
                 ...(provider === 'codex' ? {
                   model: resumeModel ?? DEFAULT_CODEX_MODEL_ID,
                   ...(knownEffort ? { reasoningEffort: knownEffort } : {}),
@@ -984,17 +1064,38 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
           } catch (startErr) {
             const startMessage = startErr instanceof Error ? startErr.message : String(startErr);
             logger.error('Auto-start on send failed', { sessionId, error: startMessage });
-            res.status(400).json({ error: startMessage });
+            res.status(sendFailureStatus(startErr)).json({ error: startMessage });
             return;
           }
         }
 
       logger.error('Failed to send input', { sessionId, error: message });
-      res.status(400).json({ error: message });
+      res.status(sendFailureStatus(err)).json({ error: message });
     }
     } finally {
       admission?.release();
     }
+  }));
+
+  // What to do with a command that may already have run (session-inbox.ts),
+  // from the page only: whether a second run is safe is the user's to say.
+  router.post('/:sessionId/unsettled/:inboxId', asyncHandler(async (req, res) => {
+    if (!isFromLatticePage(req.headers)) {
+      res.status(403).json({ error: 'A command that may already have run is sent again from the Lattice page, by the user.' });
+      return;
+    }
+    const { sessionId, inboxId } = req.params;
+    const as = (req.body as { as?: unknown } | undefined)?.as;
+    if (as !== 'send' && as !== 'remove') {
+      res.status(400).json({ error: 'as is send or remove' });
+      return;
+    }
+    if (!decideUnsettledCommand(sessionId, inboxId, as)) {
+      res.status(404).json({ error: 'That command is no longer waiting' });
+      return;
+    }
+    if (as === 'send') void drainInbox(sessionId, { explicit: true });
+    res.json({ ok: true });
   }));
 
   // The user's emoji reaction on a message in this thread, delivered to the
@@ -1054,6 +1155,23 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
     res.status(outcome.status === 'no-message' ? 404 : 200).json(outcome);
   }));
 
+  // A hint a coordinator leaves under the reply it is writing (`lattice session hint`).
+  router.post('/:sessionId/hints', asyncHandler(async (req, res) => {
+    const { sessionId } = req.params;
+    if (!ConversationService.getInstance().getConversation(sessionId)) {
+      res.status(404).json({ error: `No conversation ${sessionId}` });
+      return;
+    }
+    const read = readHint((req.body ?? {}) as Record<string, unknown>);
+    if ('error' in read) {
+      res.status(400).json({ error: read.error });
+      return;
+    }
+    const refused = offerHint(sessionId, read.hint);
+    if (refused) res.status(409).json({ error: refused });
+    else res.json({ ok: true });
+  }));
+
   // An agent's question to the user, as a card in its own thread (`lattice ask`).
   router.post('/:sessionId/decisions', asyncHandler(async (req, res) => {
     const { sessionId } = req.params;
@@ -1067,6 +1185,14 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
       metrics?: unknown;
       artifact?: unknown;
       ifUnanswered?: unknown;
+      title?: unknown;
+      optional?: unknown;
+      recommendation?: unknown;
+      evidence?: unknown;
+      reliesOn?: unknown;
+      revises?: unknown;
+      change?: unknown;
+      separate?: unknown;
     };
     const raw: unknown[] = Array.isArray(body.options) ? body.options : [];
     const options = raw.map((o) => (o ?? {}) as { label?: unknown; consequence?: unknown; recommended?: unknown });
@@ -1082,7 +1208,20 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
       res.status(400).json({ error: 'context must be an array of short strings' });
       return;
     }
+    if (body.evidence !== undefined && (!Array.isArray(body.evidence) || body.evidence.some((line) => typeof line !== 'string'))) {
+      res.status(400).json({ error: 'evidence must be an array of short strings' });
+      return;
+    }
+    if (body.reliesOn !== undefined && (!Array.isArray(body.reliesOn) || body.reliesOn.some((seq) => !Number.isInteger(seq)))) {
+      res.status(400).json({ error: 'reliesOn must be an array of project decision ids' });
+      return;
+    }
     const meta = {
+      ...(typeof body.title === 'string' ? { title: body.title } : {}),
+      ...(typeof body.optional === 'boolean' ? { optional: body.optional } : {}),
+      ...(typeof body.recommendation === 'string' ? { recommendation: body.recommendation } : {}),
+      ...(Array.isArray(body.evidence) ? { evidence: body.evidence as string[] } : {}),
+      ...(Array.isArray(body.reliesOn) ? { reliesOn: body.reliesOn as number[] } : {}),
       ...(typeof body.requestKind === 'string' ? { requestKind: body.requestKind as import('../types/inbox-feed.js').InboxRequestKind } : {}),
       ...(typeof body.priorityReason === 'string' ? { priorityReason: body.priorityReason } : {}),
       ...(Array.isArray(body.context) ? { context: body.context as string[] } : {}),
@@ -1097,6 +1236,12 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
         options.map((o) => ({ label: o.label as string, consequence: o.consequence as string, recommended: o.recommended === true })),
         body.thread as number | undefined,
         Object.keys(meta).length > 0 ? meta : undefined,
+        undefined,
+        {
+          ...(typeof body.revises === 'string' ? { revises: body.revises } : {}),
+          ...(typeof body.change === 'string' ? { change: body.change } : {}),
+          ...(body.separate === true ? { separate: true } : {}),
+        },
       );
       res.json(asked);
     } catch (err) {
@@ -1105,11 +1250,26 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
     }
   }));
 
+  // The questions the agent has not had resolved (`lattice ask --list`).
+  router.get('/:sessionId/decisions', (req, res) => {
+    if (!ConversationService.getInstance().getConversation(req.params.sessionId)) {
+      res.status(404).json({ error: `No conversation ${req.params.sessionId}` });
+      return;
+    }
+    res.json({ decisions: listDecisions(req.params.sessionId) });
+  });
+
+  // The open questions, for a page that loads only the newest events.
+  router.get('/:sessionId/decisions/open', (req, res) => {
+    res.json({ events: openDecisionEvents(req.params.sessionId) });
+  });
+
   // The agent taking down its own open question, settled some other way
-  // (`lattice ask --withdraw`). Unlike a dismissal, nothing goes back to it.
-  router.post('/:sessionId/decisions/withdraw', asyncHandler(async (req, res) => {
-    const { sessionId } = req.params;
-    const body = (req.body ?? {}) as { thread?: unknown; reason?: unknown };
+  // (`lattice ask --withdraw`), or holding it back to check it (`--recheck`).
+  // Unlike a dismissal, nothing goes back to it.
+  router.post('/:sessionId/decisions/:how(withdraw|recheck)', asyncHandler(async (req, res) => {
+    const { sessionId, how } = req.params;
+    const body = (req.body ?? {}) as { id?: unknown; thread?: unknown; reason?: unknown };
     if (body.thread !== undefined && !Number.isInteger(body.thread)) {
       res.status(400).json({ error: 'thread is the id of the project thread the question is about' });
       return;
@@ -1119,7 +1279,8 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
       return;
     }
     try {
-      res.json(withdrawDecision(sessionId, { thread: body.thread as number | undefined, reason: body.reason as string | undefined }));
+      const which = { id: typeof body.id === 'string' ? body.id : undefined, thread: body.thread as number | undefined };
+      res.json(how === 'withdraw' ? withdrawDecision(sessionId, { ...which, reason: body.reason }) : withholdDecision(sessionId, { ...which, reason: body.reason ?? '' }));
     } catch (err) {
       if (!(err instanceof DecisionError)) throw err;
       res.status(err.status).json({ error: err.message });
@@ -1153,6 +1314,23 @@ export function createHarnessRoutes(sessionManager: SessionManager, resolvers: H
     try {
       await dismissDecision(sessionId, decisionId);
       res.json({ dismissed: true });
+    } catch (err) {
+      if (!(err instanceof DecisionError)) throw err;
+      res.status(err.status).json({ error: err.message });
+    }
+  }));
+
+  // The user setting one aside for later, or bringing back one they put away, from the page only.
+  router.post('/:sessionId/decisions/:decisionId/:how(later|restore)', asyncHandler(async (req, res) => {
+    if (!isFromLatticePage(req.headers)) {
+      res.status(403).json({ error: 'Questions are put away and brought back from the Lattice page, by the user.' });
+      return;
+    }
+    const { sessionId, decisionId, how } = req.params;
+    try {
+      if (how === 'later') deferDecision(sessionId, decisionId);
+      else await restoreDecision(sessionId, decisionId);
+      res.json({ ok: true });
     } catch (err) {
       if (!(err instanceof DecisionError)) throw err;
       res.status(err.status).json({ error: err.message });

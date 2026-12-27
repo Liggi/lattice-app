@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { foldSuperseded, foldWatchers, omitLocalPidWatchers, progressKindOf, remoteIdTokens, remoteUrlIds, storyNow } from '../../src/services/sessions/job-orientation';
+import { attachProjectContext, foldSuperseded, foldWatchers, omitLocalPidWatchers, progressKindOf, remoteIdTokens, remoteUrlIds, storyNow } from '../../src/services/sessions/job-orientation';
 import type { JobProgress } from '../../src/services/sessions/job-progress';
 import type { JobRecord } from '../../src/types/jobs';
+import { foldProjectState } from '../../src/types/project-state';
+import { foldWorkerStates, type WorkerCardState } from '../../src/types/worker-events';
 
 const base = (over: Partial<JobRecord>): JobRecord => ({
   id: 'local:s:x', provider: 'local', providerLabel: 'Local', label: 'x', state: 'working',
@@ -419,5 +421,36 @@ describe('progress kind and story', () => {
 
   it('takes the Now part of a story', () => {
     expect(storyNow('Aim: a.\nLearned: b.\nNow: Training is queued.\nNext: compare.')).toBe('Training is queued.');
+  });
+});
+
+describe('the thread a job is shown under', () => {
+  const note = (seq: number, data: object) => ({ seq, type: 'project:noted', timestamp: seq, data: { by: 'coordinator', ...data } });
+  const state = foldProjectState([
+    note(1, { kind: 'open', name: 'Tide tables', text: 'Check the tides' }),
+    note(2, { kind: 'open', name: 'Slipway access', text: 'Check the slipway' }),
+    note(3, { kind: 'priority', ref: 2, text: 'The slipway first' }),
+  ]);
+  const worker = (...moves: object[]) => foldWorkerStates([
+    { type: 'worker:started', timestamp: 100, data: { worker: 'conv-w', provider: 'claude', task: 'Check the tides', thread: 1 } },
+    ...moves.map((data) => ({ type: 'worker:reassigned', timestamp: 500, data: { worker: 'conv-w', task: 'Something else', previousTask: 'Check the tides', ...data } })),
+  ]) as WorkerCardState[];
+  const shownUnder = (job: Partial<JobRecord>, workers = worker({ thread: 2 }), project = state): string | undefined => {
+    const record = base({ startedAt: 200, ...job });
+    attachProjectContext([record], () => ({ title: 'Map', state: project, workers }));
+    return record.projectContext?.thread?.name;
+  };
+
+  it('is the one its worker was on when it started, whatever it has moved on to', () => {
+    expect(shownUnder({}, worker())).toBe('Tide tables');
+    expect(shownUnder({})).toBe('Tide tables');
+    expect(shownUnder({ startedAt: 600 })).toBe('Slipway access');
+    expect(shownUnder({}, undefined, { ...state, open: state.open.slice(1), closed: [state.open[0]] })).toBe('Tide tables');
+  });
+
+  it('is left out when nothing says, and never filled in with what is going on now', () => {
+    expect(shownUnder({ startedAt: 600 }, worker({}))).toBeUndefined();
+    expect(shownUnder({}, worker({ thread: 2 }).map(({ earlier: _, ...card }) => card as WorkerCardState))).toBeUndefined();
+    expect(shownUnder({ session: 'conv-p' })).toBeUndefined();
   });
 });

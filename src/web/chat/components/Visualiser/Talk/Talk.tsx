@@ -1,19 +1,22 @@
-import { type JSX, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, ChevronUp, Maximize2, MessageSquareText, Minimize2, X } from 'lucide-react';
+import { type JSX, type RefObject, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, ChevronRight, ChevronUp, History, Maximize2, MessageSquareText, Minimize2, X } from 'lucide-react';
 import { Face } from '../Character/Face';
 import type { Talk as Doing } from '../Crew/actors';
+import { HintsContext, OnLetterContext } from '../../StudyHint/hints';
 import { PageMode } from '../../CodeHighlight/page-mode';
-import { DecisionAskCard, useStillAsked } from '../../Decision/DecisionAskCard';
+import { DecisionAskCard, useOpenAsk } from '../../Decision/DecisionAskCard';
 import { attachmentMedia, isAttachmentBlock, MessageItem, UserMessageBody } from '../../MessageList/MessageItem';
 import { ErrorBoundary } from '../../ErrorBoundary';
 import { parseJson } from '@/utils/json';
 import { wasJustSent } from '../../../utils/just-sent';
 import { typedText } from '../../../utils/typed-text';
 import { leaveTalk, leftAt, type LeftTalk } from '../../../navigation/visits';
-import { markHeard, useHeard } from '../Since/seen';
-import { type Exchange, type Line, textOf } from './exchange';
-import { type Phase, Post, LOW, roomFor, TIGHT, useAnchor } from './Letter';
+import { type Line, textOf } from '../../../project/said';
+import { markHeard, useHeard } from '../../../project/seen';
+import type { Exchange } from './exchange';
+import { type Phase, Post, LOW, MARGIN, roomFor, TIGHT, useAnchor } from './Letter';
 import { ReplyBar, type LetterReply } from './Reply';
+import type { SendQuickReply, SendTyped } from './QuickReplies';
 import './talk.css';
 
 /** What the exchange has whoever it is with do in the picture. */
@@ -53,8 +56,8 @@ const HEAR_MS = 1400;
 const sayMs = (words: number): number => Math.min(6000, Math.max(1500, words * 260));
 /** Drawing every line of a long conversation at once would hold up opening it. */
 const PAGE = 24;
-/** Only the last question can still be open, and there can be talk about it after its card. */
-const lastAsk = (lines: readonly Line[]): Line | undefined => lines.filter(({ ask }) => ask).at(-1);
+/** Every question there has been: one can still be open with others, and talk, after its card. */
+const asksIn = (lines: readonly Line[]): string[] => lines.flatMap(({ ask }) => (ask ? [ask.id] : []));
 const lastOf = (lines: readonly Line[], is: (line: Line) => boolean): string | null => [...lines].reverse().find(is)?.id ?? null;
 const saidAt = ({ message }: Line): number => Date.parse(message.timestamp);
 /** What they have said since `own`, a message of the user's, and since `heard`. */
@@ -74,12 +77,24 @@ const ASIDE = 90;
 const BRIEF = 180;
 /** The lines gone over again by the button for more. */
 const OVERLAP = 61;
+/** So little left under a page of a question that it goes on to the end. */
+const LAST_BIT = 64;
+/** Between something of the user's that was read and what still waits under it, as between two that wait. */
+const BETWEEN = 6;
+const tallOf = (it: Element | null | undefined): number => Math.ceil(it?.getBoundingClientRect().height ?? 0);
 /** How far down the words something in them is. A picture and the paragraph beside it needn't share an offset parent. */
 function topIn(node: HTMLElement, root: HTMLElement | null): number {
   let y = 0;
   for (let it: HTMLElement | null = node; it && it !== root; it = it.offsetParent as HTMLElement | null) y += it.offsetTop;
   return y;
 }
+
+/** PhoneSwitcher holds the reply box over the keyboard with this while a reply is typed. */
+const overKeyboard = (scene: HTMLElement | null): boolean => !!scene?.parentElement?.querySelector<HTMLElement>(':scope > .lattice-chat-footer')?.style.getPropertyValue('--switch-keyboard');
+
+/** How far the choices are below the question pinned over them. */
+const choicesFrom = (choices: HTMLElement, list: HTMLElement): number =>
+  Math.floor(choices.getBoundingClientRect().top - list.getBoundingClientRect().top - (choices.closest('.ask')?.querySelector<HTMLElement>('.ask-head')?.offsetHeight ?? 0));
 
 export function Talk({ exchange, conversationId, name, moon, still, ready, running, doing, busy, host: now, frame, scroller, layWords, onManner, onOpenChat, about, covered }: TalkProps): JSX.Element {
   const { lines, quiet, outgoing, refused, open, setOpen, at, newest, met, setMet } = exchange;
@@ -172,7 +187,7 @@ export function Talk({ exchange, conversationId, name, moon, still, ready, runni
     return () => clearTimeout(wait);
   }, [owed, canSay]);
 
-  const asked = useStillAsked(lastAsk(lines)?.ask?.id);
+  const asked = useOpenAsk(asksIn(lines)) !== null;
   const latest = lastOf(lines, ({ by, waits }) => by === 'you' && !waits);
   // One sent part-way through reading starts no new exchange: the words below it haven't been read yet.
   const continued = outgoing.find((sent) => sent.midLetter && sent.line === latest);
@@ -183,6 +198,25 @@ export function Talk({ exchange, conversationId, name, moon, still, ready, runni
   const [fresh, setFresh] = useState<Fresh | null | undefined>();
   if (open && ready && fresh === undefined) setFresh(news.length > 0 && !asked && !going && !at ? { line: news[0].id, several: news.length > 1 } : null);
   if (!open && fresh !== undefined) setFresh(undefined);
+
+  /** Where the exchange before what was just sent starts, once the user has gone back to it. Undefined while it is put away. */
+  const [back, setBack] = useState<string | null | undefined>();
+  /** Where the exchange before `line` starts: what the user said that they last answered, or their answer where there is no such thing. */
+  const before = (line: string | null): string | null => {
+    const end = lines.findIndex(({ id }) => id === line), old = lines.slice(0, end < 0 ? undefined : end), said = lastOf(old, ({ by }) => by === 'them');
+    return said && (lastOf(old.slice(0, old.findIndex(({ id }) => id === said)), ({ by }) => by === 'you') ?? said);
+  };
+  if (open && ready && back === undefined) {
+    const left = at || going ? undefined : leftAt(conversationId).talk, place = (id: string | null | undefined): number => lines.findIndex((line) => line.id === id);
+    setBack(left && left.newest === newest && place(left.line) >= 0 && place(left.line) < place(own) && lines.at(-1)?.by === 'you' ? before(own) : null);
+  }
+  if (!open && back !== undefined) setBack(undefined);
+  // Sending anything but an answer to a sentence of theirs goes on from there.
+  const lastSent = outgoing.at(-1), sentBefore = useRef(lastSent?.key);
+  useLayoutEffect(() => {
+    if (lastSent && lastSent.key !== sentBefore.current && !lastSent.midLetter) setBack((was) => (was ? null : was));
+    sentBefore.current = lastSent?.key;
+  }, [lastSent]);
 
   const manner = JSON.stringify({ talk: act, unheard: unheard || undefined, over: over || undefined } satisfies Manner);
   useLayoutEffect(() => onManner(parseJson(manner) as Manner), [manner, onManner]);
@@ -203,13 +237,13 @@ export function Talk({ exchange, conversationId, name, moon, still, ready, runni
 
   const taken = lines.filter(({ waits }) => !waits).at(-1);
   // From what they have just read, before anything is said to it. With nothing to go by, as when it is still open after coming back from Chat, from the last thing of the user's that was taken in.
-  const top = continued ? own : taken?.by === 'you' ? taken.id : lines.some(({ id }) => id === start) ? start : own;
+  const top = back && lines.some(({ id }) => id === back) ? back : continued ? own : taken?.by === 'you' ? taken.id : lines.some(({ id }) => id === start) ? start : own;
   const from = Math.max(0, lines.findIndex(({ id }) => id === top));
   const answered = lines.slice(from).some(({ by }) => by === 'them');
   const ended = ready && !running && !going && !quiet && taken?.by === 'you';
   const sent = outgoing.find(({ key }) => key === opener), unread = sent && (!sent.line || lines.some(({ id, waits }) => id === sent.line && waits));
   // Until what it was opened by is read, there is only that to show.
-  const phase: Phase = unread ? 'waiting' : answered ? 'voice' : 'sent';
+  const phase: Phase = unread && top !== back ? 'waiting' : answered ? 'voice' : 'sent';
   const shown = open && withGoing.length > 0 && host !== null;
   const box = useRef<HTMLDivElement>(null);
   return (
@@ -218,7 +252,12 @@ export function Talk({ exchange, conversationId, name, moon, still, ready, runni
         <Words
           key={conversationId}
           answers={exchange.reply}
+          quickReply={ready && !asked && !going ? exchange.quickReply : undefined}
+          say={exchange.say}
           own={own}
+          // With nothing of the user's as far back as the page goes, both are null, and nobody has gone back.
+          back={top !== null && top === back}
+          onBack={before(latest) !== null ? () => setBack(before(latest)) : undefined}
           sentWhileReading={continued?.accepted ? continued.key : undefined}
           {...{ box, conversationId, lines: withGoing, from, phase, at: going ? 'start' : at ?? (fresh ? 'fresh' : 'end'), fresh: fresh ?? null, heard, newest, name, moon, still, host, frame, scroller, layWords, onOpenChat, about, covered }}
           status={going ? null : ended ? 'The turn ended without a reply' : running && (!answered || lines.at(-1)?.by === 'you') ? doing : null}
@@ -236,8 +275,15 @@ interface Fresh { line: string; several: boolean }
 
 interface WordsProps {
   answers?: LetterReply;
+  /** Absent while there is nothing to answer that way. */
+  quickReply?: SendQuickReply;
+  say?: SendTyped;
   /** The last of the user's own that what they say now comes after. */
   own: string | null;
+  /** The user has gone back to what was said before their last message. */
+  back: boolean;
+  /** Goes there. Absent when nothing was. */
+  onBack?: () => void;
   /** When a reply was sent part-way through reading. */
   sentWhileReading?: number;
   box: RefObject<HTMLDivElement | null>;
@@ -266,12 +312,14 @@ interface WordsProps {
 }
 
 /** Both sides of the exchange: what they say is a letter over their head, and what the user sends stands over the reply box. Opens on what is new, or the end of the last thing said, with the rest a scroll away. */
-function Words({ answers, own, sentWhileReading, box, conversationId, lines, from, phase, at, fresh, heard, newest, name, moon, still, status, host, frame, scroller, layWords, onOpenChat, about, covered, onClose }: WordsProps): JSX.Element {
+function Words({ answers, quickReply, say, own, back: wentBack, onBack, sentWhileReading, box, conversationId, lines, from, phase, at, fresh, heard, newest, name, moon, still, status, host, frame, scroller, layWords, onOpenChat, about, covered, onClose }: WordsProps): JSX.Element {
   const list = useRef<HTMLDivElement>(null);
   const bar = useRef<HTMLDivElement>(null);
   const inside = useRef<HTMLDivElement>(null);
   const foot = useRef<HTMLDivElement>(null);
   const [more, setMore] = useState(false);
+  /** The last thing said is still further down, by all but its first line. */
+  const [ahead, setAhead] = useState(false);
   /** All that is left out of sight is the end of the question's card, which offers what the reply box does. */
   const [enough, setEnough] = useState(false);
   /** Their words go on above what is in sight. */
@@ -280,6 +328,8 @@ function Words({ answers, own, sentWhileReading, box, conversationId, lines, fro
   const [below, setBelow] = useState(false);
   /** It is above what is being read. */
   const [above, setAbove] = useState(false);
+  /** The question written on the letter is in sight, and what the button under it leads to. */
+  const [step, setStep] = useState<'choices' | 'more' | 'context' | null>(null);
   /** Where it was scrolled to when it was last put away, if nothing has happened since. */
   const [left] = useState(() => {
     const talk = at === 'end' || at === 'fresh' ? leftAt(conversationId).talk : undefined;
@@ -289,24 +339,27 @@ function Words({ answers, own, sentWhileReading, box, conversationId, lines, fro
   const tallNow = useRef(tall);
   tallNow.current = tall;
   const [earlier, setEarlier] = useState(() => (left ? Math.max(PAGE, Math.min(from, lines.length - 1) - lines.findIndex(({ id }) => id === left.line) + 1) : PAGE));
-  const first = Math.max(0, Math.min(from, lines.length - 1) - earlier + 1);
+  const voice = phase === 'voice';
+  // What was just sent stands by itself until there is an answer: with the rest over it, out of sight, it would scroll in a window as tall as one message.
+  const first = Math.max(0, voice ? Math.min(from, lines.length - 1) - earlier + 1 : from);
   // What they haven't read yet stands under the rest, faded and in sight, so a reply that is coming in can be read from its start.
   const [shown, unread] = useMemo(() => [lines.slice(first).filter(({ waits }) => !waits), lines.filter(({ waits }) => waits)], [lines, first]);
-  const card = lastAsk(lines), asks = useStillAsked(card?.ask?.id), question = asks ? card!.id : null;
+  const openAsk = useOpenAsk(asksIn(lines)), asks = openAsk !== null, question = lines.find(({ ask }) => ask && ask.id === openAsk)?.id ?? null;
+  const asking = lines.find(({ id }) => id === question)?.ask, paper = asking !== undefined && !asking.action && asking.options.length > 0;
   const top = lines[from]?.id;
 
-  const voice = phase === 'voice', long = tall || asks;
+  const long = tall || asks;
   // A short question stays by the reply box, where it was written, and the letter is only the answer.
   const mine = lines[from]?.by === 'you' ? lines[from].message : undefined, reply = lines[from + 1];
-  const asked = voice && !asks && !fresh && unread.length === 0 && mine && reply?.by === 'them' && !mine.pastes?.length && !(Array.isArray(mine.content) && mine.content.some(isAttachmentBlock)) ? typedText(mine.content) : '';
+  const asked = voice && !wentBack && !asks && !fresh && unread.length === 0 && mine && reply?.by === 'them' && !mine.pastes?.length && !(Array.isArray(mine.content) && mine.content.some(isAttachmentBlock)) ? typedText(mine.content) : '';
   const aside = asked !== '' && asked.length <= ASIDE && !asked.includes('\n'), leading = aside ? reply.id : top;
   const answer = aside && !tall ? textOf(reply.message) : '', brief = answer !== '' && answer.length <= BRIEF && !/\n|!\[/.test(answer);
 
-  const place = useAnchor({ host, frame, scroller, phase, box, still });
+  const place = useAnchor({ host, frame, scroller, phase, paper, box, still });
   /** Where the list was put, until the user moves it. */
   const rests = useRef(true);
-  /** Where that is: the question, the first new reply, the end of the last message, where it was left, or the start of the exchange. */
-  const to = useRef<'question' | 'fresh' | 'end' | 'left' | 'start'>(at === 'question' && !asks ? 'end' : left ? 'left' : at);
+  /** Where that is: the question, the first new reply, the end of the last message, where it was left, the start of the exchange, or the last thing they said. */
+  const to = useRef<'question' | 'fresh' | 'end' | 'left' | 'start' | 'before'>(at === 'question' && !asks ? 'end' : left ? 'left' : at === 'end' && paper && question === shown.at(-1)?.id ? 'question' : at);
   /** The last message as it was then. */
   const ending = useRef('');
   /** The most the list may take up, as it was last laid out. */
@@ -320,23 +373,40 @@ function Words({ answers, own, sentWhileReading, box, conversationId, lines, fro
     // With as much of what came before as there is room for.
     if (to.current === 'fresh') return Math.max(0, Math.min(it.querySelector<HTMLElement>('.talk-fresh')?.offsetTop ?? end, end));
     if (to.current === 'end') return Math.max(0, end);
+    if (to.current === 'before') {
+      // Clear of the fade at the foot, with no edge of what the user said next.
+      const next = [...it.querySelectorAll<HTMLElement>('[data-by=them]')].at(-1)?.nextElementSibling as HTMLElement | null | undefined;
+      return Math.max(0, next ? Math.min(next.offsetTop + 20 - most.current, end) : end);
+    }
     if (to.current === 'left' && left) return (it.querySelector<HTMLElement>(`[data-line="${CSS.escape(left.line)}"]`)?.offsetTop ?? end) + left.y;
     const at = (to.current === 'question' && ask) || first;
     if (!at) return null;
-    // From the start of the exchange, or the last lines of a message of the user's too long to leave room for the answer.
-    if (at !== ask) return at.dataset.by === 'you' ? Math.max(at.offsetTop, Math.min(at.offsetTop + at.offsetHeight - LEAD, end)) : at.offsetTop;
+    // From the start of the exchange, or the last lines of what the user said when it is too long to leave room for the answer.
+    if (at !== ask) {
+      let last = at;
+      while (last.dataset.by === 'you' && (last.nextElementSibling as HTMLElement | null)?.dataset.by === 'you') last = last.nextElementSibling as HTMLElement;
+      return at.dataset.by === 'you' ? Math.max(at.offsetTop, Math.min(last.offsetTop + last.offsetHeight - LEAD, end)) : at.offsetTop;
+    }
+    if (paper) return at.offsetTop;
     // With what they said just before it, when there is the room.
     const before = at.previousElementSibling as HTMLElement | null;
     if (before?.dataset.by === 'them' && !before.hasAttribute('data-card') && inside.current.offsetHeight - before.offsetTop <= most.current) return before.offsetTop;
     return Math.max(0, at.offsetTop - HEAD);
-  }, [left]);
+  }, [left, paper]);
   /** Moved by hand, from where it was put. */
   const moved = useRef(false), wasPut = useRef(0);
   /** What is at the reading line, once the user has moved it. Pictures above it that come in late don't move it. */
   const reading = useRef<{ node: HTMLElement; y: number } | null>(null);
+  /** How far down that is while it is a question, which gets shorter under what is being read, as when an answer is written on it. The browser moves the list up for that before it can be laid out again. */
+  const onQuestion = useRef<number | null>(null);
+  /** How long everything was when it was last laid out. */
+  const laidLong = useRef(0);
   const keep = (): void => {
     const it = list.current, root = inside.current;
-    if (!it || !root || rests.current) return;
+    if (!it || !root || rests.current || (onQuestion.current !== null && root.offsetHeight < laidLong.current)) return;
+    const card = root.querySelector<HTMLElement>('[data-ask] .paper'), top = card ? topIn(card, root) : 0;
+    onQuestion.current = card && top <= it.scrollTop + 20 && top + card.offsetHeight > it.scrollTop + 20 ? it.scrollTop : null;
+    if (onQuestion.current !== null) { reading.current = null; return; }
     const inSight = [...root.querySelectorAll<HTMLElement>('.prose :is(p, h1, h2, h3, li, pre, table, figure, blockquote)')].filter((node) => {
       const y = topIn(node, root);
       return y + node.offsetHeight > it.scrollTop + 20 && y < it.scrollTop + it.clientHeight - 16;
@@ -383,14 +453,28 @@ function Words({ answers, own, sentWhileReading, box, conversationId, lines, fro
     hearing.current = requestAnimationFrame(hear);
     setMore(it.scrollTop + it.clientHeight < it.scrollHeight - 10);
     const ask = it.querySelector<HTMLElement>('[data-ask]');
-    setEnough(ask !== null && ask === [...it.querySelectorAll('.talk-line')].at(-1) && it.scrollTop + it.clientHeight > it.scrollHeight - 64);
+    setEnough(!paper && ask !== null && ask === [...it.querySelectorAll('.talk-line')].at(-1) && it.scrollTop + it.clientHeight > it.scrollHeight - 64);
     setAbove(ask !== null && ask.offsetTop + ask.offsetHeight < it.scrollTop + HEAD);
     setBelow(ask !== null && ask.offsetTop - HEAD > it.scrollTop + 4 && ask.offsetTop + ask.offsetHeight > it.scrollTop + it.clientHeight + 4);
-    setPast([...it.querySelectorAll<HTMLElement>('[data-by=them]')].some((line) => line.offsetTop < it.scrollTop && line.offsetTop + line.offsetHeight > it.scrollTop + 24));
+    const choices = paper && ask ? ask.querySelector<HTMLElement>('.ask-options') : null, onIt = ask !== null && ask.offsetTop <= it.scrollTop + 4 && ask.offsetTop + ask.offsetHeight > it.scrollTop + HEAD;
+    const away = choices ? choicesFrom(choices, it) : 0;
+    setStep(!choices || !onIt ? null
+      : away > 4 && choices.getBoundingClientRect().bottom > it.getBoundingClientRect().bottom ? 'choices'
+      : it.scrollTop + it.clientHeight < it.scrollHeight - 10 ? 'more' : ask!.offsetTop < it.scrollTop - 4 ? 'context' : null);
+    // Of the user's own, only when it is all there is.
+    setPast([...it.querySelectorAll<HTMLElement>(voice ? '[data-by=them]' : '.talk-line')].some((line) => line.offsetTop < it.scrollTop && line.offsetTop + line.offsetHeight > it.scrollTop + 24));
     // Their question is in the letter itself once they have gone back to it.
     const start = it.querySelector<HTMLElement>('[data-first]');
     box.current?.toggleAttribute('data-back', !!start && it.scrollTop < start.offsetTop - 1);
-  }, [hear, box]);
+    const last = [...it.querySelectorAll<HTMLElement>('.talk-line')].at(-1);
+    setAhead(!!last && last.offsetTop + 36 > it.scrollTop + it.clientHeight);
+  }, [hear, box, voice, paper]);
+  /** The same for what waits, which is laid out from its foot. */
+  const lookOver = useCallback(() => {
+    const it = foot.current;
+    it?.toggleAttribute('data-past', it.scrollHeight - it.clientHeight + it.scrollTop > 2);
+    it?.toggleAttribute('data-more', it.scrollTop < -2);
+  }, []);
   /** As tall as the exchange, up to the room there is. What came before it stays out of sight above. */
   const size = useCallback(() => {
     const it = list.current, room = frame.current?.clientHeight;
@@ -401,28 +485,46 @@ function Words({ answers, own, sentWhileReading, box, conversationId, lines, fro
     box.current?.toggleAttribute('data-tight', clear < TIGHT);
     box.current?.toggleAttribute('data-low', clear < LOW);
     const mark = it.querySelector<HTMLElement>('[data-first]')?.offsetTop ?? 0, card = it.querySelector<HTMLElement>('[data-ask]');
-    const sent = (phase === 'waiting' ? 0 : inside.current.offsetHeight - mark) + (waiting?.firstElementChild?.clientHeight ?? 0);
-    const space = roomFor(room, host, phase, { long, tall, aside: aside && !tall && room >= TIGHT, sent });
-    if (waiting) waiting.style.maxHeight = `${Math.min(phase === 'waiting' ? space : space * 0.47, 180)}px`;
-    most.current = phase === 'waiting' ? 0 : Math.max(32, space - (bar.current?.offsetHeight ?? 0) - (waiting ? waiting.offsetHeight + (voice ? 12 : 0) : 0));
+    const gap = !waiting || phase === 'waiting' ? 0 : voice ? 12 : BETWEEN;
+    const own = phase === 'waiting' ? 0 : voice ? inside.current.offsetHeight - mark : tallOf(inside.current), sent = own + gap + tallOf(waiting?.firstElementChild);
+    // While a reply is being written on it, the end stays in sight if it was.
+    const choosing = !!bar.current?.querySelector('[data-reply-choices]');
+    // A message is being typed in the reply box over a phone's keyboard: what it answers has the room of whoever said it, and of the buttons, until the keyboard goes.
+    const typing = voice && !asks && !waiting && !choosing && room < TIGHT && overKeyboard(frame.current);
+    box.current?.toggleAttribute('data-typing', typing);
+    if (choosing && rests.current && it.clientHeight > 0 && it.scrollTop + it.clientHeight >= it.scrollHeight - 10) to.current = 'end';
+    box.current?.toggleAttribute('data-quick', choosing);
+    const compact = choosing && room < 590;
+    box.current?.toggleAttribute('data-quick-compact', compact);
+    const space = typing ? room - 2 * MARGIN : roomFor(room, host, phase, { long: long || (choosing && room < TIGHT), tall, paper, choosing, aside: aside && !tall && !compact && room >= TIGHT, sent });
+    if (choosing) bar.current?.style.setProperty('--quick-room', Math.max(48, space - 110) + 'px');
+    // Under one that has been read, both are whole when there is the room, and otherwise the later one comes first.
+    if (waiting) waiting.style.maxHeight = `${voice ? Math.min(space * 0.47, 180) : Math.max(space - own - gap, phase === 'waiting' ? space : space * 0.6)}px`;
+    most.current = phase === 'waiting' ? 0 : Math.max(32, space - (bar.current?.offsetHeight ?? 0) - (waiting ? tallOf(waiting) + gap : 0));
+    // Its width changes with the scale it is drawn at, as when a keyboard goes, and until it has they stand where they did in the other.
+    const picture = scroller.current?.firstElementChild?.clientWidth;
     // Coming over, they leave the letter more room as they go. It takes only what there are more words below for: any more would push down what is being read.
-    const now = `${lines.at(-1)?.id} ${lines.at(-1)?.message.timestamp}`, forThis = [room, tall, long, aside, phase, waiting?.offsetHeight, now].join();
-    if (laidFor.current === forThis && (to.current === 'end' || !rests.current)) most.current = Math.min(most.current, Math.max(it.clientHeight, inside.current.offsetHeight - it.scrollTop));
+    const now = `${lines.at(-1)?.id} ${lines.at(-1)?.message.timestamp}`, forThis = [room, tall, long, aside, phase, waiting?.offsetHeight, now, choosing, picture].join();
+    if (!choosing && laidFor.current === forThis && (to.current === 'end' || !rests.current)) most.current = Math.min(most.current, Math.max(it.clientHeight, inside.current.offsetHeight - it.scrollTop));
     laidFor.current = forThis;
     // The question alone only when there isn't the room for what led up to it as well.
     // From the card, when it is what they came for and the talk about it is below.
-    const start = to.current === 'question' && card && card.offsetTop < mark ? Math.max(0, card.offsetTop - HEAD) : mark;
+    const start = to.current === 'question' && card && (paper || card.offsetTop < mark) ? Math.max(0, card.offsetTop - (paper ? 0 : HEAD)) : mark;
     const whole = to.current !== 'left' && inside.current.offsetHeight - start <= most.current;
     // What comes in goes below what is being read. When all of it was in sight, it goes on from the start.
-    if (ending.current && ending.current !== now && rests.current && (to.current === 'fresh' || to.current === 'end' || to.current === 'left')) {
+    if (ending.current && ending.current !== now && rests.current && (to.current === 'fresh' || to.current === 'end' || to.current === 'left' || to.current === 'before')) {
       if (to.current !== 'left' && it.scrollTop <= start + 1) to.current = 'start';
       else rests.current = false;
     }
     ending.current = now;
-    const put = whole ? start : putAt(), ended = it.scrollTop > 0 && it.scrollTop + it.clientHeight >= it.scrollHeight - 2;
-    it.style.height = `${Math.ceil(Math.min(most.current, inside.current.offsetHeight - (put ?? 0)))}px`;
+    const put = whole ? start : putAt(), ended = (it.scrollTop > 0 || choosing) && it.scrollTop + it.clientHeight >= it.scrollHeight - 2;
+    box.current?.style.setProperty('--waits', `${voice ? 0 : tallOf(waiting) + gap}px`);
+    // Nothing scrolls, by so much as part of a pixel, when what was sent is all there.
+    it.style.height = phase === 'sent' && own <= most.current ? '' : `${Math.ceil(Math.min(most.current, inside.current.offsetHeight - (put ?? 0)))}px`;
     // What comes and goes above or below it doesn't move what the list was put at.
-    if (rests.current && put !== null) { it.scrollTop = put; wasPut.current = it.scrollTop; }
+    if (rests.current && put !== null) { it.scrollTop = put; wasPut.current = it.scrollTop; onQuestion.current = paper && to.current === 'question' ? it.scrollTop : null; }
+    if (!rests.current && onQuestion.current !== null && it.scrollTop < onQuestion.current) it.scrollTop = onQuestion.current;
+    laidLong.current = inside.current.offsetHeight;
     const kept = reading.current;
     if (!rests.current && kept?.node.isConnected) {
       const y = topIn(kept.node, inside.current);
@@ -431,14 +533,33 @@ function Words({ answers, own, sentWhileReading, box, conversationId, lines, fro
       kept.y = y;
     }
     // With less room than before, as when Reply comes in under the words, the end stays in sight for somebody who has read to it.
-    if (!rests.current && ended) it.scrollTop = it.scrollHeight;
+    // An answer being written to a question further up keeps itself in sight.
+    if (!rests.current && ended && !it.querySelector('.paper textarea:focus')) it.scrollTop = it.scrollHeight;
+    // For a question written on it. Watching its own size as well would have the two answer each other.
+    it.dispatchEvent(new Event('laidout'));
     place();
     answers?.active?.align?.();
     look();
-  }, [box, frame, tall, long, aside, voice, phase, host, lines, place, look, putAt, answers?.active]);
+    lookOver();
+  }, [asks, box, frame, scroller, tall, long, paper, aside, voice, phase, host, lines, place, look, lookOver, putAt, answers?.active]);
   // Nothing that came in under the sheet has been read until it is gone.
   useEffect(() => { if (!covered) look(); }, [covered, look]);
-  const replies = voice && answers !== undefined;
+  const replies = voice && answers !== undefined && say !== undefined;
+  const hints = useContext(HintsContext), latest = shown.at(-1), atFoot = replies && latest?.by === 'them' ? latest.id : null;
+  const quick = quickReply && !asks && !wentBack && latest?.by === 'them' && !latest.ask
+    ? { message: latest.id, words: textOf(latest.message), free: !unread.length, seen: !ahead, read: !more && !unread.length, send: quickReply } : undefined;
+  const onLetter = useMemo(() => (voice ? { moon, atFoot } : null), [voice, moon, atFoot]);
+  /** With an answer, what was said before is over it again, and without one it isn't. A place in either is no place in the other. */
+  const wasVoice = useRef(voice);
+  useLayoutEffect(() => {
+    if (voice !== wasVoice.current) {
+      to.current = voice && wentBack ? 'before' : 'start';
+      rests.current = true;
+      moved.current = false;
+      reading.current = null;
+    }
+    wasVoice.current = voice;
+  }, [voice, wentBack]);
   useLayoutEffect(size);
   useLayoutEffect(() => {
     const again = (): void => size(), observer = new ResizeObserver(again);
@@ -514,66 +635,101 @@ function Words({ answers, own, sentWhileReading, box, conversationId, lines, fro
 
   // One just sent is shown at its end while it waits, as it was in the reply box. It is laid out from its foot, where 0 is.
   const lastSent = unread.at(-1)?.id;
-  useLayoutEffect(() => { if (lastSent && foot.current) foot.current.scrollTop = 0; }, [lastSent]);
+  useLayoutEffect(() => {
+    if (!lastSent || !foot.current) return;
+    foot.current.scrollTop = 0;
+    // So is the one before it, over it.
+    if (phase === 'sent') { rests.current = true; size(); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastSent]);
 
   /** Those that have waited here, which come up to full strength when they join the rest. */
   const waited = useRef(new Set<string>());
   useEffect(() => { for (const { id } of unread) waited.current.add(id); }, [unread]);
 
+  /** To the last thing they said before it asked. */
+  const earlierThan = (line: Line): (() => void) | undefined => {
+    const before = shown.slice(0, shown.indexOf(line)).filter(({ by, ask }) => by === 'them' && !ask).at(-1);
+    return before && (() => {
+      theirs();
+      const it = list.current!, node = it.querySelector<HTMLElement>(`[data-line="${CSS.escape(before.id)}"]`);
+      if (node) it.scrollTop = node.offsetTop;
+      keep();
+    });
+  };
   const draw = (line: Line): JSX.Element => (
-    <div key={line.id} data-line={line.id} data-message-id={line.by === 'them' ? line.id : undefined} data-by={line.by} data-first={line.id === leading || undefined} data-ask={line.id === question || undefined} data-card={!!line.ask || undefined} data-waits={!!line.waits || undefined} data-joined={(!line.waits && waited.current.has(line.id)) || undefined} className="talk-line">
-      <ErrorBoundary name="Talk">{line.by === 'you' ? <Yours line={line} /> : line.ask ? <DecisionAskCard decision={line.ask} picturesFirst /> : <MessageItem message={line.message} />}</ErrorBoundary>
+    <div key={line.id} data-line={line.id} data-message-id={line.by === 'them' ? line.id : undefined} data-by={line.by} data-first={line.id === leading || undefined} data-ask={line.id === question || undefined} data-card={line.ask && (line.ask.action ? 'plugin' : 'paper')} data-waits={!!line.waits || undefined} data-joined={(!line.waits && waited.current.has(line.id)) || undefined} className="talk-line">
+      <ErrorBoundary name="Talk">{line.by === 'you' ? <Yours line={line} /> : line.ask ? <DecisionAskCard decision={line.ask} paper={{ onEarlier: earlierThan(line) }} /> : <MessageItem message={line.message} />}</ErrorBoundary>
     </div>
   );
-  const outbox = unread.length > 0 && <div ref={foot} className={voice ? 'talk-unread talk-outbox' : 'talk-unread'}><div>{unread.map(draw)}</div></div>;
+  const outbox = unread.length > 0 && <div ref={foot} onScroll={lookOver} className={voice ? 'talk-unread talk-outbox' : 'talk-unread'}><div>{unread.map(draw)}</div></div>;
   const toQuestion = below || above;
   /** To where what is being read starts: a line at a time would take many taps where only one or two show. At once, as leaving the end smoothly is taken for still being there. */
   const startOfIt = (): void => {
     const it = list.current!, line = [...it.querySelectorAll<HTMLElement>('[data-by=them]')].filter((each) => each.offsetTop < it.scrollTop).at(-1);
     if (line) it.scrollTop = line.offsetTop;
   };
-  const onwards = phase !== 'waiting' && ((more && !enough) || above) && (
+  const stepOn = (): void => {
+    theirs();
+    const it = list.current!, card = it.querySelector<HTMLElement>('[data-ask]')!, behavior = still ? 'auto' : 'smooth';
+    const left = it.scrollHeight - it.clientHeight - it.scrollTop;
+    const page = Math.max(24, it.clientHeight - OVERLAP - (card.querySelector<HTMLElement>('.ask-head')?.offsetHeight ?? 0));
+    // At once: leaving the end smoothly is taken for still being there.
+    if (step === 'context') { it.scrollTop = card.offsetTop; keep(); }
+    else it.scrollBy({ top: step === 'choices' ? choicesFrom(card.querySelector<HTMLElement>('.ask-options')!, it) : left - page < LAST_BIT ? left : page, behavior });
+  };
+  const onwards = phase !== 'waiting' && (step ? (
+    <button type="button" className="talk-more" onClick={stepOn}>
+      {step === 'choices' ? `${asking?.options.length} choices` : step === 'more' ? 'More' : 'Context'}{step === 'context' ? <ChevronUp size={16} aria-hidden /> : <ChevronDown size={16} aria-hidden />}
+    </button>
+  ) : ((more && !enough) || above) && (
     <button type="button" className="talk-more" aria-label={toQuestion ? 'To the question' : 'Further down'} title={toQuestion ? 'To the question' : 'Further down'} onClick={() => {
       theirs();
       const it = list.current!, behavior = still ? 'auto' : 'smooth';
       if (!toQuestion) { it.scrollBy({ top: Math.max(24, it.clientHeight - OVERLAP), behavior }); return; }
       to.current = 'question';
+      // The letter it is written on is as tall as it needs, however short the reply that was being read.
+      if (paper) { rests.current = true; moved.current = false; reading.current = null; }
       size();
+      if (paper) return;
       it.scrollTo({ top: putAt() ?? 0, behavior });
     }}>
       {toQuestion && 'Question'}{above ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
     </button>
-  );
+  ));
   /** Under the letter, unless something else is there. */
-  const under = voice && !asks && !outbox;
+  const under = voice && (!asks || paper) && !outbox;
   return (
     <PageMode.Provider value={voice ? 'light' : 'dark'}>
-      <div ref={box} className="talk" data-testid="talk" data-phase={phase} data-expanded={(voice && long) || undefined} data-brief={brief || undefined} data-moon={moon || undefined} data-still={still || undefined} role="log" aria-label={`You and ${name}`}>
+      <OnLetterContext.Provider value={onLetter}>
+      <div ref={box} className="talk" data-testid="talk" data-phase={phase} data-expanded={(voice && long) || undefined} data-brief={brief || undefined} data-moon={moon || undefined} data-still={still || undefined} data-ahead={ahead || undefined} role="log" aria-label={`You and ${name}`}>
         {voice && <div className="talk-tail" />}
         <div className="talk-body">
           <div ref={list} className="talk-list" data-more={(more && (enough ? 'little' : true)) || undefined} data-past={past || undefined} onScroll={() => { keep(); look(); }} onLoadCapture={look} onWheel={theirs} onTouchMove={theirs} onPointerDown={theirs} onKeyDown={theirs} tabIndex={0}>
             <div ref={inside} className="talk-inside">
-              {first > 0 && <button type="button" className="talk-earlier" onClick={() => { depth.current = list.current!.scrollHeight; setEarlier((n) => n + PAGE); }}>Earlier messages</button>}
+              {voice && first > 0 && <button type="button" className="talk-earlier" onClick={() => { depth.current = list.current!.scrollHeight; setEarlier((n) => n + PAGE); }}>Earlier messages</button>}
               {shown.map((line) => (line.id === fresh?.line ? [<div key="fresh" className="talk-fresh">{fresh.several ? 'New replies' : 'New reply'}</div>, draw(line)] : draw(line)))}
               {status && <div className="talk-status" data-testid="talk-status">{status}</div>}
             </div>
           </div>
-          <div ref={bar}>{replies && <ReplyBar reply={answers} list={list} sent={sentWhileReading} />}</div>
+          <div ref={bar}>{replies && <ReplyBar reply={answers} name={about?.name ?? name} onSend={say} list={list} quick={quick} layout={size} sent={sentWhileReading} hint={atFoot === null ? undefined : hints.get(atFoot)} />}</div>
           {!voice && outbox}
           {!under && onwards}
         </div>
         {under && onwards}
         {about && <button type="button" className="talk-who" onClick={about.onOpen} aria-label={`About ${about.name}`} title={`About ${about.name}`}><Face look={about.look} moon={moon} scale={1} />{about.name}<ChevronRight size={15} aria-hidden /></button>}
-        {voice && past && <button type="button" className="talk-more talk-back" onClick={() => { theirs(); startOfIt(); }}>More above<ChevronUp size={16} aria-hidden /></button>}
+        {voice && past && !step && <button type="button" className="talk-more talk-back" onClick={() => { theirs(); startOfIt(); }}>More above<ChevronUp size={16} aria-hidden /></button>}
         <div className="talk-tools">
           <button type="button" onClick={onClose} aria-label="Put away" title="Put away"><X size={16} /></button>
-          {voice && <button type="button" onClick={resize} aria-label={tall ? 'Smaller' : 'Taller'} title={tall ? 'Smaller' : 'Taller'}>{tall ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</button>}
+          {voice && (!paper || more || past || tall) && <button type="button" onClick={resize} aria-label={tall ? 'Smaller' : 'Taller'} title={tall ? 'Smaller' : 'Taller'}>{tall ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</button>}
+          {!voice && onBack && <button type="button" onClick={onBack} aria-label="Earlier messages" title="Earlier messages"><History size={16} /></button>}
           <button type="button" onClick={onOpenChat} aria-label="Open in Chat" title="Open in Chat"><MessageSquareText size={16} /></button>
         </div>
       </div>
       {/* It is read out from the conversation, where it is as well. */}
       {aside && !tall && <div className="talk-asked" aria-hidden>{asked}</div>}
       {voice && outbox}
+      </OnLetterContext.Provider>
     </PageMode.Provider>
   );
 }
