@@ -6,6 +6,7 @@
 import type { Beard, Figure, Glasses, Hair, Hat } from '@/utils/cast'
 import type { Pen } from '../Quayside/paint'
 import { CLOTH, HAIR, rim, silver, SKIN, type Ramp } from './palette'
+import { wearing } from '../Elsewhere/dress'
 import type { Look } from './portrait'
 
 interface Head {
@@ -222,9 +223,12 @@ function whiskers({p,h,L,R,front,look}:Head,kind:Beard):void{
   }
 }
 
+/** Theirs, unless nobody wears one like it here. */
+const hatOf=(who:Figure):Worn|undefined=>who.hat&&!wearing()?.wardrobe?.without?.has(who.hat)?HATS[who.hat]:undefined
+
 /** Behind the face, and all there is from behind. */
 export function behindFace(p:Pen,who:Figure,look:Look,moon:boolean):void{
-  const k=headOf(p,who,look,moon),style=STYLES[who.hair],hat=who.hat&&HATS[who.hat]
+  const k=headOf(p,who,look,moon),style=STYLES[who.hair],hat=hatOf(who)
   hat?.behind?.(k)
   if(!hat?.hides)style.behind?.(k)
   if(style.top==='bare')bare(k)
@@ -257,10 +261,11 @@ export function onFace(p:Pen,who:Figure,look:Look,moon:boolean):void{
 
 /** Over the brow, and whatever is on their head. */
 export function overFace(p:Pen,who:Figure,look:Look,moon:boolean):void{
-  const k=headOf(p,who,look,moon),style=STYLES[who.hair],hat=who.hat&&HATS[who.hat]
+  const k=headOf(p,who,look,moon),style=STYLES[who.hair],hat=hatOf(who)
   if(!k.back&&!hat?.hides)(hat&&!hat.round?lock:style.over)?.(k)
   if(hat&&(hat.round||k.back))hat.on(k)
   else if(hat){p.g.save();p.g.beginPath();p.g.rect(-24,-24,48,22);p.g.clip();hat.on(k);p.g.restore()}
+  else wearing()?.wardrobe?.headwear?.(p,who,look)
   if(moon)headset(k,who.hat==='muffs'||who.hat==='phones')
 }
 

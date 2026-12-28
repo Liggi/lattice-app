@@ -25,7 +25,7 @@ import { createLogger } from '../infrastructure/logger.js';
 import { assignmentTitles } from './assignment-titles.js';
 import { ConversationService } from './conversation-service.js';
 import { parseJson } from '../../utils/json.js';
-import { freeOf, personOf, projectOf } from './people.js';
+import { cameWithNothing, freeOf, personOf, projectOf } from './people.js';
 import { discardPicture, fingerprint, hasSecret, isGuidance, isPicture, isSecretFile, keepPicture, keptAt, referenceTo, repoOf, titleOf, whereIs } from './reference-files.js';
 import { getWorkerActivityService } from './worker-activity.js';
 
@@ -156,12 +156,12 @@ function byFit(rows: readonly ItemRow[], viewer: Viewer, about: string): { row: 
     .sort((a, b) => b.score - a.score || b.row.updated_at - a.row.updated_at || (a.row.item_id < b.row.item_id ? -1 : 1));
 }
 
-/** What somebody knows that may be read here: the items `about` something, `ids` of them, or the newest. */
-export function itemsFor(characterId: string, viewerId: string, { limit, about, ids, kind, offset = 0 }: { limit: number; about?: string; ids?: readonly string[]; kind?: readonly ItemKind[]; offset?: number }): CharacterItem[] {
+/** What somebody knows that may be read here: the items `about` something, `ids` of them, or the newest. `learnedIn` is only what they learned in that conversation. */
+export function itemsFor(characterId: string, viewerId: string, { limit, about, ids, kind, learnedIn, offset = 0 }: { limit: number; about?: string; ids?: readonly string[]; learnedIn?: string; kind?: readonly ItemKind[]; offset?: number }): CharacterItem[] {
   const viewer = viewerOf(viewerId);
   if (!viewer || ids?.length === 0) return [];
-  const where = `i.character_id = @characterId AND ${MAY_READ}${ids ? ' AND i.item_id IN (SELECT value FROM json_each(@ids))' : ''}${kind ? ' AND i.kind IN (SELECT value FROM json_each(@kind))' : ''}`;
-  const params = { ...asParams(viewer), characterId, ...(ids && { ids: JSON.stringify(ids) }), ...(kind && { kind: JSON.stringify(kind) }) };
+  const where = `i.character_id = @characterId AND ${MAY_READ}${ids ? ' AND i.item_id IN (SELECT value FROM json_each(@ids))' : ''}${kind ? ' AND i.kind IN (SELECT value FROM json_each(@kind))' : ''}${learnedIn === undefined ? '' : ' AND i.learned_in = @learnedIn'}`;
+  const params = { ...asParams(viewer), characterId, ...(ids && { ids: JSON.stringify(ids) }), ...(kind && { kind: JSON.stringify(kind) }), ...(learnedIn !== undefined && { learnedIn }) };
   const newest = `SELECT i.* FROM ${THEIRS} WHERE ${where} ORDER BY i.updated_at DESC, i.rowid DESC`;
   if (about === undefined) return toItems(db().prepare(`${newest} LIMIT @limit OFFSET @offset`).all({ ...params, limit, offset }) as ItemRow[], viewer);
   return toItems(byFit(db().prepare(newest).all(params) as ItemRow[], viewer, about).slice(offset, offset + limit).map(({ row }) => row), viewer);
@@ -303,6 +303,8 @@ export function learn(conversationId: string, lesson: Lesson): Learned {
     return true;
   };
 
+  // Somebody who came with nothing isn't handed what they once kept for saying the same again: it is kept a second time.
+  const apart = cameWithNothing(conversationId), theirsHere = (row: ItemRow): boolean => !apart || row.learned_in === conversationId;
   const result = db().transaction((): Learned => {
     // Forgotten here, or anywhere that what was forgotten could be read.
     const within = [viewer.project, ...[...new Set([viewer.repo, repo])].flatMap((each) => (each ? [`${viewer.hidden} ${each}`] : [])), `${viewer.hidden} *`];
@@ -313,11 +315,11 @@ export function learn(conversationId: string, lesson: Lesson): Learned {
     const refs = askedFor ? [] : barred.all(JSON.stringify(refKeys(within, kind, name))) as typeof words;
     const put = words.find((each) => each.item_id !== null && each.forgotten_at === null);
     // Words the user has since corrected.
-    if (put?.character_id === characterId && readable(put.item_id!, viewer)) return { status: 'known', item: toItems([rowOf(put.item_id!)!], viewer)[0], replaced: false };
+    if (put?.character_id === characterId && readable(put.item_id!, viewer) && theirsHere(rowOf(put.item_id!)!)) return { status: 'known', item: toItems([rowOf(put.item_id!)!], viewer)[0], replaced: false };
     if (words.length + refs.length > 0) return refused('forgotten', 'The user had this forgotten or put it right.');
 
     const mine = db().prepare(`SELECT i.* FROM ${THEIRS} WHERE i.character_id = @characterId AND i.kind = @kind AND i.forgotten_at IS NULL AND ${WITHIN} ORDER BY i.project_id = @project DESC, i.retired_at IS NULL DESC, i.rowid`).all({ ...asParams(viewer), characterId, kind }) as ItemRow[];
-    const known = mine.find((row) => (kind === 'reference' ? refName(row) === name : plain(row.text) === plain(text)));
+    const known = mine.find((row) => theirsHere(row) && (kind === 'reference' ? refName(row) === name : plain(row.text) === plain(text)));
     const seen = file && fingerprint(file.path), now = Date.now();
     if (known) {
       if (!addSource(known.item_id, source)) return { status: 'known', item: toItems([known], viewer)[0], replaced: supersede(known.item_id) };

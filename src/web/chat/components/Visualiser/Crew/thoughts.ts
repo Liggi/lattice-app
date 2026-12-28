@@ -99,7 +99,7 @@ export function thought(p:Pen,a:Part,moon:boolean):void{
       p.at(0,[2,0,-1,0,0][frame],false,()=>miniature(p,activity,frame<2?'small':'full'))
       const x=frame*3-6
       p.r(x-1,Math.abs(x)>4?-7:-9,3,1,moon?'#b5eeed':'#ffdda6')
-    }else miniature(p,activity,'full')
+    }else miniature(p,activity,'full',a.since)
   })
 }
 
@@ -113,6 +113,18 @@ export function words(p:Pen,x:number,y:number,moon:boolean):void{
     r(-1,3,4,3,moon?'#dff6f5':'#fff0cf');r(0,6,2,1,moon?'#dff6f5':'#fff0cf')
     const line=moon?'#2d6a86':'#8d5140'
     r(-7,-6,14,2,line);r(-7,-2,11,2,line);r(-7,2,5,1,line)
+  })
+}
+
+/** The same while they are still at work: small, on the edge of the bubble that says what they are at. */
+export function wordsToo(p:Pen,a:Part,moon:boolean):void{
+  const {r}=p,[x,y]=thoughtAt(a,moon),line=moon?'#2d6a86':'#8d5140',face=moon?'#dff6f5':'#fff0cf'
+  p.at(x+11,y-9,false,()=>{
+    shape(p,-5,[5,6,6,6,6,6,6,6,5],ink)
+    r(-5,3,4,3,ink)
+    shape(p,-4,[5,5,5,5,5,5,5],face)
+    r(-4,3,2,2,face)
+    r(-3,-2,7,1,line);r(-3,0,5,1,line)
   })
 }
 
@@ -146,7 +158,7 @@ const down=(wide:number):number[]=>Array.from({length:wide+1},(_,i)=>wide-i)
 export function pointer(p:Pen,a:Part,{moon,phone}:Layout):void{
   const wide=phone?4:7
   let [x,y]=thoughtAt(a,moon)
-  if(a.bearing==='asking'||a.unheard){
+  if(a.bearing==='asking'||(a.unheard&&!a.activity)){
     const at=a.bearing==='asking'?a.asksAt:undefined
     x=at?.[0]??a.x;y=(at?.[1]??a.y)-46-headroom(lookOf(a.id))-(a.bearing==='asking'?11:10)
   }else{

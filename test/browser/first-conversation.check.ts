@@ -294,7 +294,7 @@ for (const [size, width, height, keys] of [['app', 390, 844, 336], ['safari', 39
 }
 
 for (const [size, width, height, keys] of [['app', 390, 844, 336], ['se', 375, 553, 260], ['shortest', 320, 568, 253]] as const) {
-  test(`${size}: a project's reply can be read as well while answering it, and answered on the letter once the keyboard has gone`, async ({ page, lattice, isMobile }, info) => {
+  test(`${size}: a project's reply can be read as well while answering it, and answered with a quick reply once the keyboard has gone`, async ({ page, lattice, isMobile }, info) => {
     test.skip(!isMobile, 'only a touch screen holds the reply box over a keyboard');
     await page.setViewportSize({ width, height });
     await newInstall(page, lattice, info);
@@ -304,8 +304,8 @@ for (const [size, width, height, keys] of [['app', 390, 844, 336], ['se', 375, 5
     await lattice.call(`/api/test/act/${id}`, { say: RESULT, end: true });
     if (!await letter(page).isVisible()) await page.locator('.scene-spot[data-who="0"]').click();
     await expect(letter(page)).toContainText('I can add that');
-    const choices = letter(page).getByRole('group', { name: 'Quick replies' }), field = letter(page).getByRole('textbox', { name: /^Reply to / });
-    await expect(field).toBeVisible();
+    const choices = letter(page).getByRole('group', { name: 'Quick replies' }), quick = letter(page).getByRole('button', { name: 'Quick replies', exact: true });
+    await expect(quick).toBeVisible();
     await expect(choices).toHaveCount(0);
     await page.waitForTimeout(1500);
     await page.screenshot({ path: info.outputPath(`${size}-project-1.png`) });
@@ -314,28 +314,21 @@ for (const [size, width, height, keys] of [['app', 390, 844, 336], ['se', 375, 5
     await keyboard(page, keys);
     await page.waitForTimeout(1500);
     await page.screenshot({ path: info.outputPath(`${size}-project-2-keyboard.png`) });
-    await expect(field).toBeHidden();
+    await expect(quick).toBeVisible({ visible: size === 'app' });
     const list = (await letter(page).locator('.talk-list').boundingBox())!, dock = (await page.locator('.lattice-dock').boundingBox())!, room = (await page.getByTestId('scene').boundingBox())!;
     expect(list.y).toBeGreaterThanOrEqual(room.y);
     expect(list.y + list.height).toBeLessThanOrEqual(dock.y);
     expect(list.height).toBeGreaterThanOrEqual(96);
     await keyboard(page, 0);
-    await expect(field).toBeVisible();
+    await expect(quick).toBeVisible();
     await expect(box(page).last()).toContainText('It stopped');
     await page.waitForTimeout(1500);
     await page.screenshot({ path: info.outputPath(`${size}-project-3-after.png`) });
-    await field.click();
-    await expect(field).toBeFocused();
+    await quick.click();
+    await expect(box(page).last()).not.toBeFocused();
     await page.waitForTimeout(1000);
     await page.screenshot({ path: info.outputPath(`${size}-project-4-choices.png`) });
     await expect(choices.getByRole('button', { name: 'Sounds good' })).toBeInViewport({ ratio: 1 });
-    // The keyboard it brings up is for the letter's own field, which keeps the quick replies over it.
-    await keyboard(page, keys);
-    await page.waitForTimeout(1500);
-    await page.screenshot({ path: info.outputPath(`${size}-project-5-choices-keyboard.png`) });
-    await expect(choices).toBeVisible();
-    const own = (await field.boundingBox())!;
-    expect(own.y + own.height).toBeLessThanOrEqual(height - keys);
     await expect(box(page).last()).toContainText('It stopped');
   });
 }

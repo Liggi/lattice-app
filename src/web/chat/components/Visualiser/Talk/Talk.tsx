@@ -14,9 +14,9 @@ import { leaveTalk, leftAt, type LeftTalk } from '../../../navigation/visits';
 import { type Line, textOf } from '../../../project/said';
 import { markHeard, useHeard } from '../../../project/seen';
 import type { Exchange } from './exchange';
-import { type Phase, Post, LOW, MARGIN, roomFor, TIGHT, useAnchor } from './Letter';
+import { type Phase, Post, LOW, MARGIN, roomFor, ROW, TIGHT, useAnchor, WIDE } from './Letter';
 import { ReplyBar, type LetterReply } from './Reply';
-import type { SendQuickReply, SendTyped } from './QuickReplies';
+import type { SendQuickReply } from './QuickReplies';
 import './talk.css';
 
 /** What the exchange has whoever it is with do in the picture. */
@@ -253,7 +253,6 @@ export function Talk({ exchange, conversationId, name, moon, still, ready, runni
           key={conversationId}
           answers={exchange.reply}
           quickReply={ready && !asked && !going ? exchange.quickReply : undefined}
-          say={exchange.say}
           own={own}
           // With nothing of the user's as far back as the page goes, both are null, and nobody has gone back.
           back={top !== null && top === back}
@@ -277,7 +276,6 @@ interface WordsProps {
   answers?: LetterReply;
   /** Absent while there is nothing to answer that way. */
   quickReply?: SendQuickReply;
-  say?: SendTyped;
   /** The last of the user's own that what they say now comes after. */
   own: string | null;
   /** The user has gone back to what was said before their last message. */
@@ -312,9 +310,11 @@ interface WordsProps {
 }
 
 /** Both sides of the exchange: what they say is a letter over their head, and what the user sends stands over the reply box. Opens on what is new, or the end of the last thing said, with the rest a scroll away. */
-function Words({ answers, quickReply, say, own, back: wentBack, onBack, sentWhileReading, box, conversationId, lines, from, phase, at, fresh, heard, newest, name, moon, still, status, host, frame, scroller, layWords, onOpenChat, about, covered, onClose }: WordsProps): JSX.Element {
+function Words({ answers, quickReply, own, back: wentBack, onBack, sentWhileReading, box, conversationId, lines, from, phase, at, fresh, heard, newest, name, moon, still, status, host, frame, scroller, layWords, onOpenChat, about, covered, onClose }: WordsProps): JSX.Element {
   const list = useRef<HTMLDivElement>(null);
   const bar = useRef<HTMLDivElement>(null);
+  /** Keeps what is quoted in sight. */
+  const align = useRef<(() => void) | null>(null);
   const inside = useRef<HTMLDivElement>(null);
   const foot = useRef<HTMLDivElement>(null);
   const [more, setMore] = useState(false);
@@ -487,16 +487,24 @@ function Words({ answers, quickReply, say, own, back: wentBack, onBack, sentWhil
     const mark = it.querySelector<HTMLElement>('[data-first]')?.offsetTop ?? 0, card = it.querySelector<HTMLElement>('[data-ask]');
     const gap = !waiting || phase === 'waiting' ? 0 : voice ? 12 : BETWEEN;
     const own = phase === 'waiting' ? 0 : voice ? inside.current.offsetHeight - mark : tallOf(inside.current), sent = own + gap + tallOf(waiting?.firstElementChild);
-    // While a reply is being written on it, the end stays in sight if it was.
-    const choosing = !!bar.current?.querySelector('[data-reply-choices]');
+    // While the quick replies are open, the end stays in sight if it was.
+    // With less height than this they open in their own row, and take none.
+    const over = !!answers?.over, choosing = clear >= TIGHT && !!bar.current?.querySelector('[data-reply-choices]');
     // A message is being typed in the reply box over a phone's keyboard: what it answers has the room of whoever said it, and of the buttons, until the keyboard goes.
     const typing = voice && !asks && !waiting && !choosing && room < TIGHT && overKeyboard(frame.current);
     box.current?.toggleAttribute('data-typing', typing);
+    box.current?.toggleAttribute('data-over', over);
     if (choosing && rests.current && it.clientHeight > 0 && it.scrollTop + it.clientHeight >= it.scrollHeight - 10) to.current = 'end';
     box.current?.toggleAttribute('data-quick', choosing);
     const compact = choosing && room < 590;
     box.current?.toggleAttribute('data-quick-compact', compact);
-    const space = typing ? room - 2 * MARGIN : roomFor(room, host, phase, { long: long || (choosing && room < TIGHT), tall, paper, choosing, aside: aside && !tall && !compact && room >= TIGHT, sent });
+    const beside = roomFor(room, host, phase, { long, tall, paper, choosing, aside: aside && !tall && !compact && room >= TIGHT, sent });
+    // On a phone on its side their name and the buttons are beside the letter, and more than a line or two has the room of whoever said it there too.
+    // Over a keyboard Rome keeps its own, with the words alone.
+    // By the row alone, so that nothing opened in it moves the letter.
+    const first = (typing && !over) || (voice && !asks && room < LOW && (frame.current?.clientWidth ?? 0) >= WIDE && (tall || own + ROW > beside));
+    box.current?.toggleAttribute('data-words-first', first);
+    const space = first ? room - 3 * MARGIN : typing ? room - 2 * MARGIN : beside;
     if (choosing) bar.current?.style.setProperty('--quick-room', Math.max(48, space - 110) + 'px');
     // Under one that has been read, both are whole when there is the room, and otherwise the later one comes first.
     if (waiting) waiting.style.maxHeight = `${voice ? Math.min(space * 0.47, 180) : Math.max(space - own - gap, phase === 'waiting' ? space : space * 0.6)}px`;
@@ -538,13 +546,13 @@ function Words({ answers, quickReply, say, own, back: wentBack, onBack, sentWhil
     // For a question written on it. Watching its own size as well would have the two answer each other.
     it.dispatchEvent(new Event('laidout'));
     place();
-    answers?.active?.align?.();
+    align.current?.();
     look();
     lookOver();
-  }, [asks, box, frame, scroller, tall, long, paper, aside, voice, phase, host, lines, place, look, lookOver, putAt, answers?.active]);
+  }, [asks, box, frame, scroller, tall, long, paper, aside, voice, phase, host, lines, place, look, lookOver, putAt, answers?.over]);
   // Nothing that came in under the sheet has been read until it is gone.
   useEffect(() => { if (!covered) look(); }, [covered, look]);
-  const replies = voice && answers !== undefined && say !== undefined;
+  const replies = voice && answers !== undefined;
   const hints = useContext(HintsContext), latest = shown.at(-1), atFoot = replies && latest?.by === 'them' ? latest.id : null;
   const quick = quickReply && !asks && !wentBack && latest?.by === 'them' && !latest.ask
     ? { message: latest.id, words: textOf(latest.message), free: !unread.length, seen: !ahead, read: !more && !unread.length, send: quickReply } : undefined;
@@ -712,7 +720,7 @@ function Words({ answers, quickReply, say, own, back: wentBack, onBack, sentWhil
               {status && <div className="talk-status" data-testid="talk-status">{status}</div>}
             </div>
           </div>
-          <div ref={bar}>{replies && <ReplyBar reply={answers} name={about?.name ?? name} onSend={say} list={list} quick={quick} layout={size} sent={sentWhileReading} hint={atFoot === null ? undefined : hints.get(atFoot)} />}</div>
+          <div ref={bar}>{replies && <ReplyBar reply={answers} name={about?.name ?? name} list={list} quick={quick} layout={size} align={align} sent={sentWhileReading} hint={atFoot === null ? undefined : hints.get(atFoot)} />}</div>
           {!voice && outbox}
           {!under && onwards}
         </div>

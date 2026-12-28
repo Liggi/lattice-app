@@ -14,6 +14,7 @@ import type { EventStorageAdapter } from '@liggi/agent-ui-harness/server';
 import type { LostTask, SessionEvent } from '@liggi/agent-ui-harness/protocol';
 import { createLogger } from '../services/infrastructure/logger.js';
 import { parseJson } from '../utils/json.js';
+import { prepared } from '../utils/prepared.js';
 import { DECISION_LOG_EVENTS } from '../types/decisions.js';
 
 const logger = createLogger('SqliteEventStorage');
@@ -121,13 +122,36 @@ interface StatusWindow {
   recent: SessionEvent[];
 }
 
+/**
+ * The newest seq of each session asked about, kept up to date by the writes
+ * below, the only ones there are. A project asks for that of every worker it
+ * ever had, up to 207, each time a page reads statuses, workers or jobs, and
+ * asking the database was a seventh of all the server did (28 Dec 2026).
+ */
+const newestSeqs = new WeakMap<Database.Database, Map<string, number>>();
+function newestSeqsIn(db: Database.Database): Map<string, number> {
+  let bySession = newestSeqs.get(db);
+  if (!bySession) newestSeqs.set(db, bySession = new Map<string, number>());
+  return bySession;
+}
+
+/** Highest stored seq for a session, or 0 if it has no events. */
+export function newestSeq(db: Database.Database, sessionId: string): number {
+  const bySession = newestSeqsIn(db);
+  let seq = bySession.get(sessionId);
+  if (seq === undefined) {
+    const row = prepared(db, 'SELECT seq FROM harness_events WHERE session_id = ? ORDER BY seq DESC LIMIT 1').get(sessionId) as { seq: number } | undefined;
+    bySession.set(sessionId, seq = row?.seq ?? 0);
+  }
+  return seq;
+}
+
 export class SqliteEventStorageAdapter implements EventStorageAdapter {
   private stmtWrite: Database.Statement;
   private stmtReadAfter: Database.Statement;
   private stmtReadBefore: Database.Statement;
   private stmtReadRange: Database.Statement;
   private stmtCount: Database.Statement;
-  private stmtMaxSeq: Database.Statement;
   private stmtCopyFrom: Database.Statement;
   private stmtFindLatestRunReady: Database.Statement;
   private stmtListSessionsWithNonTerminalTail: Database.Statement;
@@ -141,7 +165,7 @@ export class SqliteEventStorageAdapter implements EventStorageAdapter {
   private stmtReadDecisions: Database.Statement;
   private stmtReadRun: Database.Statement;
 
-  constructor(db: Database.Database) {
+  constructor(private readonly db: Database.Database) {
     ensureHarnessEventsSchema(db);
 
     this.stmtWrite = db.prepare(`
@@ -172,17 +196,6 @@ export class SqliteEventStorageAdapter implements EventStorageAdapter {
     this.stmtCount = db.prepare(`
       SELECT COUNT(*) as count FROM harness_events
       WHERE session_id = ?
-    `);
-
-    // Cheapest possible change-detector: single index seek on the
-    // (session_id, seq) primary key for the rightmost (max) seq. Used by the
-    // status route to skip re-reading + re-deriving a session's status window
-    // when no new events have landed since the last poll.
-    this.stmtMaxSeq = db.prepare(`
-      SELECT seq FROM harness_events
-      WHERE session_id = ?
-      ORDER BY seq DESC
-      LIMIT 1
     `);
 
     this.stmtCopyFrom = db.prepare(`
@@ -346,6 +359,8 @@ export class SqliteEventStorageAdapter implements EventStorageAdapter {
       JSON.stringify(event.data),
       event.meta ? JSON.stringify(event.meta) : null,
     );
+    const newest = newestSeqsIn(this.db), known = newest.get(event.sessionId);
+    if (known !== undefined && known < event.seq) newest.set(event.sessionId, event.seq);
   }
 
   read(sessionId: string, opts?: {
@@ -393,8 +408,7 @@ export class SqliteEventStorageAdapter implements EventStorageAdapter {
    * means no new events — and therefore no possible change in derived status.
    */
   maxSeq(sessionId: string): number {
-    const row = this.stmtMaxSeq.get(sessionId) as { seq: number } | undefined;
-    return row?.seq ?? 0;
+    return newestSeq(this.db, sessionId);
   }
 
   /** The session's latest question-card events (`types/decisions.ts`), oldest first. */
@@ -492,6 +506,7 @@ export class SqliteEventStorageAdapter implements EventStorageAdapter {
 
   copyFrom(parentSessionId: string, targetSessionId: string, upToSeq: number): void {
     const result = this.stmtCopyFrom.run(targetSessionId, parentSessionId, upToSeq);
+    newestSeqsIn(this.db).delete(targetSessionId);
     logger.info('Copied events for branch', {
       parentSessionId,
       targetSessionId,

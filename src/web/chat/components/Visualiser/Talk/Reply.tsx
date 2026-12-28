@@ -1,55 +1,28 @@
 /**
- * Answering from the letter: the field at its foot, and quoting one sentence of it. For a quote the reply box is the one there always is: it takes the
- * sentence as a quote and a draft of its own, and has whatever was being written before back when the reply is sent or left.
+ * The foot of the letter: the quick replies, and quoting a sentence of it. What the user writes is written in the reply
+ * box, the one place for it, which says over the draft who it goes to.
  */
-import { type JSX, type MouseEvent, type RefObject, useLayoutEffect, useRef, useState } from 'react';
-import { flushSync } from 'react-dom';
-import { Pencil, Reply, X } from 'lucide-react';
+import { type JSX, type RefObject, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal, flushSync } from 'react-dom';
+import { Pencil, Reply } from 'lucide-react';
+import { earlierDraft, setQuote, useQuote, type Passage } from '../../../project/quoted';
 import { findQuoteRange, normalizeForMatch } from '../../../utils/annotation-range';
-import { storage } from '../../../utils/storage';
-import { hasDraft } from '../../../navigation/visits';
 import { spendTap } from '../../../navigation/PhoneSwitcher';
-import { spendEnter } from '../../../navigation/shortcuts';
 import type { StudyHint } from '@/types/study-hint';
 import type { ComposerRef } from '../../Composer';
 import { StudyLamp } from '../../StudyHint/StudyLamp';
-import { ReplyField, type Quick, type SendTyped } from './QuickReplies';
+import { QuickReplies, type Quick } from './QuickReplies';
 import './reply.css';
 
-interface Passage {
-  /** The line it is in. */
-  id: string;
-  quote: string;
-  /** How many characters come before it there, not counting spaces, to tell it from the same words elsewhere. */
-  at: number;
-}
-/** An answer to a passage. `begun` tells two to the same words apart. */
-interface Answer extends Passage { begun: number }
-interface Active extends Answer {
-  session: string;
-  /** What the reply box keeps its text and files under. */
-  draft: string;
-  /** Something else was being written. */
-  interrupts: boolean;
-  list: HTMLElement;
-  /** Where the letter was scrolled to. */
-  from: number;
-  /** It was at its end, wherever that is by the time this is left. */
-  atEnd: boolean;
-  /** Brings the quoted words back into sight after the letter is laid out. */
-  align?: () => void;
-}
+/** The reply box, as the letter uses it. */
 export interface LetterReply {
   session: string;
-  active: Active | null;
-  begin: (to: Passage | Answer, list: HTMLElement) => void;
+  /** Over the draft, inside the box. */
+  above: HTMLElement | null;
+  editor: RefObject<ComposerRef | null>;
+  /** The quick replies open over a button of their own, and the empty box says who it goes to. */
+  over?: boolean;
 }
-
-const draftOf = (session: string, { id, at, begun }: Answer): string => `${session}.reply.${id}.${at}.${begun}`;
-const pausedKey = (session: string): string => `lattice.reply.paused.${session}`;
-/** Those that were begun and not sent, the latest last. */
-const pausedIn = (session: string): Answer[] => storage.get<Answer[]>(pausedKey(session), []).filter((each) => hasDraft(draftOf(session, each)));
-const pausedBut = ({ session, draft }: Active): Answer[] => pausedIn(session).filter((each) => draftOf(session, each) !== draft);
 
 const WORDS = '.talk-line[data-by=them]:not([data-card]) .prose';
 const BLOCKS = ':is(p, li, h1, h2, h3, h4, figcaption, td, th, pre code)';
@@ -89,15 +62,15 @@ function sentenceIn(block: HTMLElement, event?: globalThis.MouseEvent): Passage 
   return { id: words.closest<HTMLElement>('[data-line]')!.dataset.line!, quote: sentence.segment.trim(), at: normalizeForMatch(before.toString() + text.slice(0, sentence.index)).length };
 }
 
-/** Marks the quoted words and keeps them in sight, until the user moves the letter. Gives what ends that, which says where the letter was if they never did. */
-function keepInSight(active: Active, left: () => void): () => void {
-  const { list, from, id, quote, at } = active;
+/** Marks the quoted words. Those just picked are kept in sight too, until the user moves the letter, which is put back where it was once they are done with if they never did. */
+function markQuote({ id, quote, at }: Passage, list: HTMLElement, picked: boolean, align: { current: (() => void) | null }): () => void {
   const words = list.querySelector<HTMLElement>(`[data-line="${CSS.escape(id)}"] .prose`), range = words && findQuoteRange(words, quote, at);
   if (!range) return () => {};
   if (CSS.highlights) CSS.highlights.set('letter-reply', new Highlight(range));
-  let moved = false;
+  const from = list.scrollTop;
+  let moved = !picked;
   const move = (): void => { moved = true; };
-  active.align = () => {
+  align.current = () => {
     if (moved || !range.startContainer.isConnected) return;
     const box = range.getBoundingClientRect(), view = list.getBoundingClientRect(), y = list.scrollTop + box.top - view.top;
     // Clear of where the words fade at either end.
@@ -106,106 +79,38 @@ function keepInSight(active: Active, left: () => void): () => void {
   };
   list.addEventListener('touchmove', move);
   list.addEventListener('wheel', move);
-  active.align();
+  align.current();
   return () => {
-    active.align = undefined;
+    align.current = null;
     list.removeEventListener('touchmove', move);
     list.removeEventListener('wheel', move);
     CSS.highlights?.delete('letter-reply');
-    if (!moved) left();
+    if (!moved) list.scrollTop = from;
   };
 }
 
-interface ReplyControls {
-  /** For the letter to offer. Undefined when there is nothing to answer in this way. */
-  actions?: LetterReply;
-  active: Active | null;
-  sending: boolean;
-  /** Keeps what is being written. */
-  save?: (text: string) => void;
-  send: (text: string, transmit: (text: string) => Promise<boolean>) => Promise<boolean>;
-  /** What is being answered, over the reply box. */
-  header: JSX.Element | null;
+interface BarProps {
+  reply: LetterReply;
+  name: string;
+  list: RefObject<HTMLDivElement | null>;
+  /** There while the last message is being read. */
+  quick?: Quick;
+  /** Fits the letter to what is under it. */
+  layout: () => void;
+  /** For the letter to call once it is laid out, to keep what is quoted in sight. */
+  align: { current: (() => void) | null };
+  /** When a reply went that left the reader where they were. */
+  sent?: number;
+  /** The last reply's. */
+  hint?: StudyHint;
 }
 
-export function useLetterReply(session: string | undefined, enabled: boolean, editor: RefObject<ComposerRef | null>): ReplyControls {
-  const [target, setTarget] = useState<Active | null>(null);
-  const [sending, setSending] = useState(false);
-  const inFlight = useRef(false);
-  const active = enabled && session === target?.session ? target : null;
-  if (!active && target) setTarget(null);
-
-  const actions: LetterReply | undefined = session && enabled ? {
-    session,
-    active,
-    begin(to, list) {
-      if (inFlight.current || active) return;
-      const answer: Answer = { begun: Date.now(), ...to };
-      // At once, while this is still the tap: a phone opens its keyboard only from one.
-      flushSync(() => setTarget({ ...answer, session, draft: draftOf(session, answer), interrupts: hasDraft(session), list, from: list.scrollTop, atEnd: list.scrollTop + list.clientHeight >= list.scrollHeight - 2 }));
-      editor.current?.setSelectionRange(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
-      editor.current?.focusInput();
-    },
-  } : undefined;
-
-  /** Where to put the letter back to, once it is laid out again with its own row at the foot. */
-  const back = useRef<Active | null>(null);
-  useLayoutEffect(() => {
-    const was = back.current;
-    if (was?.list.isConnected) was.list.scrollTop = was.atEnd ? was.list.scrollHeight : was.from;
-    back.current = null;
-    if (!active) return;
-    const release = keepInSight(active, () => { back.current = active; });
-    const leave = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && !inFlight.current) setTarget(null);
-    };
-    document.addEventListener('keydown', leave);
-    return () => { release(); document.removeEventListener('keydown', leave); };
-  }, [active]);
-
-  const save = active ? (text: string): void => {
-    // A question can take over in the same event as the last edit, before the composer has kept it.
-    storage.set(`composer-draft-${active.draft}`, text);
-    const { id, at, quote, begun } = active;
-    if (text) storage.set(pausedKey(active.session), [...pausedBut(active), { id, at, quote, begun }]);
-  } : undefined;
-
-  const send: ReplyControls['send'] = async (text, transmit) => {
-    if (!active) return transmit(text);
-    if (inFlight.current) return true;
-    inFlight.current = true;
-    setSending(true);
-    // The draft that comes back has a Send button in the same place.
-    spendEnter();
-    try {
-      const accepted = await transmit(`“${active.quote}”\n${text}`);
-      if (accepted) {
-        storage.set(pausedKey(active.session), pausedBut(active));
-        setTarget((now) => (now === active ? null : now));
-      }
-      return accepted;
-    } finally {
-      inFlight.current = false;
-      setSending(false);
-    }
-  };
-
-  const header = active && (
-    <div className="reply-quote">
-      <Reply size={16} aria-hidden />
-      <span>“{active.quote}”</span>
-      <button type="button" disabled={sending} aria-label={active.interrupts ? 'Back to draft' : 'Cancel reply'} onClick={(event) => { spendTap(event); setTarget(null); }}>
-        {active.interrupts ? 'Back to draft' : <X size={17} aria-hidden />}
-      </button>
-    </div>
-  );
-  return { actions, active, save, send, header, sending };
-}
-
-/** At the foot of the letter, wherever in it the reader is. `sent` is when a reply went that left them where they were, and `hint` is the last reply's. `quick` is there while the last message is being read. */
-export function ReplyBar({ reply, name, onSend, list, quick, layout, sent, hint }: { reply: LetterReply; name: string; onSend: SendTyped; list: RefObject<HTMLDivElement | null>; quick?: Quick; layout: () => void; sent?: number; hint?: StudyHint }): JSX.Element | null {
+/** At the foot of the letter, wherever in it the reader is. */
+export function ReplyBar({ reply: { session, above, editor, over }, name, list, quick, layout, align, sent, hint }: BarProps): JSX.Element {
   const [picking, setPicking] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
+  const [, redraw] = useState(0);
+  const quoted = useQuote(session), picked = useRef<Passage | null>(null);
   useLayoutEffect(() => {
     const left = sent === undefined ? 0 : sent + SENT_MS - performance.now();
     setConfirmed(left > 0);
@@ -213,9 +118,19 @@ export function ReplyBar({ reply, name, onSend, list, quick, layout, sent, hint 
     const timer = setTimeout(() => setConfirmed(false), left);
     return () => clearTimeout(timer);
   }, [sent]);
-  // Picking a sentence takes the choices away, and the letter has to be put back before where it was scrolled to is noted.
   useLayoutEffect(() => { layout(); }, [picking, layout]);
-  const begin = (to: Passage | Answer): void => { setPicking(false); reply.begin(to, list.current!); };
+  useLayoutEffect(() => (quoted && list.current ? markQuote(quoted, list.current, quoted === picked.current, align) : undefined), [quoted, list, align]);
+
+  const write = (): void => {
+    editor.current?.setSelectionRange(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
+    editor.current?.focusInput();
+  };
+  const begin = (passage: Passage): void => {
+    picked.current = passage;
+    // At once, while this is still the tap: a phone opens its keyboard only from one.
+    flushSync(() => { setPicking(false); setQuote(session, passage); });
+    write();
+  };
 
   // After every render, for words that have come in since.
   useLayoutEffect(() => {
@@ -245,37 +160,42 @@ export function ReplyBar({ reply, name, onSend, list, quick, layout, sent, hint 
     };
   });
 
-  if (reply.active) return null;
+  /** Who the draft goes to. */
+  const to = above && !over && !quoted && createPortal(<div className="reply-to"><Reply size={18} aria-hidden /><span>Replying to {name}</span></div>, above);
   if (picking) {
     return (
-      <div className="reply-here">
+      <div className="reply-here" onMouseDown={(event) => event.preventDefault()}>
         <span role="status"><Reply size={16} aria-hidden />{matchMedia('(pointer: coarse)').matches ? 'Tap a sentence to quote it' : 'Choose a sentence to quote'}</span>
-        <button type="button" onClick={() => setPicking(false)}>Cancel</button>
+        <button type="button" onClick={(event) => { spendTap(event); setPicking(false); }}>Cancel</button>
+        {to}
       </div>
     );
   }
-  const paused = pausedIn(reply.session).at(-1);
+  const earlier = earlierDraft(session);
   const quote = (): void => {
     const only = onlyChoice(list.current!);
     if (only) begin(only);
     else setPicking(true);
   };
+  const add = (): void => {
+    const box = editor.current, { text, forget } = earlier!;
+    if (!box) return;
+    box.setSelectionRange(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
+    box.insertText(`${box.selectionStart > 0 ? '\n\n' : ''}${text}`);
+    forget();
+    redraw((n) => n + 1);
+  };
   return (
-    <ReplyField
-      session={reply.session} name={name} quick={quick} layout={layout} onQuote={quote} sent={confirmed}
-      send={(text) => onSend(text, list.current!.hasAttribute('data-more'))}
-    >
-      {(hint || paused) && (
-        <div className="reply-over">
-          {hint && <StudyLamp hint={hint} small={paused !== undefined} />}
-          {paused && <button type="button" className="reply-resume" onClick={(event) => { spendTap(event); begin(paused); }}><Pencil size={14} aria-hidden />Resume reply</button>}
-        </div>
-      )}
-    </ReplyField>
+    <>
+      {to}
+      <QuickReplies name={name} quick={quick} layout={layout} onQuote={quote} over={over} sent={confirmed}>
+        {(hint || earlier) && (
+          <div className="reply-over">
+            {hint && <StudyLamp hint={hint} small={earlier !== null} />}
+            {earlier && <button type="button" className="reply-earlier" onClick={(event) => { spendTap(event); add(); }}><Pencil size={14} aria-hidden />Add earlier draft</button>}
+          </div>
+        )}
+      </QuickReplies>
+    </>
   );
-}
-
-/** The second tap of a double one on Send would send the draft that has just come back. */
-export function guardSend(event: MouseEvent): void {
-  if ((event.target as Element).closest('[data-testid=send-button]')) spendTap(event);
 }

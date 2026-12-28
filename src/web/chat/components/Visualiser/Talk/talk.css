@@ -162,16 +162,20 @@
 .scene .talk[data-low][data-phase='voice'] .talk-who { top: calc(100% + 6px); left: 106px; right: auto; gap: 0; padding: 0 5px; font-size: 0; }
 .talk[data-low][data-phase='voice'] .talk-who svg { display: none; }
 /* While a reply is typed there, the letter has their room. Scrolling it still works, and putting the keyboard away brings them back. */
-.scene .talk[data-typing] :is(.talk-tools, .talk-who, .letter-reply), .scene .talk[data-typing][data-phase='voice'].talk[data-tight] > .talk-more, .talk[data-typing] .talk-tail { display: none; }
+.scene .talk[data-typing] :is(.talk-tools, .talk-who), .scene .talk[data-typing]:is([data-low], [data-over]) .letter-reply, .talk[data-typing][data-over] .talk-tail, .scene .talk[data-typing][data-phase='voice'].talk[data-tight] > .talk-more { display: none; }
 /* On a phone held sideways who it is goes beside the letter, which leaves them room for the longest name anybody is given. */
-@container scene (min-width: 660px) {
+@container scene (min-width: 540px) {
   .talk[data-low][data-phase='voice'] { max-width: min(32rem, calc(100cqw - 248px)); }
   .scene .talk[data-low][data-phase='voice'] .talk-who { top: 0; left: auto; right: calc(100% + 6px); flex-direction: column; gap: 2px; width: max-content; max-width: 108px; height: auto; padding: 5px 9px 7px; font-size: 13.5px; line-height: 1.2; text-align: center; white-space: normal; overflow-wrap: anywhere; }
+  /* And the buttons on its other side, so that the words have all the height there is. */
+  .scene .talk[data-low][data-phase='voice'] .talk-tools { top: 0; left: calc(100% + 6px); right: auto; }
+  .scene .talk[data-low][data-phase='voice'] > .talk-more { top: 44px; left: calc(100% + 6px); right: auto; }
 }
 /* So few lines show there that a word says there are more before them. */
 .talk[data-phase='voice'] > .talk-back { display: none; }
-.talk[data-tight]:not([data-side-tools])[data-phase='voice'] > .talk-back { display: flex; top: calc(100% + 6px); }
-.talk[data-tight]:not([data-side-tools])[data-phase='voice'] > .talk-more:not(.talk-back) ~ .talk-back { right: 50px; }
+.talk[data-tight]:not([data-side-tools])[data-phase='voice'] > .talk-back { display: flex; top: calc(100% + 12px); white-space: nowrap; }
+.talk[data-tight]:not([data-side-tools])[data-phase='voice'] > .talk-more:not(.talk-back) ~ .talk-back { right: 50px; font-size: 0; }
+@container scene (min-width: 540px) { .scene .talk[data-low]:not([data-side-tools])[data-phase='voice'] > .talk-back.talk-back { top: 88px; left: calc(100% + 6px); right: auto; } }
 
 .talk-post { position: absolute; inset: 0; z-index: 24; pointer-events: none; }
 .scene canvas.talk-post { image-rendering: auto; }

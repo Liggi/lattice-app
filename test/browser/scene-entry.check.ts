@@ -1,5 +1,5 @@
 /** Going from Classic to a scene the first time, when what the scene needs comes in slowly. */
-import { test, expect, worlds } from './lattice';
+import { test, expect, worlds, NAMES } from './lattice';
 
 const LATE = { nothing: null, 'its stylesheet': /(PixelArtView|SceneView)-[^/]*\.css/, 'another stylesheet': /\/slow\.css/ };
 
@@ -11,7 +11,7 @@ for (const world of worlds) for (const [what, late] of Object.entries(LATE)) tes
   });
   await page.goto(`/c/${project.coordinator}`, { waitUntil: 'domcontentloaded' });
   await page.getByRole('button', { name: 'More', exact: true }).locator('visible=true').click();
-  const button = page.getByTestId('view-menu').getByRole('button', { name: world === 'moon' ? 'Moon' : 'Harbour' });
+  const button = page.getByTestId('view-menu').getByRole('button', { name: NAMES[world] });
   await button.waitFor();
   // Such as a plugin's. Safari applies no stylesheet added after it until it is in.
   if (what === 'another stylesheet') await page.evaluate(() => { document.head.append(Object.assign(document.createElement('link'), { rel: 'stylesheet', href: '/slow.css' })); });

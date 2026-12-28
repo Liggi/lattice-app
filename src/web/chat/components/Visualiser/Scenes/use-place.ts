@@ -7,6 +7,7 @@ import { keyOf, type Place } from '@/utils/project-places';
 import type { UnifiedConversationSummary } from '../../../types';
 import { heardPlace } from '../../../project/places';
 import { resolveView } from '../../../views/choice';
+import { isPack } from '../Packs/pack';
 import type { World } from './scene';
 
 /** The place the server last gave, or what is known of it from elsewhere until it has. Undefined is not known yet, and null is none. */
@@ -26,7 +27,7 @@ export function usePlacesNear(conversationId: string, workers: readonly { worker
   return useMemo(() => {
     const near = (id: string, parent: string | null, place: Place | undefined): { world: World; place: Place }[] => {
       const { view, variant } = resolveView(id, parent), at = heardPlace(id) ?? place;
-      return view === 'pixel-art' && at ? [{ world: variant as World, place: at }] : [];
+      return view === 'pixel-art' && at && !isPack(variant as World) ? [{ world: variant as World, place: at }] : [];
     };
     const recent = [...conversations].sort((a, b) => (b.lastActivityAt ?? '').localeCompare(a.lastActivityAt ?? '')).flatMap((it) => near(it.conversationId, it.pickedUpFrom ?? null, it.place)).slice(0, RECENT);
     return [...near(conversationId, null, undefined), ...team.split(' ').flatMap((id) => near(id, conversationId, undefined)), ...recent];

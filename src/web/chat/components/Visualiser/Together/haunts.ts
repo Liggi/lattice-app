@@ -4,6 +4,7 @@
  * are at, so that somebody watching can tell what they went for.
  */
 import type { Activity, Face } from '../Crew/actors';
+import type { PackMap } from '../Packs/pack';
 import type { Ground } from '../Walking/ground';
 import type { Errand, Thing } from './deeds';
 
@@ -61,7 +62,7 @@ const MOON: { desktop: readonly Haunt[]; phone: readonly Haunt[] } = {
     { name: 'channel', at: [174, 290], deed: 'spy', face: 'left' },
   ],
 };
-export const hauntsOf = ({ moon, phone, lived }: Pick<Ground, 'moon' | 'phone' | 'lived'>): readonly Haunt[] => (moon ? MOON : HARBOUR)[phone ? 'phone' : 'desktop'].filter(({ only }) => only === undefined || only === (lived ? 'lived' : 'empty'));
+export const hauntsOf = ({ moon, phone, lived, map }: Pick<Ground, 'moon' | 'phone' | 'lived' | 'map'>): readonly Haunt[] => map?.haunts ?? (moon ? MOON : HARBOUR)[phone ? 'phone' : 'desktop'].filter(({ only }) => only === undefined || only === (lived ? 'lived' : 'empty'));
 
 /** What each kind of work sends people off for, what they take and what they come back with. Directing and comparing send nobody anywhere. */
 export const ERRANDS: Partial<Record<Activity, readonly { deed: Errand; out?: Thing; back?: Thing }[]>> = {
@@ -76,11 +77,11 @@ const COUNTER: Record<'harbour' | 'moon', Record<'desktop' | 'phone', readonly (
   harbour: { desktop: [[199, 152], [204, 140]], phone: [[142, 205], [109, 224]] },
   moon: { desktop: [[202, 180], [208, 168]], phone: [[139, 246], [100, 261]] },
 };
-export const counterOf = (moon: boolean, phone: boolean): readonly (readonly [number, number])[] => COUNTER[moon ? 'moon' : 'harbour'][phone ? 'phone' : 'desktop'];
+export const counterOf = (moon: boolean, phone: boolean, map?: PackMap): readonly (readonly [number, number])[] => map?.counter ?? COUNTER[moon ? 'moon' : 'harbour'][phone ? 'phone' : 'desktop'];
 
 /** Behind the table, where something can be put down on it with nobody there to take it. */
 const DROP: Record<'harbour' | 'moon', Record<'desktop' | 'phone', readonly [number, number]>> = {
   harbour: { desktop: [262, 136], phone: [90, 190] },
   moon: { desktop: [258, 162], phone: [86, 228] },
 };
-export const dropOf = (moon: boolean, phone: boolean): readonly [number, number] => DROP[moon ? 'moon' : 'harbour'][phone ? 'phone' : 'desktop'];
+export const dropOf = (moon: boolean, phone: boolean, map?: PackMap): readonly [number, number] => map?.drop ?? DROP[moon ? 'moon' : 'harbour'][phone ? 'phone' : 'desktop'];

@@ -1,6 +1,7 @@
 /** What the machine shows: how many jobs are running, whose, how far along, and how the last of them ended. */
 import type { JobProgress } from '@/services/sessions/job-progress';
 import type { Company } from '../Together/company';
+import { mapOf } from '../Packs/pack';
 import type { World } from '../Scenes/scene';
 import { leverAt, machineAt } from './places';
 
@@ -30,7 +31,7 @@ export interface Station {
 }
 
 export function station(world: World, phone: boolean, jobs: readonly (Ticket & Fact)[], ended: readonly (Ticket & Pick<Fact,'who'>)[], since: number | null): Station {
-  const [x, y] = machineAt(world === 'moon', phone);
+  const [x, y] = machineAt(world === 'moon', phone, mapOf(world, phone));
   const one = jobs[0];
   const owner = one && jobs.every((job) => job.session === one.session) ? one.who : undefined;
   // One that failed says more than one that finished at the same moment.
@@ -65,7 +66,7 @@ export function change(company: Pick<Company, 'ground' | 'loadPress' | 'leavePre
     company.leavePress(was.start.who, sec);
   }
   if (next.start && was && !was.count) {
-    current.switchAt = company.loadPress(next.start.who, leverAt(company.ground.moon, company.ground.phone), 'right', sec);
+    current.switchAt = company.loadPress(next.start.who, leverAt(company.ground.moon, company.ground.phone, company.ground.map), 'right', sec);
   } else if (next.start && next.start.id === was?.start?.id) current.switchAt = was.switchAt;
   if (next.result && !next.count && next.result.who !== undefined) {
     if (was?.result?.id === next.result.id) current.resultAt = was.resultAt;

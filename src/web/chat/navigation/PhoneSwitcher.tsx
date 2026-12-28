@@ -163,8 +163,7 @@ function Switcher({ here }: { here: string }): JSX.Element {
   const keyboard = computeKeyboardInset(layoutHeight, visible);
   useLayoutEffect(() => {
     const footer = buttonRef.current!.closest<HTMLElement>('.lattice-chat-footer')!;
-    // Or on the letter over it, which moves up with the picture.
-    if (!footer.contains(document.activeElement) && !document.activeElement?.closest('.letter-reply')) return;
+    if (!footer.contains(document.activeElement)) return;
     const below = layoutHeight - document.getElementById('root')!.getBoundingClientRect().bottom;
     if (keyboard <= below) return;
     const { top } = footer.closest('.lattice-chat-column')!.getBoundingClientRect();

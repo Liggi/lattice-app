@@ -7,6 +7,7 @@
 import type Database from 'better-sqlite3';
 import type { SessionEvent } from '@liggi/agent-ui-harness/protocol';
 import { getHarnessSessionManager } from '../../harness/setup.js';
+import { newestSeq } from '../../harness/sqlite-event-storage.js';
 import { appendCustomHarnessEvent } from '../../harness/harness-custom-events.js';
 import { createLogger } from '../infrastructure/logger.js';
 import { appendProjectNote, readProjectState } from './project-state.js';
@@ -108,16 +109,15 @@ export function workerOutputSince(worker: string, since: number, db: Database.Da
   let latest = byWorker.get(worker);
   // Written since already, and nothing newer can undo that.
   if (latest?.at && latest.at > since) return true;
-  const newest = prepared(db, 'SELECT seq FROM harness_events WHERE session_id = ? ORDER BY seq DESC LIMIT 1')
-    .get(worker) as { seq: number } | undefined;
-  if (!newest) return false;
-  if (latest?.seq !== newest.seq) {
+  const newest = newestSeq(db, worker);
+  if (newest === 0) return false;
+  if (latest?.seq !== newest) {
     const row = prepared(db,
       `SELECT timestamp FROM harness_events WHERE session_id = ? AND type = 'content'
          AND seq > ? AND json_extract(data, '$.parentToolUseId') IS NULL ORDER BY seq DESC LIMIT 1`,
     ).get(worker, latest?.seq ?? 0) as { timestamp: number } | undefined;
     // Only what was added is looked through: a worker's background subagents can write for an hour with none of it its own.
-    byWorker.set(worker, latest = { seq: newest.seq, at: row?.timestamp ?? latest?.at ?? null });
+    byWorker.set(worker, latest = { seq: newest, at: row?.timestamp ?? latest?.at ?? null });
   }
   return latest.at !== null && latest.at > since;
 }

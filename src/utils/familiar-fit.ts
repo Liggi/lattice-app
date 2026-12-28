@@ -122,6 +122,15 @@ export function bearing(item: Learned, { words }: Work, weigh: Weigh): number {
  * which most briefs in a design project share.
  */
 export const BEARS = 1.2;
+/**
+ * The same for work somebody did before and kept nothing from, compared with
+ * what they were asked then. Two briefs share more words than a brief and a
+ * note do. Of 1,362 past dispatches with somebody free, 352 reached this, and
+ * the person had touched one of the same files in 73% of those, against 52% for
+ * anybody free. With another project's task put on top of the same brief, five
+ * still did. At 1.5 it was 572, and 13 (28 December 2026).
+ */
+export const ALIKE = 2;
 /** Fits this close are a tie, and whoever was here most recently comes. */
 const TIE = 0.1;
 /** Items past the third add nothing, so that volume doesn't. */
@@ -137,20 +146,20 @@ function onSubject({ text, on, reference }: Learned, { subject }: Work): boolean
  * two alike. They have to be about its subject: something the end of a long
  * brief mentions in passing is no reason to put a memory in front of anybody.
  */
-export function bearingOn<T extends Learned>(items: readonly T[], work: Work, weigh: Weigh): { item: T; score: number }[] {
+export function bearingOn<T extends Learned>(items: readonly T[], work: Work, weigh: Weigh, least = BEARS): { item: T; score: number }[] {
   return items
     .filter((item) => onSubject(item, work))
     .map((item) => ({ item, score: bearing(item, work, weigh) }))
-    .filter(({ score }) => score >= BEARS)
+    .filter(({ score }) => score >= least)
     .sort((a, b) => b.score - a.score || b.item.updatedAt - a.item.updatedAt || (a.item.id < b.item.id ? -1 : 1));
 }
 
 /**
  * Whoever suits the work, or null when a newcomer does as well as anybody.
  */
-export function whoSuits<T extends Learned>(people: readonly Familiar<T>[], work: Work, weigh: Weigh): Fit<T> | null {
+export function whoSuits<T extends Learned>(people: readonly Familiar<T>[], work: Work, weigh: Weigh, least = BEARS): Fit<T> | null {
   const fits = people.flatMap(({ characterId, items, away }) => {
-    const bears = away ? [] : bearingOn(items, work, weigh).slice(0, COUNTED);
+    const bears = away ? [] : bearingOn(items, work, weigh, least).slice(0, COUNTED);
     if (!bears.length) return [];
     // The best item decides it; the next two settle who of two similar people knows more of it.
     const score = bears.reduce((sum, { score: one }, i) => sum + one / (i + 1) ** 2, 0);
@@ -162,3 +171,6 @@ export function whoSuits<T extends Learned>(people: readonly Familiar<T>[], work
     .sort((a, b) => b.lately - a.lately || b.score - a.score || (a.characterId < b.characterId ? -1 : 1));
   return chosen;
 }
+
+/** A brief that asks for an outside view, whether or not whoever sent it asked for somebody new. */
+export const FRESH_EYES = /\b(?:second opinion|fresh eyes|refute|adversarial|devil.?s advocate|red[- ]?team|blind(?:ly)? (?:review|read|check|judge)|independent(?:ly)? (?:review|check|audit|verify))/i;

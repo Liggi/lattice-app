@@ -1536,6 +1536,9 @@ class SessionInfoSchemaBootstrapRunner {
       this.db.exec(`ALTER TABLE session_inbox ADD COLUMN ${name} ${type}`);
       this.logger.info(`Added ${name} column to session_inbox`);
     }
+    // A delivery is marked and settled by its reservation. Without this each one read all 48,664 rows (28 Dec 2026).
+    this.db.exec(`CREATE INDEX IF NOT EXISTS idx_session_inbox_reserved_by
+      ON session_inbox(reserved_by) WHERE reserved_by IS NOT NULL`);
   }
 
   private consolidateConversationInsightsRows(): void {

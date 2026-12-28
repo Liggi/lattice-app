@@ -62,9 +62,10 @@ export function useWorkers(
   // authority for what the card shows.
   const [activitySeen, setActivitySeen] = useState(0);
   useActivityStreamSubscription({ type: 'activity' }, (event) => {
-    const payload = event as { type?: string; sessionId?: string | null };
+    const payload = event as { type?: string; sessionId?: string | null; worker?: string };
     if (payload.type !== 'worker-activity') return;
-    if (payload.sessionId !== conversationId) return;
+    // A worker's own page shows it at the place it has in its project, which may have changed.
+    if (payload.sessionId !== conversationId && payload.worker !== conversationId) return;
     setActivitySeen((value) => value + 1);
   });
 

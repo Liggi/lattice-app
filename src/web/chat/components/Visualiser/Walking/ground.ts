@@ -20,6 +20,7 @@ import { desk, easel, rack, seat, shelf } from '../Quayside/work';
 import { nearStations } from '../Elsewhere/nook';
 import { machineAt, PLANKS } from '../Jobs/places';
 import type { Place } from '@/utils/project-places';
+import type { PackMap } from '../Packs/pack';
 import { CAMP, tentAt } from '../Camp/places';
 import { stump } from '../Camp/carving';
 import { tent } from '../Camp/tent';
@@ -45,6 +46,7 @@ export interface Ground {
   things: readonly Thing[];
   /** Everybody's places, as the scene has them. */
   spots: readonly Station[];
+  map?: PackMap;
 }
 
 const box = (x0: number, y0: number, x1: number, y1: number): Poly => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
@@ -206,7 +208,24 @@ function alone(moon: boolean, phone: boolean, [x, y, face]: Station): Thing[] {
   return [{ name: 'work', x0, x1, y0: 0, y1: y + 3 }, { name: 'stump', x0: a - 9, x1: a + 10, y0: b - 6, y1: b, draw: (p) => stump(p, a, b, moon) }];
 }
 const made = new Map<string, Ground>();
-export function groundFor(moon: boolean, phone: boolean, place?: Place): Ground {
+const packed = new Map<PackMap, Ground>();
+/** What is painted on a world of its own is drawn in its order with the people, so nothing here has a shape to hide them with. */
+function groundOf(map: PackMap, phone: boolean): Ground {
+  let it = packed.get(map);
+  if (!it) {
+    const [mx, my] = map.machine;
+    packed.set(map, it = {
+      moon: false, phone, map, width: phone ? 228 : 552, height: phone ? 392 : 336, floor: map.floor, narrows: map.narrows, spots: map.spots,
+      things: [
+        ...map.props.flatMap(({ name, foot }): Thing[] => (foot ? [{ name, x0: foot[0], y0: foot[1], x1: foot[2], y1: foot[3] }] : [])),
+        ...map.blocks.map(([x0, y0, x1, y1]): Thing => legs('block', x0, x1, y0, y1)), legs('machine', mx - 17, mx + 17, my - 11, my),
+      ],
+    });
+  }
+  return it;
+}
+export function groundFor(moon: boolean, phone: boolean, place?: Place, map?: PackMap): Ground {
+  if (map) return groundOf(map, phone);
   const near = place?.near, lived = place !== undefined;
   // Nobody goes anywhere in one person's own corner.
   if (near) return { ...groundFor(moon, phone), lived, near: true, narrows: [], things: near.alone ? alone(moon, phone, nearStations(phone, near)[near.kit]) : [], floor: [box(0, 122, phone ? 228 : 552, 252)], spots: nearStations(phone, near) };

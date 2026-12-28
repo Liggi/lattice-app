@@ -10,6 +10,7 @@ import type {
 } from '../../types';
 import type { CodexThreadGoal } from '@/services/process/codex-app-server-types';
 import type { MessageStretch } from '@/types/message-stretch';
+import type { JournalOwner } from '@/types/journal';
 import type { WorkersResponse } from '@/types/worker-events';
 import type { CharacterBook, CharacterItem, Experience, ItemMaterial, ItemScope, PromotionResult } from '@/types/character';
 import { API_TIMEOUT_MS } from '../../config/connection';
@@ -148,6 +149,11 @@ export class ConversationApi extends ApiCore {
   async getWorkers(conversationId: string, signal?: AbortSignal): Promise<WorkersResponse> {
     this.assertUnifiedConversationId(conversationId);
     return this.apiCall(`/api/conv/${encodeURIComponent(conversationId)}/workers`, { signal });
+  }
+
+  /** Everybody with a journal in the project `from` belongs to. */
+  async getJournalOwners(from: string): Promise<{ people: JournalOwner[] }> {
+    return this.apiCall(`/api/journal/people?from=${encodeURIComponent(from)}`);
   }
 
   /** Everything about somebody that may be read from the conversation `from`. */

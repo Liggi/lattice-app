@@ -24,7 +24,7 @@ import { Face } from './Face';
 import { TraitMark } from './TraitMark';
 import { Portrait } from './Portrait';
 import { Caveat, Findings, Journal, Lead, learnedBy, NOW, titleOf, workKey } from './Journal';
-import { AfterPage, EntryPage, EntryRow, first, HabitPage, Habits, type LinkTo, Opening } from './Story';
+import { AfterPage, EntryPage, EntryRow, Example, first, HabitPage, Habits, type LinkTo, Opening } from './Story';
 import './sheet.css';
 
 export const TRAIT_WORDS: Record<Trait, string> = {
@@ -34,11 +34,35 @@ export const TRAIT_WORDS: Record<Trait, string> = {
   concise: 'Concise', talkative: 'Talkative', illustrative: 'Illustrative', discerning: 'Discerning', 'hands-on': 'Hands-on',
   connecting: 'Connecting', steady: 'Steady',
 };
+/** What each is like to work beside, and no more than it is earned by (`DID` in ways-of-working.ts). */
+const TRAIT_LINES: Record<Trait, string> = {
+  meticulous: 'Goes back for one more look after the last change',
+  observant: 'Takes a look at how it turned out with their own eyes',
+  persistent: 'When a check fails, stays and has another go',
+  resourceful: 'Knows where to look when they could use some help',
+  collaborative: 'Drops a colleague a note about the work',
+  inquisitive: 'Speaks up with a question along the way',
+  'self-critical': 'Hands their own work to somebody else to pick holes in',
+  methodical: 'Makes one change, checks it, then makes the next',
+  practical: 'Has a go with the real thing after changing it',
+  experimental: 'Knocks together a quick script to find something out',
+  tidy: 'Sweeps up after themselves',
+  studious: 'Reads the project’s own documents before changing anything',
+  protective: 'Gives the tests some attention too when changing the code',
+  cautious: 'Has a rehearsal first, or keeps a way back',
+  concise: 'Says what changed in a few words, and stops there',
+  talkative: 'Tells you what they’re up to as they go',
+  illustrative: 'Shows you a picture as well as telling you',
+  discerning: 'Reads the report, then goes to see for themselves',
+  'hands-on': 'Rolls up their sleeves and changes the code themselves',
+  connecting: 'Points one colleague towards another',
+  steady: 'Goes back to somebody already on the team when there’s more to do',
+};
 /** A server from before there were more than seven has only the older field, and a later one may have some that this page has no word for. */
 const traitsIn = (book: CharacterBook): TraitDetail[] => (book.knownForDetails ?? book.traitDetails).filter(({ trait }) => trait in TRAIT_WORDS);
-/** Those there is room for on a card, in the order the sheet has them. Once their work has been read, only what that found. */
+/** Those there is room for on a card, in the order the sheet has them. What reading their work found they keep doing stands in place of what they earned, once there is any. */
 export const cardTraits = ({ habits, knownFor, traits }: PersonBrief): Pick<JournalHabit, 'word' | 'mark'>[] =>
-  (habits ?? (knownFor ?? traits).filter((trait) => trait in TRAIT_WORDS).map((trait) => ({ word: TRAIT_WORDS[trait], mark: trait }))).slice(0, 3);
+  (habits?.length ? habits : (knownFor ?? traits).filter((trait) => trait in TRAIT_WORDS).map((trait) => ({ word: TRAIT_WORDS[trait], mark: trait }))).slice(0, 3);
 const SCOPE_WORDS: Record<ItemScope, string> = { project: 'This project only', repo: 'This repository', anywhere: 'Every project' };
 /** The server puts something back for two minutes after it was forgotten. The offer ends a little before, so that taking it up always works. */
 const UNDO_MS = 110_000;
@@ -360,12 +384,13 @@ export function Sheet({ brief, from, moon, onOpenChat, onClose, session, progres
   const work = [...book?.experience.entries ?? [], ...extraWork], elsewhere = book?.experience.elsewhere;
   const held = learned.filter(({ id }) => !gone.has(id)).length;
   const journal = book?.journal ?? null, entries = journal?.entries ?? [], habits = journal?.habits ?? [];
-  // Their work has been read, so only what that found is said of them.
-  const traits = book && !journal ? traitsIn(book) : [];
+  // The same as on their card (`cardTraits`).
+  const traits = book && !habits.length ? traitsIn(book) : [];
   const reading = work.find((each) => workKey(each) === open);
   const trait = traits.find(({ id }) => id === open), item = learned.find(({ id }) => id === open), renaming = open === NAME,
     entry = entries.find(({ id }) => id === open), later = entries.flatMap((each) => each.after).find(({ id }) => id === open), habit = habits.find(({ id }) => id === open),
     over = entry ?? later ?? habit ?? trait ?? item ?? reading ?? (renaming || undefined);
+  const example = trait?.example && entries.find(({ id }) => id === trait.example && !gone.has(id));
   // It may have been forgotten somewhere else meanwhile.
   useEffect(() => { if (open && book && !over) { trail.current = []; setOpen(null); } }, [open, book, over]);
   const here = work.find((each) => each.conversationId === session && each.current && (each.role === 'worker' || !each.messageId));
@@ -410,9 +435,9 @@ export function Sheet({ brief, from, moon, onOpenChat, onClose, session, progres
       <section ref={root} className="sheet" data-testid="character-sheet" data-moon={moon || undefined} data-back={(before && !over) || undefined} tabIndex={-1} role="dialog" aria-label={`About ${name}`}
         onKeyDown={(event) => { if (event.key !== 'Escape') return; event.stopPropagation(); if (open) back(); else if (before) before.go(); else onClose(); }}>
         <div className="sheet-bar" data-shown={!!over || !!before || past || undefined}>
-          {over ? <button type="button" onClick={back}><ChevronLeft size={18} aria-hidden /><Face look={drawnAs(brief)} moon={moon} scale={1} />{name}</button>
-            : before ? <button type="button" onClick={before.go}><ChevronLeft size={18} aria-hidden />Back to {before.name}</button>
-            : past && <span aria-hidden><Face look={drawnAs(brief)} moon={moon} scale={1} />{name}</span>}
+          {over ? <button type="button" onClick={back}><ChevronLeft size={18} aria-hidden /><Face look={drawnAs(brief)} moon={moon} scale={1} /><b title={name}>{name}</b></button>
+            : before ? <button type="button" onClick={before.go}><ChevronLeft size={18} aria-hidden /><b title={`Back to ${before.name}`}>Back to {before.name}</b></button>
+            : past && <span aria-hidden><Face look={drawnAs(brief)} moon={moon} scale={1} /><b>{name}</b></span>}
           {(over || past) && <button type="button" className="sheet-chat" onClick={onOpenChat}><MessageSquareText size={16} aria-hidden />Chat</button>}
           <button type="button" className="sheet-close" onClick={onClose} aria-label="Close" title="Close"><X size={18} /></button>
         </div>
@@ -445,8 +470,14 @@ export function Sheet({ brief, from, moon, onOpenChat, onClose, session, progres
               </div>
             ) : renaming ? <><h2 className="sheet-told">What to call them</h2><Correct text={name} label="Name" onSave={rename} onLeave={back} /></> : trait ? <>
               <h2 className="sheet-told sheet-trait"><TraitMark trait={trait.trait} />{TRAIT_WORDS[trait.trait]}</h2>
-              <p>{trait.because}</p>
-              <div className="sheet-does"><Source sources={trait.sources} from={from} /><button type="button" className="sheet-forget" onClick={() => doing.forget(trait.id)}>Forget</button></div>
+              <p className="trait-line">{TRAIT_LINES[trait.trait]}</p>
+              {example && <Example entry={example} name={name} show={show} link={link} />}
+              <details key={trait.id} className="trait-earned">
+                <summary>How they earned this<ChevronDown size={16} aria-hidden /></summary>
+                <p>{trait.because}</p>
+                <Source sources={trait.sources} from={from} />
+              </details>
+              <div className="sheet-does"><button type="button" className="sheet-forget" onClick={() => doing.forget(trait.id)}>Forget trait</button></div>
             </> : <Learned key={item!.id} item={item!} doing={doing} name={name} session={session} onOpenChat={onOpenChat} />}
           </> : <>
             <header>
@@ -465,7 +496,7 @@ export function Sheet({ brief, from, moon, onOpenChat, onClose, session, progres
               </ul>}
               <Journal {...{ name, story, moon, work, here, status, learned, taught, unread, onMoreWork, onMoreNotes }} {...opens} />
               {elsewhere && <p className="sheet-quiet">Also worked in {elsewhere.projects === 1 ? 'another project' : `${elsewhere.projects} other projects`}</p>}
-              {book.returned?.sameSession === false && <p className="sheet-quiet">New session. Only saved notes carry over</p>}
+              {book.returned?.sameSession === false && <p className="sheet-quiet">{book.returned.withNothing ? 'New session. No earlier notes were sent to the agent.' : 'New session. Only saved notes carry over'}</p>}
               <button type="button" className="sheet-rest sheet-name" data-opens={NAME} onClick={() => show(NAME)}>Change name</button>
             </>}
           </>}

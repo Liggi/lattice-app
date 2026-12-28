@@ -1,7 +1,7 @@
 /** A reply of thousands of fragments, longer than the page keeps: whole and in order wherever it is read. */
 import { mkdirSync } from 'node:fs';
 import type { Page } from '@playwright/test';
-import { test, expect, worlds, type Lattice } from './lattice';
+import { test, expect, worlds, type Lattice, startQuoting } from './lattice';
 
 const WORDS = 3200;
 const word = (n: number): string => `w${String(n).padStart(4, '0')}`;
@@ -115,14 +115,13 @@ for (const world of worlds) test(`${world}: the first sentence of it is quoted f
   await list.evaluate((it) => { it.dispatchEvent(new Event('touchmove', { bubbles: true })); });
   await line.getByText(FIRST).evaluate((it) => { it.scrollIntoView({ block: 'center' }); });
   const press = (it: ReturnType<Page['locator']>): Promise<void> => (isMobile ? it.tap() : it.click());
-  await press(talk.getByRole('textbox', { name: /^Reply to / }));
-  await press(talk.getByRole('button', { name: 'Quote a sentence' }));
+  await startQuoting(talk, press);
   await press(line.getByText(FIRST));
   await expect(page.locator('.reply-quote > span')).toHaveText(`“${FIRST}”`);
   const box = page.locator('[data-composer-box] [role=textbox]');
   await box.fill('Is it open early?');
-  const kept = await page.evaluate((conversation) => JSON.parse(localStorage[`lattice.reply.paused.${conversation}`]) as { id: string; quote: string; at: number }[], id);
-  expect(kept).toMatchObject([{ quote: FIRST, at: 0, id: await line.getAttribute('data-line') }]);
+  const kept = await page.evaluate((conversation) => JSON.parse(localStorage[`lattice.reply.quote.${conversation}`]) as { id: string; quote: string; at: number }, id);
+  expect(kept).toMatchObject({ quote: FIRST, at: 0, id: await line.getAttribute('data-line') });
   await page.screenshot({ path: info.outputPath('quoted.png') });
   await press(page.getByTestId('send-button'));
   await expect.poll(() => posted).toEqual([`“${FIRST}”\nIs it open early?`]);
@@ -131,5 +130,5 @@ for (const world of worlds) test(`${world}: the first sentence of it is quoted f
   await page.reload();
   await upTo(page, FIRST);
   await expect.poll(async () => (await read(page)).words.length).toBe(WORDS);
-  expect((await read(page)).ids).toEqual([kept[0].id]);
+  expect((await read(page)).ids).toEqual([kept.id]);
 });

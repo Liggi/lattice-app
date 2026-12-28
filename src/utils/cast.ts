@@ -162,6 +162,8 @@ const FIRST: readonly Pick<Figure, 'hair' | 'tint' | 'skin' | 'coat' | 'cloth' |
   ['crop', 'black', 'fair', 'moss', 'sunhat', 'moss'], ['pony', 'ginger', 'fair', 'red'], ['bob', 'brown', 'tan', 'violet'], ['puffs', 'black', 'brown', 'moss'],
   ['plait', 'blonde', 'fair', 'rain'], ['bob', 'purple', 'fair', 'violet'], ['crop', 'blonde', 'brown', 'teal'], ['crop', 'black', 'fair', 'red', 'tam', 'red'], ['crop', 'ginger', 'tan', 'sky', 'cap', 'sky'],
 ] as [Hair, Tint, Skin, Cloth, Hat?, Cloth?][]).map(([hair, tint, skin, cloth, hat, hatCloth]) => ({ hair, tint, skin, coat: 'waistcoat', cloth, hat, hatCloth }));
+/** One of the first thirteen in the same words as everybody else. */
+export const firstAs = (who: number): Figure => ({ under: 'cream', trim: 'mustard', ...FIRST[who], coat: 'tunic' });
 /** How easily two would be mistaken for one another. The shape of the head is what shows from furthest off, and its colour next. */
 function alike(a: number, b: number): number {
   const [x, y] = [a, b].map((who) => figureOf(who) ?? FIRST[who]);

@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { test as base, expect, type Page } from '@playwright/test';
+import { test as base, expect, type Locator, type Page } from '@playwright/test';
 import type { PuppetStep } from '../behavioral/puppets';
 
 export { expect };
@@ -24,8 +24,12 @@ const takeTurn = async (): Promise<() => void> => (await import('./turns')).take
 /** The scenes to check: the one asked for, or both with `--all`. */
 export const worlds = (process.env.CHECK_WORLDS ?? 'harbour').split(',');
 
+type WorldName = 'Harbour' | 'Moon' | 'Rome';
+/** What each of them is called in the menu. */
+export const NAMES: Record<string, WorldName> = { harbour: 'Harbour', moon: 'Moon', rome: 'Rome' };
+
 /** Goes to one of the views or worlds, or to the transcript, as somebody would: by the button beside the title if that is where it leads, and otherwise from the menu. */
-export async function goToView(page: Page, name: 'Transcript' | 'Classic' | 'Harbour' | 'Moon' | 'Board'): Promise<void> {
+export async function goToView(page: Page, name: 'Transcript' | 'Classic' | WorldName | 'Board'): Promise<void> {
   const button = page.getByTestId('transcript-switch'), leads = name === 'Transcript' ? name : `Back to ${name}`;
   if (await button.count() && await button.getAttribute('aria-label') === leads) { await button.click(); return; }
   await page.getByRole('button', { name: 'More', exact: true }).locator('visible=true').click();
@@ -243,3 +247,13 @@ export const test = base.extend<Checks, { lattice: Lattice }>({
     expect(errors, 'errors the page reported').toEqual([]);
   }, { auto: true }],
 });
+
+/** To quoting on the letter: a button in the row at its foot, or in Rome one of the choices there. */
+export async function startQuoting(talk: Locator, press: (it: Locator) => Promise<void>): Promise<void> {
+  const choose = talk.locator('.reply-choose');
+  if (await choose.count() === 0) { await press(talk.getByRole('button', { name: 'Quote', exact: true })); return; }
+  if (await choose.getAttribute('aria-expanded') !== 'true') await press(choose);
+  // Past the time in which a second press is taken for the first.
+  await talk.page().waitForTimeout(550);
+  await press(talk.getByRole('button', { name: 'Quote a sentence', exact: true }));
+}

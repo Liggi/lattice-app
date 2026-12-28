@@ -22,7 +22,7 @@ const USAGE = `pnpm check:browser <file or folder> [options] [Playwright options
   --all             Chromium and WebKit, desktop and phone, both scenes
   --webkit          WebKit instead of Chromium
   --phone           a phone-sized touch screen instead of a desktop
-  --world <name>    harbour (the default) or moon
+  --world <name>    harbour (the default), moon or rome
   --alone           one test at a time, for measuring speed or frame rates
   --dist <folder>   check this client build instead of building one
   --session <conv>  run as a job of this Lattice session and return at once;

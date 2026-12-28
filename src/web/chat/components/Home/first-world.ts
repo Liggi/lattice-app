@@ -2,6 +2,7 @@ import { usePixels } from '../../utils/pixels';
 import { usePickedDefault } from '../../views/choice';
 import { useHomeScene } from '../Landscape/home-scene';
 import { useClassic } from '../Visualiser/Scenes/classic';
+import { isPack } from '../Visualiser/Packs/pack';
 import type { World } from '../Visualiser/Scenes/scene';
 
 /**
@@ -12,5 +13,7 @@ import type { World } from '../Visualiser/Scenes/scene';
 export function useFirstWorld(): World | null {
   const home = useHomeScene(), classic = useClassic(), pixels = usePixels(), picked = usePickedDefault('pixel-art');
   if (classic || !pixels || (picked.view !== null && picked.view !== 'pixel-art')) return null;
-  return (picked.variant as World | null) ?? (home === 'moon' ? 'moon' : 'harbour');
+  const world = picked.variant as World | null;
+  // There is no camp in a world of its own.
+  return world && !isPack(world) ? world : (home === 'moon' ? 'moon' : 'harbour');
 }

@@ -47,7 +47,7 @@ describe('generation switches left unset', () => {
 
   it('keep insights and the other background work off even with a key saved', () => {
     anthropicKey = true;
-    for (const f of ['insights', 'sessionSummary', 'turnCapture', 'permissionPatterns', 'sessionReview', 'gemini', 'noteGists', 'journal'] as const) {
+    for (const f of ['insights', 'sessionSummary', 'turnCapture', 'permissionPatterns', 'sessionReview', 'gemini', 'noteGists', 'journal', 'journalHabits'] as const) {
       expect(isGenerationEnabled(f)).toBe(false);
     }
   });

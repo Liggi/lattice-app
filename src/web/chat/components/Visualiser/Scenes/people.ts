@@ -38,13 +38,14 @@ export function facesOf(briefs: Briefs | undefined, conversationId: string, at: 
 }
 
 /** What a scene draws of somebody besides their work. */
-export function selfOf(brief: PersonBrief | undefined): Pick<Member, 'look' | 'habit' | 'carries' | 'familiar' | 'consulted'> {
+export function selfOf(brief: PersonBrief | undefined): Pick<Member, 'look' | 'habit' | 'carries' | 'familiar' | 'withNothing' | 'consulted'> {
   if (!brief) return {};
   const { habit, belongings, returned, used } = brief, has = new Set(belongings.map(({ kind }) => kind));
   return {
     look: drawnAs(brief), habit,
     carries: has.size ? BELONGINGS.filter((kind) => has.has(kind)) : undefined,
     familiar: returned?.together || undefined,
+    withNothing: returned?.withNothing,
     consulted: used ? { at: used.at, uses: used.kind, blank: used.state === 'missing' || undefined } : undefined,
   };
 }

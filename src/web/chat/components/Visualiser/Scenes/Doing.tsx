@@ -1,7 +1,7 @@
 /** What someone is doing: the drawing in the bubble over them, small, and a line on it. */
 
 import { type JSX, useLayoutEffect, useRef } from 'react';
-import type { Activity } from '@/utils/work-activity';
+import type { Activity } from '../Crew/actors';
 import { miniature } from '../Crew/miniatures';
 import type { Pen } from '../Quayside/surface';
 import { ACTIVITY_WORDS } from './activity';

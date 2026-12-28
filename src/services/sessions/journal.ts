@@ -17,7 +17,7 @@
 import type Database from 'better-sqlite3';
 import type Anthropic from '@anthropic-ai/sdk';
 import { createHash } from 'node:crypto';
-import type { HabitMark, Journal, JournalAfter, JournalEntry, JournalHabit, JournalPerson, JournalUsage, JournalWork, Picture } from '../../types/journal.js';
+import type { HabitMark, Journal, JournalAfter, JournalEntry, JournalHabit, JournalOwner, JournalPerson, JournalUsage, JournalWork, Picture } from '../../types/journal.js';
 import type { ItemSource } from '../../types/character.js';
 import { workerWaitPhrase } from '../../types/worker-events.js';
 import { parseJson } from '../../utils/json.js';
@@ -28,8 +28,9 @@ import { allowGeneration, isGenerationEnabled } from '../infrastructure/generati
 import { createLogger } from '../infrastructure/logger.js';
 import { callFailed, hold, settleCall, spentToday } from './journal-budget.js';
 import { type Assignment, assignments, coordinators, reportsOn, reportTexts, toldOn } from './journal-evidence.js';
-import { type Earlier, type Evidence, habitsPrompt, isIn, journalPrompt, READING, RECURS, type ReadHabit, readHabits, type Reading, readJournal, type Used, type Worked } from './journal-reading.js';
+import { type Earlier, type Evidence, habitsPrompt, isIn, journalPrompt, piecesIn, READING, RECURS, type ReadHabit, readHabits, type Reading, readJournal, type Used, type Worked } from './journal-reading.js';
 import { tell, UNDO_MS, type Viewer } from './knowledge.js';
+import { passingLook } from './people.js';
 import { shownMessages } from './shown-messages.js';
 import { workerReportTimes } from './worker-events.js';
 
@@ -150,13 +151,13 @@ const stands = (row: Pick<MomentRow, 'item_id' | 'quote' | 'source_id'>, notes: 
   return note === null || (note !== undefined && (row.source_id !== note.kept || isIn(row.quote, note.text)));
 };
 
-/** The habits of some people that still stand on enough assignments, by person. */
+/** The habits of some people that still stand on enough separate pieces of work, by person. */
 function habitsIn(project: string, characterIds: readonly string[]): Map<string, { row: HabitRow; on: HabitOn[] }[]> {
   const rows = db().prepare('SELECT * FROM journal_habits WHERE project_id = ? AND character_id IN (SELECT value FROM json_each(?)) AND forgotten_at IS NULL ORDER BY place').all(project, JSON.stringify(characterIds)) as HabitRow[];
   const found = new Map<string, { row: HabitRow; on: HabitOn[] }[]>();
   for (const row of rows) {
     const on = (parseJson(row.moments) as HabitOn[]).filter(({ source, seq }) => !forgotten(reportKey(row.character_id, source, seq)));
-    if (new Set(on.map(({ conversationId, from }) => `${conversationId} ${from}`)).size >= RECURS) found.set(row.character_id, [...(found.get(row.character_id) ?? []), { row, on }]);
+    if (piecesIn(on) >= RECURS) found.set(row.character_id, [...(found.get(row.character_id) ?? []), { row, on }]);
   }
   return found;
 }
@@ -169,6 +170,26 @@ export function habitsOf(characterIds: readonly string[], { project, hidden }: V
   return new Map(read.map((id) => [id, (habits.get(id) ?? []).map(({ row: { word, mark } }) => ({ word, mark }))]));
 }
 
+/** What came later of these, oldest first. */
+const laterOn = (moments: readonly MomentRow[]): AfterRow[] =>
+  db().prepare(`SELECT a.* FROM journal_after a LEFT JOIN journal_moments o ON o.id = a.own_id WHERE a.moment_id IN (SELECT value FROM json_each(?)) AND o.forgotten_at IS NULL ORDER BY a.at, a.rowid`).all(JSON.stringify(moments.map(({ id }) => id))) as AfterRow[];
+const isShown = (after: AfterRow, notes: ReturnType<typeof notesHeld>): boolean => stands(after, notes) && !forgotten(reportKey(after.character_id, after.source_id, after.seq));
+
+/** Everybody with something in their journal in this project, whether or not they are still about, whoever has the latest first. It reads and changes nothing else. */
+export function journalOwners({ project, hidden }: Viewer): JournalOwner[] {
+  if (hidden) return [];
+  sweep();
+  const cast = castOf(project), all = db().prepare('SELECT * FROM journal_moments WHERE project_id = ? AND forgotten_at IS NULL').all(project) as MomentRow[], later = laterOn(all);
+  const notes = notesHeld([...all, ...later].flatMap(({ item_id }) => item_id ?? [])), latest = new Map<string, number>(), theirs = new Map<string, MomentRow[]>();
+  for (const each of later) if (cast.has(each.character_id) && isShown(each, notes)) latest.set(each.moment_id, Math.max(each.at, latest.get(each.moment_id) ?? 0));
+  const last = ({ id, at }: MomentRow): number => Math.max(at, latest.get(id) ?? 0);
+  for (const row of all) if (cast.has(row.character_id) && stands(row, notes)) theirs.set(row.character_id, [...(theirs.get(row.character_id) ?? []), row]);
+  return [...theirs].map(([id, rows]): JournalOwner => {
+    const sorted = rows.sort((a, b) => last(b) - last(a) || b.at - a.at), who = cast.get(id)!;
+    return { who: { ...who, look: who.look ?? passingLook(id) }, at: last(sorted[0]), entries: sorted.map((row) => ({ id: row.id, title: withNames(row.title, cast), short: withNames(row.short || row.line, cast) })) };
+  }).sort((a, b) => b.at - a.at);
+}
+
 /** Somebody's journal in the project it is read from. Null until some of their work there has been read. */
 export function journalOf(characterId: string, viewer: Viewer): Journal | null {
   const { project } = viewer;
@@ -178,8 +199,7 @@ export function journalOf(characterId: string, viewer: Viewer): Journal | null {
   const cast = castOf(project), me = cast.get(characterId);
   if (!me) return null;
   const mine = db().prepare('SELECT * FROM journal_moments WHERE project_id = ? AND character_id = ? AND forgotten_at IS NULL').all(project, characterId) as MomentRow[];
-  const later = db().prepare(`SELECT a.* FROM journal_after a LEFT JOIN journal_moments o ON o.id = a.own_id WHERE a.moment_id IN (SELECT value FROM json_each(?)) AND o.forgotten_at IS NULL ORDER BY a.at, a.rowid`).all(JSON.stringify(mine.map(({ id }) => id))) as AfterRow[];
-  const notes = notesHeld([...mine, ...later].flatMap(({ item_id }) => item_id ?? []));
+  const later = laterOn(mine), notes = notesHeld([...mine, ...later].flatMap(({ item_id }) => item_id ?? []));
   const shown = shownMessages(), given = new Map<string, Assignment[]>(), begins = new Map<string, JournalWork & { to: number | null }>();
   const quoted = (text: string, by: JournalPerson, at: number, source: string, seq: number): JournalEntry['quote'] => {
     const drawn = shown.at(source, seq), from: ItemSource = { conversationId: source, seq: drawn, messageId: `h-${drawn}`, byUser: false };
@@ -202,7 +222,7 @@ export function journalOf(characterId: string, viewer: Viewer): Journal | null {
   const origin = db().prepare('SELECT * FROM journal_moments WHERE id = ? AND project_id = ? AND forgotten_at IS NULL');
 
   const entries = mine.filter((row) => stands(row, notes)).map((row): JournalEntry => {
-    const after = later.filter((each) => each.moment_id === row.id && stands(each, notes) && !forgotten(reportKey(each.character_id, each.source_id, each.seq))).flatMap((each): JournalAfter[] => {
+    const after = later.filter((each) => each.moment_id === row.id && isShown(each, notes)).flatMap((each): JournalAfter[] => {
       const who = cast.get(each.character_id);
       return who ? [{ id: each.id, kind: each.kind, at: each.at, who, entryId: each.own_id, line: withNames(each.line, cast), quote: quoted(each.quote, who, each.at, each.source_id, each.seq), work: work(each.conversation_id, each.began) }] : [];
     });
@@ -316,7 +336,28 @@ export function evidenceFor({ assignment, first, seqs, readTo }: Due): Evidence 
       WHERE u.conversation_id = ? AND u.how = 'applied' AND u.at >= ? AND u.at < ? AND i.character_id = ? AND i.project_id = ? AND i.hidden = 0 AND i.kind IN ('finding', 'ruled-out') AND i.forgotten_at IS NULL AND i.retired_at IS NULL
         AND (i.learned_in != u.conversation_id OR i.learned_at < ?) AND NOT EXISTS (SELECT 1 FROM journal_after a WHERE a.item_id = i.item_id AND a.conversation_id = u.conversation_id AND a.began = ?)`,
   ).all(conversationId, from, to ?? Number.MAX_SAFE_INTEGER, characterId, project, from, from) as Omit<Used, 'title'>[]).map((note) => ({ ...note, title: learnedOn(note)?.title ?? null }));
-  return { assignment, name: nameOf(characterId), told, reports, readTo, earlier, used, people };
+  return { assignment, name: nameOf(characterId), told, reports, readTo, earlier: nearest(earlier, assignment, [...told, ...reports].map(({ text }) => text).join('\n')), used, people };
+}
+/**
+ * A long project's journals cost more to read through than the work itself:
+ * six cents an assignment at 180 entries, against two at the start. All 42
+ * follow-ups found with the whole list to choose from, 31 to 176 entries long,
+ * were of the 40 nearest in words (27 December 2026).
+ */
+const NEAREST = 40;
+const rootsIn = (text: string): Set<string> => new Set((text.toLowerCase().match(/\p{L}[\p{L}'-]{3,}/gu) ?? []).map((word) => word.replace(/(ing|ed|es|s)$/, '')));
+/** The entries this work most likely came of: the rarer the words they share the nearer, and nearer still when it is their own or its session is named. */
+function nearest(earlier: Earlier[], { characterId }: Assignment, text: string): Earlier[] {
+  if (earlier.length <= NEAREST) return earlier;
+  const here = rootsIn(text), roots = earlier.map(({ line, quote }) => rootsIn(`${line} ${quote}`)), had = new Map<string, number>();
+  for (const each of roots) for (const root of each) had.set(root, (had.get(root) ?? 0) + 1);
+  const near = roots.map((each, i) => {
+    let shared = 0, all = 0;
+    for (const root of each) { const rare = Math.log(1 + earlier.length / had.get(root)!); all += rare; if (here.has(root)) shared += rare; }
+    return shared / Math.sqrt(all || 1) + (earlier[i].characterId === characterId ? 2 : 0) + (text.includes(earlier[i].conversationId) ? 2 : 0);
+  });
+  const last = [...near].sort((a, b) => b - a)[NEAREST - 1];
+  return earlier.filter((_, i) => near[i] >= last);
 }
 /** The assignment a note was kept in. */
 function learnedOn({ conversationId, learnedAt }: Pick<Used, 'conversationId' | 'learnedAt'>): Assignment | undefined {
@@ -494,6 +535,8 @@ async function readAll(): Promise<void> {
 async function settleAll(): Promise<boolean> {
   for (const each of unsettled) {
     await pause();
+    // Off by itself, the entries go on being written.
+    if (!isGenerationEnabled('journalHabits')) return true;
     const [characterId, project] = parseJson(each) as [string, string];
     if (!allowGeneration('journal') || !await settleOne(characterId, project)) return false;
     unsettled.delete(each);

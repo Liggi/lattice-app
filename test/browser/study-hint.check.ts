@@ -126,8 +126,8 @@ for (const where of ['chat', ...worlds]) test(`${where}: a press opens the note,
   await shoot(page, info, `${where}-open`);
   expect(await place()).toBe(at);
   if (where !== 'chat') {
-    // The note is clear of the field to reply in, and of whoever wrote the letter.
-    const reply = (await page.locator('.reply-field').boundingBox())!, card = (await note.boundingBox())!;
+    // The note is clear of the row at the foot, and of whoever wrote the letter.
+    const reply = (await page.locator('.quick-row-foot, .reply-below').boundingBox())!, card = (await note.boundingBox())!;
     expect(card.y >= reply.y + reply.height || card.y + card.height <= reply.y).toBe(true);
   }
   await press(close, info);
@@ -189,7 +189,7 @@ for (const world of worlds) test(`${world}: an earlier reply keeps its lamp unde
   await expect(page.locator('.scene-spot[data-who="0"][data-walking]')).toHaveCount(0);
   if (!await page.locator('.talk-list').isVisible()) await page.locator('.scene-spot[data-who="0"][data-place]').click();
   await expect(page.locator('.talk-list')).toContainText(PLAIN);
-  await expect(page.locator('.reply-field')).toBeVisible();
+  await expect(page.locator('.quick-row-foot, .reply-below')).toBeVisible();
   await expect(page.locator('.reply-over').getByTestId('study-lamp')).toHaveCount(0);
   // Back at the earlier one, it is there. The letter has to have unfolded before it is scrolled.
   await settled(page);
@@ -231,18 +231,12 @@ for (const world of worlds) test(`${world}: with several replies in one letter, 
   await expect(note).toContainText(TITLE);
 });
 
-for (const world of worlds) test(`${world}: beside a reply half written, the lamp is there without its words`, async ({ lattice, project, page, openProject }, info) => {
+for (const world of worlds) test(`${world}: beside an earlier draft, the lamp is there without its words`, async ({ lattice, project, page, openProject }, info) => {
   await talkOver(lattice, project, { last: true });
   await seen(page, project);
+  await page.addInitScript((id) => { localStorage[`composer-draft-${id}`] = '"Let’s take the blue one"'; localStorage[`composer-draft-${id}.letter`] = '"Or the green one"'; }, project.coordinator);
   await openLetter(page, () => openProject(project, { world }));
-  await press(page.locator('.reply-field textarea'), info);
-  await press(page.getByRole('button', { name: 'Quote a sentence' }), info);
-  await press(page.locator('.talk-list').getByText(ANSWER), info);
-  await expect(page.locator('.reply-quote')).toBeVisible();
-  await page.locator('[data-composer-box] [role=textbox]').fill('Let’s take the blue one');
-  // Opened again.
-  await openLetter(page, () => openProject(project, { world }));
-  await expect(page.locator('.reply-over').getByRole('button', { name: 'Resume reply' })).toBeVisible();
+  await expect(page.locator('.reply-over').getByRole('button', { name: 'Add earlier draft' })).toBeVisible();
   const { lamp, note } = parts(page);
   await expect(lamp).toHaveText('');
   await shoot(page, info, `${world}-half-written`);

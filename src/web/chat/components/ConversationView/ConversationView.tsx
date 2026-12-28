@@ -116,6 +116,7 @@ import {
 } from '@/constants/codex-models';
 import { getProviderCapabilities, supportsAttachments } from '@/types/provider-capabilities';
 import type { ProjectModel } from '../../project/model';
+import { moveLetterDraft, useQuoted } from '../../project/quoted';
 import { useReplyBoxHost } from '../../project/reply-box';
 import { useHearing, useSeenInChat } from '../../project/seen';
 import { useLatest } from '../../project/use-latest';
@@ -1417,10 +1418,13 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
   /** The view is over the transcript. */
   const covered = projectView.over && !embedded && Boolean(conversationId);
   const replyBox = useReplyBoxHost(), boxed = covered ? replyBox.shown : null;
+  // Before the box is drawn with what is kept for it.
+  useMemo(() => { if (conversationId && !embedded) moveLetterDraft(conversationId); }, [conversationId, embedded]);
+  const quoted = useQuoted(embedded ? undefined : conversationId);
   const [aboveReply, setAboveReply] = useState<HTMLDivElement | null>(null);
   const handleSubmit: typeof handleComposerSubmit = (message, ...args) => {
     const transmit = (text: string): Promise<boolean> => handleComposerSubmit(text, ...args);
-    return replyBox.latest.current?.send?.(message, transmit) ?? transmit(message);
+    return quoted.send(message, (text) => replyBox.latest.current?.send?.(text, transmit) ?? transmit(text));
   };
   discussesRef.current = boxed?.discusses ?? null;
   // A view that is still being fetched shows the transcript for a moment, which nobody has read.
@@ -1939,18 +1943,18 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
                 </>
               )}
               {/* Measured by AnnotationSelectionLayer, whose touch selection bar covers the composer. */}
-              <div data-composer-box="true" className="w-full max-w-3xl px-4" onClickCapture={(event) => replyBox.latest.current?.onPress?.(event)}>
+              <div data-composer-box="true" className="w-full max-w-3xl px-4">
                 {!embedded && conversationId && <PhoneSwitcher key={conversationId} conversationId={conversationId} />}
                 {/* The open question the chat has scrolled away from rises out of the composer's top edge. */}
                 <ComposerDock columnRef={columnRef} held={harnessOpenDecision && boxed?.hides?.question ? null : heldCard ? { id: heldCard.asked.id, question: heldCard.asked.question, others: harnessOpenDecisions.length - 1, onJump: () => { const open = replyBox.latest.current?.openQuestion; if (open) open(); else jumpToOpenCard(); }, onDismiss: dismissOpenCard } : coveredQuestion}>
                 <div ref={setAboveReply} className="contents" />
+                {quoted.header}
                 <Composer
-                  key={boxed?.draft ?? conversationId}
+                  key={conversationId}
                   ref={composerRef}
                   core={{
-                    sessionId: boxed?.draft ?? conversationId,
-                    disabled: boxed?.disabled,
-                    onChange: (text) => replyBox.latest.current?.onChange?.(text),
+                    sessionId: conversationId,
+                    disabled: quoted.sending,
                     onSubmit: handleSubmit,
                     isLoading: harnessConnected || isPermissionDecisionLoading,
                     // Compaction no longer locks the composer: sends made while
@@ -1961,7 +1965,7 @@ export function ConversationView({ sidebarOpen, onToggleSidebar, conversationId:
                     // Pending notes fill the outgoing message on their own, so
                     // the composer may submit empty while any are queued and
                     // not already on a send that has not resolved.
-                    allowEmptySubmit: !boxed?.draft && unsentAnnotationCount > 0,
+                    allowEmptySubmit: unsentAnnotationCount > 0,
                   }}
                   features={{
                     enableAttachments: supportsAttachments(activeProvider),

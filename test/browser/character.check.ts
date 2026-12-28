@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Page } from '@playwright/test';
 import type { CharacterItem, PersonBrief } from '@/types/character';
-import { goToView, test, expect, type Lattice, type Project, worlds } from './lattice';
+import { goToView, test, expect, type Lattice, type Project, worlds, NAMES } from './lattice';
 
 const sheet = (page: Page) => page.getByTestId('character-sheet');
 const people = async (lattice: Lattice, project: Project): Promise<Record<string, PersonBrief>> => (await lattice.call<{ people: Record<string, PersonBrief> }>(`/api/conv/${project.coordinator}/workers`, undefined, 'GET')).people;
@@ -139,7 +139,7 @@ for (const world of worlds) {
     await follow();
     // And from part-way through what has been read, with the letter as it was left.
     await page.getByText('Is sheet 9 in?').scrollIntoViewIfNeeded();
-    await goToView(page, world === 'moon' ? 'Moon' : 'Harbour');
+    await goToView(page, NAMES[world]);
     await follow();
   });
 

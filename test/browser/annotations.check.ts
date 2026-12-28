@@ -2,7 +2,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Page } from '@playwright/test';
-import { goToView, test, expect, worlds, type Lattice } from './lattice';
+import { goToView, test, expect, worlds, type Lattice, NAMES } from './lattice';
 
 const REPLY = 'On Sunday high water is at 13:20, so start by ten.\n\nThe stepping stones stay dry until noon.\n\nOn Monday high water is at 14:05, which leaves an hour more.';
 const QUOTE = 'high water is at';
@@ -73,7 +73,7 @@ async function open(lattice: Lattice, page: Page, world: string, folder: string,
         return;
       }
       if (!await host.count()) {
-        await goToView(page, world === 'moon' ? 'Moon' : 'Harbour');
+        await goToView(page, NAMES[world]);
         await expect(host).toHaveCount(1);
         if (leftOpen) {
           await expect(talk).toBeVisible();

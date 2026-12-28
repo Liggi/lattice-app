@@ -616,7 +616,8 @@ export function registerUnifiedConversationLifecycleRoutes(
         permissionMode,
         transitionReason: 'conversation_start',
         ...(codexThreadId ? { threadId: codexThreadId } : {}),
-        ...(arrival ? { familiar: { characterId: arrival.characterId, because: arrival.because.map(({ kind, text }) => ({ kind, text })) } } : {}),
+        // Somebody back only for work they did has nothing from it, so there is nothing for a brief to build on.
+        ...(arrival?.because.length ? { familiar: { characterId: arrival.characterId, because: arrival.because.map(({ kind, text }) => ({ kind, text })) } } : {}),
         ...(body.like && !arrival?.because.some(({ id }) => id === body.like) ? { likeCouldNotCome: true } : {}),
       });
     }

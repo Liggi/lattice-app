@@ -58,6 +58,7 @@ import { getHarnessSessionManager } from './setup.js';
 import { NotificationService } from '../services/notification-service.js';
 import { noteSearchableEvent } from '../services/search/search-index-service.js';
 import { SessionInfoService } from '../services/sessions/session-info-service.js';
+import { noteRequest } from '../services/sessions/session-topic.js';
 import type { ActiveConversationRegistry } from '../services/process/active-conversation-registry.js';
 
 const logger = createLogger('HarnessEventSideEffects');
@@ -86,6 +87,8 @@ export function createEventSideEffectsCallback(
         break;
       case 'input:sent':
       case 'task:notification': {
+        // Before the sidebar is told, as it then asks what the session is called.
+        if (event.type === 'input:sent') noteRequest(event.sessionId);
         SessionInfoService.getInstance().wakeFromSleep(event.sessionId);
         registry.notifyActive(event.sessionId);
         noteWorkerActivity(event.sessionId);

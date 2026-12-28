@@ -21,8 +21,8 @@ const { backgroundTextClient } = await import('../../src/services/infrastructure
 const { __setGenerationOverridesForTests } = await import('../../src/services/infrastructure/generation-gates.js');
 const { bookOf, forget, restore } = await import('../../src/services/sessions/character-book.js');
 const { personOf, rename } = await import('../../src/services/sessions/people.js');
-const { UNDO_MS } = await import('../../src/services/sessions/knowledge.js');
-const { journalUsage, readJournals } = await import('../../src/services/sessions/journal.js');
+const { UNDO_MS, viewerOf } = await import('../../src/services/sessions/knowledge.js');
+const { journalOwners, journalUsage, readJournals } = await import('../../src/services/sessions/journal.js');
 
 const db = () => DatabaseProvider.getInstance().getDb();
 const START = Date.parse('2026-12-01T09:00:00Z'), MINUTE = 60_000;
@@ -191,16 +191,48 @@ it('has what the user forgot gone from every sheet, its words deleted after the 
   expect(journal(who)!.entries).toEqual([]);
 });
 
-it('says somebody keeps doing something only on three assignments, and looks again only after as many more', async () => {
+it('lists everybody with something left in their journal in the project, also when they are long gone, and changes nothing about them', async () => {
+  const wren = sends('Check the ferries', 'Wren Hill'), finch = sends('Put the times right', 'Finch Vale');
+  const owners = (from = front) => journalOwners(viewerOf(from)!).map(({ who, entries }) => [who.name, entries.length]);
+  reports(wren.id, FOUND);
+  reports(finch.id, FOUND);
+  answers(says({ moments: [moment()] }), says({ moments: [moment({ line: 'Finch found why every ferry showed an hour late.' })] }));
+  later();
+  await readJournals();
+  db().prepare('UPDATE sessions SET archived = 1 WHERE session_id = ?').run(wren.id);
+  // The scene has already drawn whoever is in front.
+  personOf(front);
+  const kept = () => [db().prepare('SELECT * FROM character_people ORDER BY character_id').all(), db().prepare('SELECT session_id, archived FROM sessions ORDER BY session_id').all()], before = kept();
+  expect(owners()).toEqual([['Finch Vale', 1], ['Wren Hill', 1]]);
+  expect(owners(wren.id)).toEqual(owners());
+  // Their page draws the one the list does, and settles nothing for the scene.
+  expect(bookOf(wren.who, front)!.look).toBe(journalOwners(viewerOf(front)!)[1].who.look);
+  expect(kept()).toEqual(before);
+  expect(owners(conversation({ coordinator: true }))).toEqual([]);
+  expect(journalOwners({ ...viewerOf(front)!, hidden: true })).toEqual([]);
+  const [{ id: entry }] = journal(wren.who)!.entries;
+  forget(wren.who, entry, front);
+  expect(owners()).toEqual([['Finch Vale', 1]]);
+  restore(wren.who, entry, front);
+  expect(owners()).toHaveLength(2);
+});
+
+it('says somebody keeps doing something only on three separate pieces of work, and looks again only after as many more', async () => {
   const { id, who } = sends('Check the ferries', 'Wren Hill');
-  const on = (n: number) => Array.from({ length: n }, (_, i) => ({ report: `R${i + 1}`, quote: `I timed route ${i + 1} by hand first`, did: `Timed route ${i + 1} by hand.` }));
+  const on = (n: number) => Array.from({ length: n }, (_, i) => ({ report: `R${i + 1}`, piece: i + 1, quote: `I timed route ${i + 1} by hand first`, did: `Timed route ${i + 1} by hand.` }));
   const habit = (word: string, n: number) => ({ word, mark: null, because: 'Times a route by hand before changing it', on: on(n) });
-  const create = answers(says(), says(), says(), JSON.stringify({ habits: [habit('Eager', 2), habit('Unhurried', 3)] }));
+  const create = answers(says(), says(), says(), JSON.stringify({ habits: [habit('Eager', 2), { ...habit('Steady', 3), on: on(3).map((each) => ({ ...each, piece: 1 })) }, habit('Unhurried', 3)] }));
   for (let i = 1; i <= 4; i++) {
     if (i > 1) log(front, 'worker:reassigned', { worker: id, task: `Route ${i}` });
     reports(id, `I timed route ${i} by hand first. The change is in.`);
     later();
     await readJournals();
+    if (i === 3) {
+      // Only the entries are written until this is turned on by itself.
+      expect(create).toHaveBeenCalledTimes(3);
+      __setGenerationOverridesForTests({ journal: true, journalHabits: true });
+      await readJournals();
+    }
     expect(journal(who)!.habits.map(({ word }) => word)).toEqual(i < 3 ? [] : ['Unhurried']);
   }
   expect(create).toHaveBeenCalledTimes(5);

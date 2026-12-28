@@ -12,7 +12,7 @@ const RULES = [
   { when: 'I meant the colours', name: 'Pick tide table colours' },
   { when: 'slow harbour page', name: 'Speed up the harbour page', afterMs: 2500 },
   { when: 'and its photos', name: 'Shrink the harbour photos' },
-  { when: 'old signposts', name: 'Redraw the old signposts', afterMs: 2500 },
+  { when: 'old signposts', name: 'Paint the signposts again', afterMs: 2500 },
 ];
 
 const start = async (lattice: Lattice, folder: string, message: string, more: object = {}): Promise<string> => {
@@ -37,7 +37,7 @@ test('a clear first message names it while its first turn runs', async ({ lattic
 
 test('a link is named once the agent has said what it is, and again when the user clarifies', async ({ lattice, page }, info) => {
   const id = await start(lattice, info.outputDir, 'Can you look at this? https://example.com/pull/482');
-  await expect(card(page, id)).toHaveText('New session');
+  await expect(card(page, id)).toHaveText('Pull request #482');
   await lattice.call(`/api/test/act/${id}`, { say: 'This change caches the tide tables.', end: true });
   await expect(card(page, id)).toHaveText('Review the tide table cache');
   await lattice.call(`/api/harness/${id}/send`, { input: 'I meant the colours in it.' });
@@ -63,10 +63,11 @@ test('a message sent while the first is being read is read too', async ({ lattic
 
 test('a name given by hand while a name is being written stays', async ({ lattice, page }, info) => {
   const id = await start(lattice, info.outputDir, 'Redraw the old signposts.');
-  await expect(card(page, id)).toHaveText('New session');
+  // The words of the request, until the model has answered.
+  await expect(card(page, id)).toHaveText('Redraw the old signposts');
   await lattice.call(`/api/conv/${id}/update`, { customName: 'Signs by hand' }, 'PUT');
   const written = async () => (await lattice.call<{ context: { mission: string } | null }>(`/api/conv/${id}/insights?quick=true`, undefined, 'GET')).context?.mission;
-  await expect.poll(written).toBe('Redraw the old signposts');
+  await expect.poll(written).toBe('Paint the signposts again');
   await page.waitForTimeout(1500);
   await expect(card(page, id)).toHaveText('Signs by hand');
 });

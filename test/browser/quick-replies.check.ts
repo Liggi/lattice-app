@@ -1,7 +1,7 @@
-/** Answering on the letter: typing in the field at its foot, the quick replies over it, and quoting. What is sent and to which message, how permission is confirmed, and that no repeated tap sends. */
+/** Answering a letter: the one box to write in, the quick replies at the letter’s foot, and quoting. What is sent and to which message, how permission is confirmed, and that no repeated tap sends. */
 import { mkdirSync } from 'node:fs';
 import type { Locator, Page, TestInfo } from '@playwright/test';
-import { goToView, test, expect, worlds, type Lattice } from './lattice';
+import { goToView, test, expect, worlds, type Lattice, NAMES, startQuoting } from './lattice';
 
 const PROPOSAL = 'The high tide cuts off the beach route after lunch. I can move the walk to the morning and put the café stop at the end.';
 const DRAFT = 'Can we still stop at the lighthouse?';
@@ -27,7 +27,8 @@ async function begin(lattice: Lattice, page: Page, world: string, info: TestInfo
   const pressAt = (x: number, y: number): Promise<void> => (touch ? page.touchscreen.tap(x, y) : page.mouse.click(x, y));
   const button = (name: string): Locator => talk.getByRole('button', { name, exact: true });
   const still = async (): Promise<void> => {
-    await expect(page.locator('.scene-spot[data-who="0"][data-walking]')).toHaveCount(0);
+    // They may be on a walk of their own, begun while the letter was put away.
+    await expect(page.locator('.scene-spot[data-who="0"][data-walking]')).toHaveCount(0, { timeout: 20_000 });
     await expect.poll(() => talk.evaluate(async (it) => {
       const from = JSON.stringify(it.getBoundingClientRect());
       await new Promise((after) => { setTimeout(after, 200); });
@@ -36,8 +37,9 @@ async function begin(lattice: Lattice, page: Page, world: string, info: TestInfo
   };
   const open = async (): Promise<void> => {
     const host = page.locator('.scene-spot[data-who="0"][data-place]');
-    await expect(host).toHaveCount(1);
-    await expect(page.locator('.scene-spot[data-who="0"][data-walking]')).toHaveCount(0);
+    // On a busy computer the picture can be long in coming.
+    await expect(host).toHaveCount(1, { timeout: 60_000 });
+    await expect(page.locator('.scene-spot[data-who="0"][data-walking]')).toHaveCount(0, { timeout: 20_000 });
     if (!await talk.isVisible()) await press(host);
     await expect(talk).toBeVisible();
     await still();
@@ -53,48 +55,106 @@ async function begin(lattice: Lattice, page: Page, world: string, info: TestInfo
     await still();
     await page.screenshot({ path: info.outputPath(`${world}-${name}.png`) });
   };
+  /** Under the letter from head to foot, or behind it from head to foot. */
+  const whole = async (): Promise<void> => {
+    const letter = (await talk.boundingBox())!, who = (await page.locator('.scene-spot[data-who="0"]').boundingBox())!;
+    const clear = who.y >= letter.y + letter.height - 1, behind = who.y >= letter.y && who.y + who.height <= letter.y + letter.height && who.x >= letter.x && who.x + who.width <= letter.x + letter.width;
+    expect(clear || behind, JSON.stringify({ letter, who })).toBe(true);
+  };
   await page.goto(`/c/${id}`);
   await open();
-  return { id, talk, say, posted, press, pressAt, button, still, open, received, shoot, quick: talk.getByRole('textbox', { name: /^Reply to / }), go: page.locator('.quick-go'), box: page.locator('[data-composer-box] [role=textbox]').last() };
+  return { id, talk, whole, say, posted, press, pressAt, button, still, open, received, shoot, quick: world === 'rome' ? talk.locator('.reply-choose') : button('Quick replies'), quote: button(world === 'rome' ? 'Quote a sentence' : 'Quote'), go: page.locator('.quick-go'), to: page.locator('.reply-to'), send: page.getByTestId('send-button'), box: page.locator('[data-composer-box] [role=textbox]').last() };
 }
 
-/** How far along and down a button: its middle, and just inside its edges, clear of the round corners. */
+/** How far along and down a button: its middle, and just inside its edges. On the edge itself a phone gives a tap to what is beside it. */
 const POINTS = [[0.5, 0.5], [0, 0.5], [1, 0.5], [0.9, 0], [0.9, 1]];
 async function pointOn(it: Locator, i: number): Promise<{ x: number; y: number }> {
   const { x, y, width, height } = (await it.boundingBox())!, [along, down] = POINTS[i];
-  const inside = (length: number, part: number): number => Math.min(length - 1, Math.max(1, length * part));
+  const inside = (length: number, part: number): number => Math.min(length - 4, Math.max(4, length * part));
   return { x: x + inside(width, along), y: y + inside(height, down) };
 }
 
 for (const world of worlds) test.describe(world, () => {
-  test('a reply half written and a message half written each stay their own from one view to another', async ({ lattice, page }, info) => {
-    const { posted, press, open, say, shoot, quick, box } = await begin(lattice, page, world, info);
-    const reply = 'Keep the café stop, but earlier.', home = world === 'moon' ? 'Moon' : 'Harbour';
-    await box.fill(DRAFT);
-    await box.blur();
+  test('there is one box to write in, with one draft from one view to another, over it who it goes to, and it is sent once', async ({ lattice, page, isMobile }, info) => {
+    const { talk, posted, press, open, say, shoot, box, to, send, received, quick, button, still } = await begin(lattice, page, world, info);
+    const home = NAMES[world], name = (await talk.locator('.talk-who').innerText()).trim();
+    await expect(talk.locator('textarea, input, [role=textbox]')).toHaveCount(0);
+    await expect(to).toBeHidden();
     await press(quick);
-    await quick.fill(reply);
-    await quick.blur();
+    await expect(button('Sounds good')).toBeVisible();
+    await expect(box).not.toBeFocused();
+    // Going to write puts them away.
+    await page.waitForTimeout(550);
+    await press(box);
+    await expect(page.locator('.quick')).toHaveCount(0);
+    await page.keyboard.type(DRAFT);
+    // Rome's empty box says it instead.
+    const said = (view = home): Promise<void> => (view === NAMES.rome ? expect(to).toHaveCount(0) : expect(to).toHaveText(`Replying to ${name}`));
+    await said();
+    await expect(talk.getByText('put the café stop at the end')).toBeInViewport({ ratio: 0.95 });
+    await shoot('writing');
+    await box.blur();
+    await press(button('Put away'));
+    await expect(to).toHaveCount(0);
+    await expect(box).toHaveText(DRAFT);
+    await open();
+    await said();
     for (const view of ['Board', 'Classic', world === 'moon' ? 'Harbour' : 'Moon', 'Board', home] as const) {
       await goToView(page, view);
-      await expect(page.getByTestId('project-board')).toHaveCount(view === 'Board' ? 1 : 0);
       await expect(box).toHaveText(DRAFT);
-      if (view === 'Board' || view === 'Classic') continue;
-      await expect(page.getByTestId('scene')).toHaveAttribute('data-world', view.toLowerCase());
+      if (view === 'Board' || view === 'Classic') { await expect(to).toHaveCount(0); continue; }
       await open();
-      await expect(quick).toHaveValue(reply);
+      await said(view);
     }
-    await shoot('both-drafts');
-    await quick.press('Enter');
-    await expect.poll(() => posted.map(({ input }) => input)).toEqual([reply]);
-    await expect(box).toHaveText(DRAFT);
-    await goToView(page, 'Board');
-    await expect(box).toHaveText(DRAFT);
-    // Its next words have a field of their own under them.
-    await say('The café stop is at eleven now.');
-    await goToView(page, home);
+    await page.reload();
     await open();
-    await expect(quick).toHaveValue('');
+    await expect(box).toHaveText(DRAFT);
+    await still();
+    const { x, y, width, height } = (await send.boundingBox())!;
+    for (let i = 0; i < 2; i++) await (isMobile ? page.touchscreen.tap(x + width / 2, y + height / 2) : page.mouse.click(x + width / 2, y + height / 2));
+    await expect.poll(received).toEqual([DRAFT]);
+    await page.waitForTimeout(600);
+    expect(posted).toEqual([{ input: DRAFT }]);
+    await expect(box).toHaveText('');
+    await say('We can. It is on the way.');
+    await expect(talk).toContainText('on the way');
+    await expect(to).toBeHidden();
+  });
+
+  test('what was left in the letter’s own field, or in a reply to a sentence, is not lost and not sent unseen', async ({ lattice, page }, info) => {
+    const { id, posted, press, open, box, button, shoot, send } = await begin(lattice, page, world, info);
+    const LEFT = 'Keep the café stop, but earlier.', kept = (): Promise<string[]> => page.evaluate((id) => Object.keys(localStorage).filter((key) => key.startsWith(`composer-draft-${id}.`) && JSON.parse(localStorage[key])), id);
+    const leave = (own: string): Promise<void> => page.evaluate(([id, own, left]) => {
+      localStorage[`composer-draft-${id}`] = JSON.stringify(own);
+      localStorage[`composer-draft-${id}.letter`] = JSON.stringify(left);
+    }, [id, own, LEFT] as const);
+    // With nothing in the reply box, it is there.
+    await leave('');
+    await page.reload();
+    await expect(box).toHaveText(LEFT);
+    expect(await kept()).toEqual([]);
+    // With something in it, that is what is there, and the others are the user's to add.
+    await leave(DRAFT);
+    await page.evaluate((id) => {
+      localStorage[`lattice.reply.paused.${id}`] = JSON.stringify([{ id: 'one', quote: 'It opens at nine.', at: 0, begun: 5 }]);
+      localStorage[`composer-draft-${id}.reply.one.0.5`] = JSON.stringify('Good.');
+    }, id);
+    await page.reload();
+    await open();
+    await expect(box).toHaveText(DRAFT);
+    const add = button('Add earlier draft'), written = (): Promise<string> => page.evaluate((id) => JSON.parse(localStorage[`composer-draft-${id}`]) as string, id);
+    await shoot('earlier');
+    await press(add);
+    await expect.poll(written).toBe(`${DRAFT}\n\n${LEFT}`);
+    await expect.poll(kept).toHaveLength(1);
+    await page.waitForTimeout(550);
+    await press(add);
+    await expect.poll(written).toBe(`${DRAFT}\n\n${LEFT}\n\n“It opens at nine.”\nGood.`);
+    await expect(add).toHaveCount(0);
+    expect(await kept()).toEqual([]);
+    expect(posted).toEqual([]);
+    await press(send);
+    await expect.poll(() => posted.length).toBe(1);
   });
 
   test('a reply goes at once to the message it is under, and the draft stays', async ({ lattice, page }, info) => {
@@ -127,7 +187,8 @@ for (const world of worlds) test.describe(world, () => {
   test('going ahead is confirmed, and is for the message it was opened under', async ({ lattice, page }, info) => {
     const { talk, say, posted, press, button, still, received, shoot, quick, go } = await begin(lattice, page, world, info);
     await press(quick);
-    await still();
+    // Go ahead is where that was, and takes no second half of a double tap.
+    await page.waitForTimeout(550);
     await press(go);
     await expect(talk.getByText(/^Give .+ permission to proceed\?$/)).toBeVisible();
     await expect(talk.getByText('put the café stop at the end')).toBeInViewport({ ratio: 0.95 });
@@ -141,11 +202,10 @@ for (const world of worlds) test.describe(world, () => {
     await expect(talk).toContainText('close early');
     await expect(button('Send “Go ahead”')).toHaveCount(0);
     expect(posted).toEqual([]);
-    await still();
-    await press(quick);
+    await page.waitForTimeout(550);
     await still();
     await press(go);
-    await still();
+    await page.waitForTimeout(550);
     await press(button('Send “Go ahead”'));
     await expect.poll(received).toHaveLength(1);
     const [sent] = await received();
@@ -198,94 +258,167 @@ for (const world of worlds) test.describe(world, () => {
     expect(posted).toHaveLength(3);
   });
 
-  for (const width of [320, 390]) test(`pressing the same place again never sends, ${width} wide on a phone`, async ({ lattice, page, isMobile }, info) => {
+  test('on a phone the words come first: they can be read over a keyboard and on its side, whoever says them is never cut off, and every reply can be reached', async ({ lattice, page, isMobile }, info) => {
+    test.skip(!isMobile, 'only a phone has so little height');
+    test.skip(world === 'rome', 'Rome keeps a foot and a phone layout of its own.');
+    await page.setViewportSize({ width: 390, height: 844 });
+    const { talk, press, still, quick, box, to, shoot, say, whole } = await begin(lattice, page, world, info, `${PROPOSAL}\n\nThe guide is free from nine, and the path past the lighthouse is dry until noon. Shall I?`);
+    const list = talk.locator('.talk-list');
+    const keyboard = async (tall: number): Promise<void> => {
+      await page.evaluate((by) => {
+        const seen = window.visualViewport!;
+        Object.defineProperty(seen, 'height', { configurable: true, get: () => window.innerHeight - by });
+        seen.dispatchEvent(new Event('resize'));
+      }, tall);
+      await page.waitForTimeout(400);
+      await still();
+    };
+    await whole();
+    // Also after the picture has been moved by hand.
+    await page.locator('.scene-scroller, .scene').first().evaluate((it) => { it.dispatchEvent(new Event('touchmove', { bubbles: true })); });
+    await press(box);
+    await keyboard(336);
+    await page.keyboard.type(DRAFT);
+    await expect(to).toBeVisible();
+    await still();
+    await whole();
+    expect((await list.boundingBox())!.height).toBeGreaterThanOrEqual(150);
+    await shoot('phone-keyboard');
+    await box.blur();
+    await keyboard(0);
+    await whole();
+    await expect(talk.locator('.talk-tail')).toBeVisible();
+
+    await page.setViewportSize({ width: 844, height: 390 });
+    await say(Array<string>(4).fill(PROPOSAL).join('\n\n'));
+    await still();
+    await whole();
+    await expect(talk.locator('.talk-who')).toBeInViewport({ ratio: 1 });
+    // Four lines, and as many with the replies open.
+    const words = (await list.boundingBox())!.height;
+    expect(words).toBeGreaterThanOrEqual(96);
+    await shoot('side');
+    await press(quick);
+    await still();
+    expect((await list.boundingBox())!.height).toBeGreaterThanOrEqual(words - 2);
+    await shoot('side-choices');
+  });
+
+  test('on a short screen the quick replies are beside their button, which stays where it was, and each can be reached and sent', async ({ lattice, page, isMobile }, info) => {
+    test.skip(!isMobile, 'only a phone has so little height');
     test.setTimeout(90_000);
-    const { talk, posted, press, pressAt, still, button, quick, go, box, shoot } = await begin(lattice, page, world, info);
-    if (!isMobile) test.skip(width === 390, 'The same on a desktop');
-    else await page.setViewportSize({ width, height: width === 320 ? 568 : 844 });
+    const { talk, posted, press, pressAt, still, button, quick, go, box, shoot, whole } = await begin(lattice, page, world, info);
+    await box.fill(DRAFT);
+    await box.blur();
+    const list = talk.locator('.talk-list'), all = ['Go ahead', 'Show me', 'Sounds good', 'What’s next?', 'Where are we?', ...(world === 'rome' ? ['Quote a sentence'] : [])].sort();
+    for (const [width, height] of [[844, 390], [568, 320], [375, 553], [320, 568]] as const) {
+      await page.setViewportSize({ width, height });
+      await still();
+      await list.evaluate((it) => { it.dispatchEvent(new Event('touchmove', { bubbles: true })); it.scrollTop = it.scrollHeight; });
+      await page.waitForTimeout(550);
+      if (!await page.locator('.quick').isVisible()) await press(quick);
+      await still();
+      await shoot(`strip-${width}`);
+      const on = talk.locator('.quick-on'), at = (await on.boundingBox())!, seen = new Set<string>();
+      for (let i = 0; i < 6; i++) {
+        for (const reply of await page.locator('.quick button').all()) {
+          const [it, strip] = [(await reply.boundingBox())!, (await page.locator('.quick').boundingBox())!];
+          if (it.x >= strip.x - 1 && it.x + it.width <= strip.x + strip.width + 1) seen.add((await reply.innerText()).trim());
+        }
+        if (await on.getAttribute('aria-label') === 'Back to the first replies') break;
+        await pressAt(at.x + at.width / 2, at.y + at.height / 2);
+        // It slides there.
+        await page.locator('.quick').evaluate(async (it) => {
+          for (let last = NaN, same = 0; same < 4; last = it.scrollLeft) {
+            await new Promise((after) => { setTimeout(after, 150); });
+            same = it.scrollLeft === last ? same + 1 : 0;
+          }
+        });
+      }
+      expect([...seen].sort()).toEqual(all);
+      // Where the arrow was is Cancel, and after it Quote.
+      await press(go);
+      await expect(button('Send “Go ahead”')).toBeInViewport({ ratio: 1 });
+      await still();
+      await whole();
+      await page.waitForTimeout(550);
+      await pressAt(at.x + at.width / 2, at.y + at.height / 2);
+      await page.waitForTimeout(550);
+      expect(posted).toEqual([]);
+      await page.keyboard.press('Escape');
+      await expect(page.locator('.quick')).toHaveCount(0);
+    }
+    await page.waitForTimeout(550);
+    await press(quick);
+    await page.waitForTimeout(550);
+    await press(button('Where are we?'));
+    await expect.poll(() => posted.map(({ input }) => input)).toEqual(['Where are we?']);
+    await expect(box).toHaveText(DRAFT);
+  });
+
+  for (const [width, height] of [[320, 568], [390, 844], [844, 390]] as const) test(`pressing the same place again never sends, ${width} wide on a phone`, async ({ lattice, page, isMobile }, info) => {
+    test.setTimeout(150_000);
+    const { talk, posted, press, pressAt, still, button, quick, go, box, shoot, say } = await begin(lattice, page, world, info);
+    if (!isMobile) test.skip(width !== 320, 'The same on a desktop');
+    else await page.setViewportSize({ width, height });
     /** Past the time in which a second press is taken for the first. */
     const later = async (): Promise<void> => { await page.waitForTimeout(550); await still(); };
     /** With the choices closed already, Escape would put the letter away. */
-    const shut = async (): Promise<void> => { const quote = page.getByRole('button', { name: 'Cancel reply' }); if (await quote.isVisible()) await press(quote); if (await talk.getByRole('status').isVisible()) await press(button('Cancel')); if (await page.locator('.quick').isVisible()) await page.keyboard.press('Escape'); await expect(page.locator('.quick')).toHaveCount(0); };
-    const typed = 'Could it start from the station?';
-    const quoting = page.getByRole('button', { name: 'Cancel reply' });
-    await box.fill(DRAFT);
-    await box.blur();
-    // Empty, and with a reply that was begun and left.
-    for (let i = 0; i < POINTS.length * 2; i++) {
-      if (i === POINTS.length) { await quick.fill(typed); await shut(); }
-      // With something to send, a finger on its right edge is on Send.
-      if (i === POINTS.length + 2) continue;
+    const shut = async (): Promise<void> => { if (await page.locator('.quick').isVisible()) await page.keyboard.press('Escape'); await expect(page.locator('.quick')).toHaveCount(0); };
+    // With nothing in the reply box, with a draft there, and with that under a longer message.
+    for (let i = 0; i < POINTS.length * 3; i++) {
+      if (i === POINTS.length) { await box.fill(DRAFT); await box.blur(); }
+      if (i === POINTS.length * 2) await say(Array<string>(6).fill(PROPOSAL).join('\n\n'));
       await later();
       const at = await pointOn(quick, i % POINTS.length);
       await pressAt(at.x, at.y);
       await page.waitForTimeout(30);
       await pressAt(at.x, at.y);
       await later();
-      // Two taps in quick succession are one: the field is open, with what was in it, and nothing else was pressed.
-      const kept = i < POINTS.length ? '' : typed;
-      await expect(quoting).toHaveCount(0);
-      await expect(quick).toHaveValue(kept);
-      await expect(quick).toBeFocused();
+      // Two taps in quick succession are one.
       await expect(button('Sounds good')).toBeVisible();
-      await pressAt(at.x, at.y);
-      await later();
-      expect(posted, `Reply, at ${at.x}, ${at.y}`).toEqual([]);
-      // Where there is height enough it is the field that is there still, and the choices over it are as they were.
-      // On a very short screen the letter moves, and the row that sends nothing can be there, so that a sentence is quoted.
-      if (await page.evaluate(() => document.querySelector('.scene')!.clientHeight >= 400)) await expect(button('Sounds good')).toBeVisible();
+      for (let more = 0; more < 2; more++) {
+        await pressAt(at.x, at.y);
+        await later();
+        expect(posted, `Quick replies, at ${at.x}, ${at.y}`).toEqual([]);
+      }
       await shut();
-      await expect(quick).toHaveValue(kept);
-      await expect(box).toHaveText(DRAFT);
+      await expect(box).toHaveText(i < POINTS.length ? '' : DRAFT);
     }
+    await page.locator('.talk-list').evaluate((it) => { it.dispatchEvent(new Event('touchmove', { bubbles: true })); it.scrollTop = it.scrollHeight; });
     for (let i = 0; i < POINTS.length; i++) {
       await later();
       await press(quick);
       await later();
       if (i === 0) await shoot(`choices-${width}`);
+      await go.evaluate((it) => { it.scrollIntoView({ block: 'nearest', inline: 'nearest' }); });
+      await still();
       const at = await pointOn(go, i);
       await pressAt(at.x, at.y);
       await expect(button('Send “Go ahead”')).toBeInViewport({ ratio: 1 });
       await later();
       if (i === 0) await shoot(`permission-${width}`);
-      await pressAt(at.x, at.y);
-      await later();
-      expect(posted, `Go ahead, at ${at.x}, ${at.y}`).toEqual([]);
+      for (let more = 0; more < 2; more++) {
+        await pressAt(at.x, at.y);
+        await later();
+        expect(posted, `Go ahead, at ${at.x}, ${at.y}`).toEqual([]);
+      }
       await shut();
     }
   });
 
-  test('what is typed on the letter is sent from there, and each of the two boxes keeps its own draft', async ({ lattice, page, isMobile }, info) => {
-    const { id, talk, posted, press, button, still, received, shoot, quick, box, open } = await begin(lattice, page, world, info), typed = 'Could it start from the station instead?', send = button('Send reply');
-    await expect(page.getByText('Send a message', { exact: true })).toBeVisible();
-    await box.fill(DRAFT);
-    await box.blur();
-    await press(quick);
-    await expect(quick).toBeFocused();
-    await expect(button('Sounds good')).toBeInViewport({ ratio: 1 });
-    await expect(send).toBeDisabled();
+  test('one that is lost on the way is in the box again, with what it quotes, and goes once', async ({ lattice, page }, info) => {
+    const { id, talk, posted, press, received, shoot, quote, box, send, to } = await begin(lattice, page, world, info, 'The high tide cuts off the beach route after lunch.\n\nI can move the walk to the morning and put the café stop at the end.'), typed = 'Could it start from the station instead?';
+    await press(box);
     await page.keyboard.type(typed);
-    await expect(quick).toHaveValue(typed);
-    await expect(button('Sounds good')).toBeVisible();
-    await shoot('typing');
-    await page.keyboard.press('Escape');
-    await expect(button('Sounds good')).toHaveCount(0);
-    await expect(talk).toBeVisible();
-    // Quoting is still there, in the reply box, and leaves this.
+    // The sentence goes with what is written already.
+    await startQuoting(talk, press);
     await page.waitForTimeout(550);
-    await press(quick);
-    await still();
-    await press(button('Quote a sentence'));
     await press(talk.getByText('I can move the walk'));
-    await expect(page.locator('.reply-quote')).toBeVisible();
+    await expect(page.locator('.reply-quote > span')).toHaveText('“I can move the walk to the morning and put the café stop at the end.”');
+    await expect(to).toHaveCount(0);
+    await expect(box).toHaveText(typed);
     await expect(box).toBeFocused();
-    await press(page.getByRole('button', { name: 'Back to draft' }));
-    await expect(quick).toHaveValue(typed);
-    expect(posted).toEqual([]);
-    // Lost on the way, it is still there.
-    await page.waitForTimeout(550);
-    await press(quick);
-    await still();
     let lose = true;
     await page.route(`**/api/harness/${id}/send`, (route) => {
       const lost = lose;
@@ -294,32 +427,22 @@ for (const world of worlds) test.describe(world, () => {
     });
     await press(send);
     await expect(page.locator('.talk-refused')).toContainText('may have been sent', { timeout: 15_000 });
-    await expect(quick).toHaveValue(typed);
+    await expect(box).toHaveText(typed);
+    await expect(page.locator('.reply-quote')).toBeVisible();
+    await shoot('lost');
     await page.waitForTimeout(550);
-    if (isMobile) await press(send);
-    else { await quick.focus(); await page.keyboard.press('Enter'); }
-    await expect.poll(received).toEqual([typed]);
+    await press(send);
+    await expect.poll(received).toEqual([`“I can move the walk to the morning and put the café stop at the end.”\n${typed}`]);
     expect(posted.map(({ quickReplyTo }) => quickReplyTo)).toEqual([undefined, undefined]);
-    await expect(box).toHaveText(DRAFT);
-    await expect(box).toBeVisible();
-    await shoot('typed');
-    await lattice.call(`/api/test/act/${id}`, { say: 'It can. The station is ten minutes nearer.', end: true });
-    await expect(talk).toContainText('ten minutes nearer');
-    await expect(quick).toHaveValue('');
-    // One that is left is there after a reload, and so is the other.
-    await still();
-    await quick.fill('Then let’s');
-    await page.reload();
-    await open();
-    await expect(quick).toHaveValue('Then let’s');
-    await expect(box).toHaveText(DRAFT);
+    await expect(box).toHaveText('');
+    await expect(page.locator('.reply-quote')).toHaveCount(0);
   });
 
   test('they are there while the coordinator works, and going ahead is for the words that were there', async ({ lattice, page }, info) => {
     const { id, talk, posted, press, button, still, shoot, quick, go } = await begin(lattice, page, world, info);
     await lattice.call(`/api/test/act/${id}`, { tool: 'Read', input: { file_path: '/atlas/tides.md' } });
     await press(quick);
-    await still();
+    await page.waitForTimeout(550);
     await expect(button('What’s next?')).toBeVisible();
     await press(go);
     await expect(button('Send “Go ahead”')).toBeVisible();
@@ -375,9 +498,10 @@ for (const world of worlds) test.describe(world, () => {
     await expect.poll(last).toContain('ends:\nSo the walk ends before the tide.');
   });
 
-  test('over a phone’s keyboard, the message, the choices and the field are all in sight', async ({ lattice, page, isMobile, browserName }, info) => {
+  test('over a phone’s keyboard, the message and what is written are in sight, and the choices put the keyboard away', async ({ lattice, page, isMobile }, info) => {
     test.skip(!isMobile, 'a phone’s keyboard');
-    const { talk, press, button, still, shoot, quick, go } = await begin(lattice, page, world, info);
+    test.skip(world === 'rome', 'Over a keyboard Rome has the words alone.');
+    const { talk, press, button, still, shoot, quick, quote, box, to } = await begin(lattice, page, world, info);
     // As on an iPhone, where it covers the page without making it any shorter.
     const keyboard = (tall: number): Promise<void> => page.evaluate((by) => {
       const seen = window.visualViewport!;
@@ -387,37 +511,41 @@ for (const world of worlds) test.describe(world, () => {
     for (const [width, height, tall] of [[390, 844, 336], [320, 568, 253]]) {
       await page.setViewportSize({ width, height });
       await still();
-      await press(quick);
+      await press(box);
       await keyboard(tall);
       await still();
-      await expect(button('Sounds good')).toBeInViewport({ ratio: 1 });
-      await shoot(`keyboard-${width}`);
-      // The rest are a swipe away, in the one row.
-      const row = page.locator('.quick');
-      if (browserName === 'chromium') {
-        const { x, y, width: wide, height: high } = (await row.boundingBox())!, cdp = await page.context().newCDPSession(page);
-        await cdp.send('Input.synthesizeScrollGesture', { x: x + wide - 20, y: y + high / 2, xDistance: -900, gestureSourceType: 'touch' });
-      } else await row.evaluate((it) => { it.scrollLeft = it.scrollWidth; });
-      await expect(go).toBeInViewport({ ratio: 1 });
-      await shoot(`keyboard-swiped-${width}`);
-      await expect(page.locator('.quick')).toBeVisible();
-      for (const each of ['Show me', 'Where are we?', 'Quote a sentence']) {
-        await button(each).evaluate((it) => it.scrollIntoView({ inline: 'center', block: 'nearest' }));
-        await expect(button(each)).toBeInViewport({ ratio: 1 });
-      }
-      await row.evaluate((it) => { it.scrollLeft = 0; });
       await page.keyboard.type('Could it start from the station?');
       await still();
-      const top = height - tall;
-      for (const it of [quick, button('Send reply'), talk.getByText('put the café stop at the end')]) {
-        const box = (await it.boundingBox())!;
-        expect(box.y + box.height, `${width} wide`).toBeLessThanOrEqual(top);
+      for (const it of [box, to, talk.getByText('put the café stop at the end')]) {
+        // The shortest has room for the end of it.
+        await expect(it).toBeInViewport({ ratio: width === 390 ? 0.95 : 0.4 });
+        const { y, height: high } = (await it.boundingBox())!;
+        expect(y + high, `${width} wide`).toBeLessThanOrEqual(height - tall);
       }
-      await expect(quick).toBeInViewport({ ratio: 1 });
-      await shoot(`keyboard-typed-${width}`);
-      await quick.fill('');
-      await page.keyboard.press('Escape');
+      const list = (await page.locator('.talk-body').boundingBox())!, dock = (await page.locator('.lattice-dock').boundingBox())!;
+      expect(list.y + list.height).toBeLessThanOrEqual(dock.y);
+      await shoot(`keyboard-${width}`);
+      if (width === 390) {
+        // The keyboard stays for a quote.
+        await press(quote);
+        await expect(box).toBeFocused();
+        await page.waitForTimeout(550);
+        await press(button('Cancel'));
+        await expect(box).toBeFocused();
+        await page.waitForTimeout(550);
+        await press(quick);
+        await expect(box).not.toBeFocused();
+      } else await box.blur();
       await keyboard(0);
+      await still();
+      if (width === 320) await press(quick);
+      for (const name of ['Sounds good', 'What’s next?', 'Show me', 'Where are we?']) {
+        await button(name).evaluate((it) => { it.scrollIntoView({ inline: 'center', block: 'nearest' }); });
+        await expect(button(name)).toBeInViewport({ ratio: 0.95 });
+      }
+      await page.keyboard.press('Escape');
+      await box.fill('');
+      await box.blur();
     }
   });
 
@@ -444,20 +572,20 @@ for (const world of worlds) test.describe(world, () => {
 
   test('part-way up a long message there is no going ahead, and all of it gives way to a question', async ({ lattice, page }, info) => {
     const proposal = 'I can move the walk to the morning and book the café for two. If the ferry is late, we’ll take the bus from the other side of town.';
-    const { id, talk, posted, press, button, still, shoot, quick, go } = await begin(lattice, page, world, info, [...Array<string>(10).fill('The café on the headland serves lunch until three on Sundays, unless the weather closes the road. We can use the bus route from the other side of town if the ferry is late.'), proposal].join('\n\n'));
+    const { id, talk, posted, press, button, still, shoot, quick, quote, go } = await begin(lattice, page, world, info, [...Array<string>(10).fill('The café on the headland serves lunch until three on Sundays, unless the weather closes the road. We can use the bus route from the other side of town if the ferry is late.'), proposal].join('\n\n'));
     const list = page.locator('.talk-list');
     const scrollTo = (end: boolean): Promise<void> => list.evaluate((it, end) => { it.dispatchEvent(new Event('touchmove', { bubbles: true })); it.scrollTop = end ? it.scrollHeight : 0; }, end);
     await scrollTo(false);
     await press(quick);
     await expect(go).toBeDisabled();
-    await expect(button('Quote a sentence')).toBeInViewport({ ratio: 1 });
+    await expect(quote).toBeInViewport({ ratio: 1 });
     await shoot('part-way');
     await page.keyboard.press('Escape');
     await expect(quick).toBeVisible();
     await scrollTo(true);
     await still();
     await press(quick);
-    await still();
+    await page.waitForTimeout(550);
     await press(go);
     await expect(button('Send “Go ahead”')).toBeInViewport({ ratio: 1 });
     await shoot('long-permission');

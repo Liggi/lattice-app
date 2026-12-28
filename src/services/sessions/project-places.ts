@@ -9,7 +9,7 @@ import { ownPlace, placeFor, workersPlace, type Given, type Place } from '../../
 import { DatabaseProvider } from '../infrastructure/database-provider.js';
 import { createLogger } from '../infrastructure/logger.js';
 import { lookKnownIn } from './people.js';
-import { lookOf } from './worker-stations.js';
+import { stationOf } from './worker-stations.js';
 
 const logger = createLogger('ProjectPlaces');
 const db = (): Database.Database => DatabaseProvider.getInstance().getDb();
@@ -69,8 +69,8 @@ function find(ids: readonly string[], seat: boolean): Map<string, Place> {
     if (leads) places.set(id, promoted === null ? it : { ...it, camp: true });
     else if (!project) places.set(id, ownPlace(it));
     else {
-      const look = lookOf(project, id, seat);
-      if (look !== null) places.set(id, workersPlace(it, look));
+      const station = stationOf(project, id, seat);
+      if (station) places.set(id, workersPlace(it, station.look, station.place));
     }
   }
   return places;

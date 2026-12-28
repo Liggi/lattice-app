@@ -11,6 +11,7 @@ import type Database from 'better-sqlite3';
 import { getEvents, seqsOfTypes } from '../../session-history/repository.js';
 import type { RawEvent } from '../../session-history/types.js';
 import { LEADERS, LEADS_BY, TRAITS, type LeadsBy, type Trait, type TraitDetail } from '../../types/character.js';
+import type { JournalEntry } from '../../types/journal.js';
 import { parseJson } from '../../utils/json.js';
 import { pastOptions, programOf, shellCommands, type ShellCommand } from '../../utils/shell-commands.js';
 import { toolKinds } from '../../utils/work-activity.js';
@@ -18,6 +19,7 @@ import { DatabaseProvider } from '../infrastructure/database-provider.js';
 import { createLogger } from '../infrastructure/logger.js';
 import { assignmentTitles } from './assignment-titles.js';
 import { ConversationService } from './conversation-service.js';
+import { isIn } from './journal-reading.js';
 import { tell } from './knowledge.js';
 import { personOf, projectOf } from './people.js';
 import { readAssignments } from './sender-identity.js';
@@ -377,15 +379,56 @@ const DID: Readonly<Record<Trait, string>> = {
   steady: 'Gave new work to somebody already working for them',
 };
 const TIMES: Readonly<Record<LeadsBy, string>> = { discerning: 'reports that named any', connecting: 'messages to workers', steady: 'times they handed out work' };
-/** Each with how often and over how much, which says nothing about what the work was, and where to see it if that was in this project. */
-export function traitDetails(characterId: string, project: string): TraitDetail[] {
+/**
+ * How a journal entry says it, as something they did themselves. That the
+ * entry was reported in a turn that counts is not enough: of 263 such pairs,
+ * read by hand, most were about something else (28 December 2026). Each of
+ * these is only as wide as the entries it was read to be right on, so a trait
+ * with none, and any entry that says it another way, goes without. `They` is
+ * whoever the entry is about, and `quote` is in their own words.
+ */
+const VISIBLE = /\b(?:look(?:s|ed)? (?:wrong|alike|like|much|burnt)|lit|lights? up|hid(?:e|den|ing)?|behind|overlap\w*|r[au]n(?:ning)? into|cut off|lost against|colou?rs?|painted|screenshots?)\b/;
+const UNDONE = /\b(?:couldn[’']t|could not|didn[’']t get to|failed to|never|without)\b/;
+const SHOWS: Readonly<Partial<Record<Trait, (line: string, quote: string) => boolean>>> = {
+  observant: (line) => /^They (?:saw|spotted|noticed)\b(?! (?:from|live|no|nothing)\b)/.test(line) && VISIBLE.test(line),
+  practical: (line) => /^They (?:tried the .* and (?:found|saw)|saw live)\b/.test(line),
+  experimental: (line) => /^(?:In (?:a (?:rough )?simulation|small trials)|Replaying [^,]+), They (?:saw|found)\b|^They (?:tried having|found that simulating)\b|(?:^|[,.] )They simulated\b/.test(line),
+  resourceful: (line) => /^They (?:looked up|read the research|saw from a study)\b/.test(line),
+  'self-critical': (line) => /^They .*(?<!\b(?:no|another’s) )\b(?:a reviewer (?:wasn[’']t sure|disagreed|found)|against a reviewer)\b/.test(line),
+  collaborative: (_, quote) => /^(?:[^"“”]*[.,] )?I (?:pointed out (?!to )[^."“”]*\btheir|reported [^."“”]*\bthe \w+ owner|[^."“”]*\btold its \w+)\b/.test(quote) && !/\b(?:not|nothing|n[’']t) (?:reported|told|pointed)|\breported nothing\b/.test(quote),
+};
+/** A report is logged as its turn ends: 484 of 505 within a second of it (28 December 2026). It only says which turn to look in. */
+const NEAR_MS = 1_000;
+/** Whether they wrote these words themselves in the turn that starts here. What a subagent of theirs wrote isn't theirs. */
+function wroteIn({ conversation_id, seq, at }: Seen, quote: string): boolean {
+  const end = getEvents(conversation_id, { fromSeq: seq, types: ['turn:end'] })[0];
+  if (end?.timestamp !== at) return false;
+  let said = '';
+  for (const { type, data } of getEvents(conversation_id, { fromSeq: seq, toSeq: end.seq })) {
+    const { blocks = [], parentToolUseId } = (data ?? {}) as { blocks?: { type?: string; text?: unknown }[]; parentToolUseId?: string };
+    if (type === 'content' && !parentToolUseId) for (const block of blocks) if (block.type === 'text') said += String(block.text);
+  }
+  return isIn(quote, said);
+}
+/** The latest entry of one of these times that shows the trait and still holds. */
+function exampleOf(trait: Trait, happened: readonly Seen[], entries: readonly JournalEntry[]): string | undefined {
+  const shows = SHOWS[trait];
+  return shows && entries.find(({ at, line, quote, work, after }) => {
+    const they = line.replaceAll(quote.by, 'They').replaceAll(quote.by.split(' ')[0], 'They');
+    return shows(they, quote.text) && !UNDONE.test(they) && !after.some(({ kind }) => kind === 'replaced')
+      && happened.some((each) => each.conversation_id === work.conversationId && Math.abs(each.at - at) <= NEAR_MS && wroteIn(each, quote.text));
+  })?.id;
+}
+/** Each with how often and over how much, which says nothing about what the work was, and where to see it if that was in this project. `entries` are those of their journal there that may be read. */
+export function traitDetails(characterId: string, project: string, entries: readonly JournalEntry[] = []): TraitDetail[] {
   const turns = recent(characterId);
   return kept([characterId]).map(({ trait, seen, of, assignments, days, since }) => {
-    const leads = isLeadsBy(trait), happened = (leads ? chances(characterId, trait) : turns).filter((each) => has(each, trait) && projectOf(each.conversation_id) === project);
+    const leads = isLeadsBy(trait), happened = (leads ? chances(characterId, trait) : turns).filter((each) => has(each, trait) && projectOf(each.conversation_id) === project), example = exampleOf(trait, happened, entries);
     return {
       id: `t:${trait}`, trait, since,
       because: `${DID[trait]}, ${seen} of the last ${of} ${leads ? TIMES[trait] : 'times they worked'}${assignments > 1 ? `, across ${assignments} ${leads ? 'pieces of work' : 'assignments'}` : days > 1 ? `, on ${days} different days` : ''}`,
       sources: happened.slice(0, 3).map(({ conversation_id, seq }) => ({ conversationId: conversation_id, seq, messageId: `h-${seq}`, byUser: false })),
+      ...(example && { example }),
     };
   });
 }

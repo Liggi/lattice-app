@@ -504,7 +504,7 @@ export interface GenerationConfig {
   /**
    * What is worth remembering of each character's finished work, for their
    * sheet (services/sessions/journal.ts): one model call for each assignment a
-   * worker finishes, and one more when somebody has finished several. The
+   * worker finishes. The
    * first time it is turned on it also reads the past, one assignment at a
    * time. Off unless it is turned on here.
    */
@@ -516,10 +516,12 @@ export interface GenerationConfig {
    * the free local checks still run and the card goes straight up.
    */
   questionCheck?: boolean;
+  /** With `journal`, what each character keeps choosing to do, in a word: one more call when somebody has finished several. Off unless it is turned on here. */
+  journalHabits?: boolean;
 }
 
 /** The model calls Lattice makes on its own, each routable on its own. */
-export type BackgroundJob = Exclude<keyof GenerationConfig, 'gemini' | 'questionCheck'>;
+export type BackgroundJob = Exclude<keyof GenerationConfig, 'gemini' | 'questionCheck' | 'journalHabits'>;
 export const BACKGROUND_JOBS: BackgroundJob[] = ['insights', 'projectName', 'workerActivity', 'workerReportSummary', 'sessionSummary', 'sessionReview', 'permissionPatterns', 'turnCapture', 'noteGists', 'journal'];
 
 /**

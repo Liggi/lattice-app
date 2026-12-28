@@ -1,4 +1,4 @@
-/* Answering one sentence, by Reply.tsx. At the foot of the paper, above its point, even halfway through a long letter. */
+/* Quoting one sentence, by Reply.tsx. At the foot of the paper, above its point, even halfway through a long letter. */
 .reply-here {
   display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin: 0 17px;
   border-top: 1px solid var(--color-line); height: 43px;
@@ -10,9 +10,9 @@
 .reply-here button:active { background: var(--color-surface-2); }
 .reply-here span { margin-right: auto; }
 .reply-here span { color: var(--color-fg-2); font-size: 13px; }
-/* Over the field: a hint about the last message, and a reply that was begun and left. */
+/* Over the row: a hint about the last message, and what was left in a draft the letter used to have. */
 .reply-over { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 42px; }
-.reply-resume { display: inline-flex; gap: 6px; align-items: center; height: 42px; margin-left: auto; padding: 0 8px; font-size: 14px; font-weight: 560; color: var(--color-accent); border-radius: 10px; }
+.reply-earlier { display: inline-flex; gap: 6px; align-items: center; height: 42px; margin-left: auto; padding: 0 8px; font-size: 14px; font-weight: 560; color: var(--color-accent); border-radius: 10px; }
 .reply-here svg { color: var(--color-accent); flex-shrink: 0; }
 .talk-list[data-choosing] .prose [tabindex] { cursor: pointer; touch-action: manipulation; }
 @media (hover: hover) {
@@ -21,17 +21,10 @@
 }
 ::highlight(letter-reply) { background-color: #ffd38c; color: #312330; }
 .talk[data-moon] ::highlight(letter-reply) { background-color: #92dce9; color: #13293d; }
-/* The quote has to be read over the picture. */
-.scene + .lattice-chat-footer .lattice-dock:has(.reply-quote) { --fill: rgb(19 20 35 / 90%); }
-/* What is being answered, in the reply box over the text. */
-.reply-quote {
-  margin-inline: 15px 8px; display: flex; gap: 8px; align-items: center; min-height: 44px;
-  color: #f4f0fa; border-bottom: 1px solid #edeaff29; font-weight: 460; font-size: 13px; line-height: 1.35;
-}
-.reply-quote > svg { flex: none; color: #98e8fa; }
-.reply-quote > span { flex: 1; max-height: 88px; overflow-y: auto; padding: 9px 0; overflow-wrap: anywhere; }
-.reply-quote button { min-width: 40px; min-height: 44px; display: grid; place-items: center; padding: 0 5px; color: #98e8fa; font-weight: 520; cursor: pointer; }
-@media (prefers-reduced-motion: no-preference) {
-  .reply-quote { animation: quote-in .19s ease-out; }
-  @keyframes quote-in { from { opacity: 0; transform: translateY(6px); } }
-}
+/* Who the draft goes to, over it in the reply box while there is one: an empty box has its placeholder before the editor. */
+.reply-to { display: none; align-items: center; gap: 6px; margin: 0 15px; padding-top: 12px; min-height: 38px; color: #8de8f8; font-size: 14px; font-weight: 540; line-height: 1.3; }
+.reply-to svg { flex: none; }
+.reply-to span { min-width: 0; overflow-wrap: anywhere; }
+.lattice-dock:not(:has([aria-hidden] + div > .cm-editor)) .reply-to { display: flex; }
+/* On a phone on its side the letter needs that room, and has their name beside it. */
+@media (max-height: 450px) { .lattice-dock:not(:has([aria-hidden] + div > .cm-editor)) .reply-to { display: none; } }

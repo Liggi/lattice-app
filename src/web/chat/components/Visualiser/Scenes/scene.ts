@@ -4,7 +4,7 @@ import type { Place } from '@/utils/project-places';
 import type { Land } from '../Elsewhere/kept-lands';
 
 /** Where a conversation can be shown as a picture. */
-export type World = 'harbour' | 'moon';
+export type World = 'harbour' | 'moon' | 'rome';
 /** Which of its drawings: the world, laid out for a phone or a wider page. */
 export interface Setting { world: World; phone: boolean; place?: Place }
 export type Crop = readonly [x: number, y: number, w: number, h: number];

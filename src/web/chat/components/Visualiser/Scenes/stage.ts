@@ -18,9 +18,11 @@ import { farOff } from '../Quayside/quay';
 import { wear } from '../Elsewhere/dress';
 import { dressOf } from '../Elsewhere/lands';
 import { nearStations } from '../Elsewhere/nook';
+import { isPack, mapOf } from '../Packs/pack';
+import { setPack } from '../Packs/stage';
 import type { Crop, Setting, View } from './scene';
 
-const layoutOf = ({ world, phone, place }: Setting): Layout => ({ moon: world === 'moon', phone, stations: place?.near ? nearStations(phone, place.near) : (world === 'moon' ? portStations : quayStations)(phone) });
+const layoutOf = ({ world, phone, place }: Setting): Layout => ({ moon: world === 'moon', phone, map: mapOf(world, phone), stations: mapOf(world, phone)?.spots ?? (place?.near ? nearStations(phone, place.near) : (world === 'moon' ? portStations : quayStations)(phone)) });
 
 /** The bubbles, over everything the light of either world has touched. */
 const glass = new Map<boolean, Studio>();
@@ -31,10 +33,10 @@ function glassFor(phone: boolean): Studio {
 }
 
 /** What a setting needs, in the order it is needed: the first picture takes one step, and moving may take more. A step that says so has to be taken again. */
-export const prepareSteps = ({ world, phone, place }: Setting): (() => boolean | void)[] => world === 'moon' ? [() => { portFor(phone, false, place); }] : steps(phone, false, place);
+export const prepareSteps = ({ world, phone, place }: Setting): (() => boolean | void)[] => isPack(world) ? [] : world === 'moon' ? [() => { portFor(phone, false, place); }] : steps(phone, false, place);
 
 /** The rest of what a land's places have in common, beyond what a still picture of one takes: where its water is. */
-export const finishLand = ({ world, phone, place }: Setting): void => { if (world !== 'moon') wear(dressOf(place), () => farOff(phone, true, place)); };
+export const finishLand = ({ world, phone, place }: Setting): void => { if (world !== 'moon' && !isPack(world)) wear(dressOf(place), () => farOff(phone, true, place)); };
 
 export interface Stage {
   size: { width: number; height: number };
@@ -48,6 +50,7 @@ export interface Stage {
 
 export function setStage(set: Omit<View, 'people' | 'crop' | 'landed' | 'news' | 'owed' | 'handwork' | 'machine' | 'keeps' | 'brings' | 'marked'>): Stage {
   const { world, phone, running, place } = set;
+  if (isPack(world)) return setPack(world, layoutOf(set));
   const layout = layoutOf(set);
   const over = glassFor(phone);
   const { w, h } = over.p;

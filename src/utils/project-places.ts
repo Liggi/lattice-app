@@ -13,7 +13,7 @@ export type Country = 'maple' | 'snow' | 'rain' | 'meadow' | 'lantern' | 'dawn';
 export type Dweller = 'fox' | 'owl' | 'whale' | 'tortoise' | 'octopus' | 'crane';
 /** Close to its face, the whole of it, or half way between, each from either side. All of them have its head in, so that nobody has to know it by its feathers. */
 export type View = 0 | 1 | 2 | 3 | 4 | 5;
-/** Who it is to look at, how the animal is seen behind them, and the place whose tools they work with. `alone` is somebody with no project, whose own animal is a small one. */
+/** Who it is to look at, how the animal is seen behind them, and the place whose tools they work with, which for a worker is the one it has in its project. `alone` is somebody with no project, whose own animal is a small one. */
 export interface Near { look: number; view: View; kit: number; alone?: boolean }
 
 /** What a conversation is given, and keeps. */
@@ -63,14 +63,13 @@ export function placeFor(others: readonly Given[], own?: number): Given {
   return { country, dweller, crew: own ?? longest(CREWS, (it) => since((place) => place.crew === it)) };
 }
 
-/** The places whose tools there is a bench for, and which of them goes with each look. No two workers have both the same bench and the same view of the animal. */
+/** The places whose tools somebody with no project may have. */
 const BENCHES = [1, 5, 9, 11, 7, 2] as const;
-const BENCH: Readonly<Record<(typeof PLACES)[number], (typeof BENCHES)[number]>> = { 1: 1, 5: 5, 9: 9, 3: 11, 7: 7, 12: 5, 4: 2, 8: 9, 11: 11, 2: 2, 6: 5, 10: 7 };
 
-/** A worker's own corner of its project's place. It goes only by who the worker is drawn as, which it keeps for as long as it is in the project. */
-export function workersPlace({ country, dweller, crew }: Given, look: number): Place {
-  const at = PLACES.findIndex((place) => place === look);
-  return { country, dweller, crew, near: { look, view: (at % 6) as View, kit: BENCH[PLACES[at]] } };
+/** A worker's own corner of its project's place. What it sees behind it goes by who it is drawn as, which it keeps for as long as it is in the project. What it works with is what it has in the project, at `place`, so that it is seen doing the same in both. */
+export function workersPlace({ country, dweller, crew }: Given, look: number, place: number): Place {
+  const at = PLACES.findIndex((each) => each === look);
+  return { country, dweller, crew, near: { look, view: (at % 6) as View, kit: place } };
 }
 /** The corner of somebody with no project. */
 export const ownPlace = (given: Given): Place => ({ ...given, near: { look: 0, view: 0, kit: BENCHES[given.crew % BENCHES.length], alone: true } });

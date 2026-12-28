@@ -141,6 +141,84 @@ describe('coming back', () => {
   });
 });
 
+describe('coming back for work they did, having kept nothing that bears on it', () => {
+  const STANDING = 'Local commits are fine. Do not push or deploy. Attach desktop and phone screenshots, run the unit tests, coordinate with whoever owns the server, and report the limits before activation.';
+  const TIDES = 'Draw the tide gauge beside the lighthouse', TIDES_BRIEF = 'The lighthouse needs a tide gauge that rises and falls with the harbour water.';
+  const AGAIN_TIDES = 'Repaint the lighthouse tide gauge for dusk', AGAIN_BRIEF = 'The tide gauge by the lighthouse is hard to see against the harbour water at dusk.';
+  const OTHERS = ['invoice export', 'calendar sync', 'photo rename', 'search ranking', 'login throttle', 'backup rotation', 'voice memo', 'recipe import', 'font fallback', 'map tiles'];
+  /** A worker as the route makes one, with its brief, its model and its task on record. */
+  async function sent(from: string, task: string, brief: string, { model = 'claude-opus-5-6', hidden = false, ...asked }: { model?: string; hidden?: boolean; somebodyNew?: boolean; like?: string } = {}) {
+    const { conversationId: id } = ConversationService.getInstance().createConversation({ workingDirectory: folder, provider: 'claude', providerSessionId: `p-${Math.random()}`, model, initialPrompt: `${brief}\n\n${STANDING}`, pickedUpFrom: from, archived: hidden });
+    await sessions.updateSessionInfo(id, { archived: hidden });
+    const work = { task, brief: `${brief}\n\n${STANDING}` }, arrival = whoComes(id, { ...work, ...asked }), brings = arrival && arrivesWith(id, arrival.characterId, arrival.because, work);
+    const db = DatabaseProvider.getInstance().getDb(), seq = (db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 FROM harness_events WHERE session_id = ?').pluck().get(from)) as number;
+    db.prepare(`INSERT INTO harness_events (session_id, seq, run_id, timestamp, type, data) VALUES (?, ?, 'run', ?, 'worker:started', ?)`).run(from, seq, Date.now(), JSON.stringify({ worker: id, task }));
+    says(id, work.brief);
+    if (brings) noteOffered(id, brings.shown);
+    return { id, who: personOf(id)!, arrival, brings: brings?.text ?? null };
+  }
+  let first: Awaited<ReturnType<typeof sent>>;
+  beforeEach(async () => {
+    const elsewhere = conversation({ coordinator: true });
+    // Enough other work to tell what every brief says from what few do.
+    for (const kind of ['Fix', 'Measure', 'Document', 'Simplify', 'Retire']) for (const about of OTHERS) await sent(elsewhere, `${kind} the ${about}`, `${kind} the ${about}, which some people find slow.`);
+    first = await sent(front, TIDES, TIDES_BRIEF);
+  });
+
+  it('has whoever did it come, and nobody else who only had the same standing instructions', async () => {
+    expect((await sent(front, AGAIN_TIDES, AGAIN_BRIEF)).who).not.toBe(first.who);
+    await putAway(first.id);
+    forgetRecentWork();
+    expect((await sent(front, 'Speed up the invoice export', 'The invoice export takes an hour.')).arrival).toBeNull();
+    const next = await sent(front, AGAIN_TIDES, AGAIN_BRIEF);
+    expect(next).toMatchObject({ who: first.who, brings: null, arrival: { because: [] } });
+    // There now, so the next of the same has somebody else.
+    expect((await sent(front, AGAIN_TIDES, AGAIN_BRIEF)).who).not.toBe(first.who);
+  });
+
+  it('leaves them be for another project, another model, a check, fresh eyes, or somebody asked for by name', async () => {
+    const { id: kept } = learns(first.id, 'finding', 'The kiosk printer jams on glossy card');
+    await putAway(first.id);
+    const newcomer = async (...args: Parameters<typeof sent>): Promise<void> => { const { arrival, who, id } = await sent(...args); expect(arrival).toBeNull(); expect(who).not.toBe(first.who); await putAway(id); };
+    await newcomer(conversation({ coordinator: true }), AGAIN_TIDES, AGAIN_BRIEF);
+    await newcomer(front, AGAIN_TIDES, AGAIN_BRIEF, { model: 'claude-opus-5-5' });
+    // Each newcomer to this project has now done it too, so these are kept from everybody by what they ask for.
+    await newcomer(front, AGAIN_TIDES, AGAIN_BRIEF, { hidden: true });
+    await newcomer(front, AGAIN_TIDES, AGAIN_BRIEF, { somebodyNew: true });
+    await newcomer(front, `${AGAIN_TIDES}, independently`, AGAIN_BRIEF);
+    await newcomer(front, AGAIN_TIDES, `Give a second opinion. ${AGAIN_BRIEF}`);
+    running.set(first.id, 'working');
+    await newcomer(front, AGAIN_TIDES, AGAIN_BRIEF, { like: kept });
+  });
+
+  it('gives them nothing they had kept, then or later, but for what they learn there', async () => {
+    const PRINTER = 'The kiosk printer jams on glossy card, so feed it matt card', { id: old } = learns(first.id, 'finding', PRINTER, { because: 'three jams in a row' });
+    await putAway(first.id);
+    const { id, who, brings } = await sent(front, AGAIN_TIDES, AGAIN_BRIEF);
+    expect(who).toBe(first.who);
+    expect(brings).toBeNull();
+    const ABOUT = 'The kiosk printer jams on glossy card again. Which card should we feed it?';
+    says(id, ABOUT);
+    expect(buildPracticeNote(id, ABOUT)).toBe('');
+    expect(recall(id)).toEqual({ items: [] });
+    expect(recall(id, old)).toBeNull();
+    expect(changeItem(id, old, { do: 'used' })).toBeNull();
+    expect(events(id, 'character:offered').concat(events(id, 'character:consulted'))).toEqual([]);
+    // Finding out the same again is theirs to keep, and doesn't hand them the first time.
+    const again = learns(id, 'finding', PRINTER);
+    expect(again).toMatchObject({ because: null, on: { conversationId: id } });
+    expect(again.id).not.toBe(old);
+    expect(recall(id)).toMatchObject({ items: [{ id: again.id }] });
+    expect(buildPracticeNote(id, ABOUT)).toBe('');
+    await putAway(id);
+    // Somebody who comes for what they kept still has all of it.
+    const noted = await sent(front, 'Find out why the kiosk printer jams on glossy card', 'It jams.');
+    expect(noted.who).toBe(first.who);
+    expect(noted.brings).toContain(`[${old}]`);
+    expect((recall(noted.id) as { items: unknown[] }).items).toHaveLength(2);
+  });
+});
+
 describe('later messages', () => {
   it('adds nothing when nothing moved, takes back what was forgotten without repeating it, and puts right what was corrected', async () => {
     const first = dispatch(front, 'Find out why the server restarts at night');

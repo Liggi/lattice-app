@@ -2,6 +2,8 @@ import { useLayoutEffect, useRef, useState, type JSX } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import type { JobProgress } from '@/services/sessions/job-progress';
 import { portrait } from '../Crew/portrait';
+import { wear } from '../Elsewhere/dress';
+import { useDress } from '../Packs/here';
 import { surface } from '../Quayside/paint';
 import { JobSheetRow } from '../../shared/JobSheets';
 import { active, key } from './station';
@@ -11,14 +13,14 @@ import './jobs.css';
 export interface Owner { title: string; look?: number }
 
 function Face({ look, moon }: { look: number; moon: boolean }): JSX.Element {
-  const canvas = useRef<HTMLCanvasElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null), dress = useDress();
   useLayoutEffect(() => {
     const pen = surface(32, 32);
-    pen.at(15, 19, false, () => portrait(pen, look, moon, { view: 'near', blink: false, loose: 0, gaze: 0, smile: true }));
+    pen.at(15, 19, false, () => wear(dress, () => portrait(pen, look, moon, { view: 'near', blink: false, loose: 0, gaze: 0, smile: true })));
     const on = canvas.current!.getContext('2d')!;
     on.clearRect(0, 0, 32, 32);
     on.drawImage(pen.canvas, 0, 0);
-  }, [look, moon]);
+  }, [look, moon, dress]);
   return <canvas ref={canvas} width={32} height={32} aria-hidden />;
 }
 

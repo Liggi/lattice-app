@@ -4,6 +4,7 @@
 import type { Coat, Figure } from '@/utils/cast'
 import type { Pen } from '../Quayside/paint'
 import type { Frame } from './acting'
+import { wearing } from '../Elsewhere/dress'
 import { CLOTH, rim, silver, SKIN, type Ramp } from './palette'
 
 interface Body {
@@ -91,6 +92,8 @@ function extras(b:Body,who:Figure,moon:boolean):void{
 
 /** Their body, from the shoulders to the hem. */
 export function clothing(p:Pen,who:Figure,f:Frame,moon:boolean):void{
+  const own=wearing()?.wardrobe
+  if(own){own.clothing(p,who,f);return}
   const {view}=f,b:Body={p,f,c:CLOTH[who.cloth],u:CLOTH[who.under],t:CLOTH[who.trim],w:who.build??0,g:(who.height??0),m:view==='side'?3:view==='near'?2:0,back:view==='away'}
   if(moon)MOON[who.coat](b)
   else HARBOUR[who.coat](b)
@@ -101,9 +104,11 @@ export function clothing(p:Pen,who:Figure,f:Frame,moon:boolean):void{
 const OVER_SHIRT:readonly Coat[]=['dungarees','apron','waistcoat','cape','poncho','shawl','sash']
 const SHORT:readonly Coat[]=['dungarees','dress','apron','sash','poncho']
 export function sleeves(who:Figure,moon:boolean):readonly [Ramp,Ramp]{
+  const own=wearing()?.wardrobe
+  if(own)return own.sleeves(who)
   const upper=CLOTH[OVER_SHIRT.includes(who.coat)?who.under:who.cloth]
   if(moon)return [upper,silver]
   return [upper,SHORT.includes(who.coat)&&who.build!==1?SKIN[who.skin]:upper]
 }
 /** What their legs are in, where it isn't the same dark cloth as everybody's. */
-export const legs=(who:Figure):Ramp|null=>who.coat==='dungarees'||who.coat==='jumpsuit'?CLOTH[who.cloth]:who.coat==='suit'?CLOTH[who.cloth]:null
+export const legs=(who:Figure):Ramp|null=>wearing()?.wardrobe?wearing()!.wardrobe!.legs?.(who)??null:who.coat==='dungarees'||who.coat==='jumpsuit'?CLOTH[who.cloth]:who.coat==='suit'?CLOTH[who.cloth]:null
