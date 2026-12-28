@@ -51,7 +51,8 @@
 /* Beside the button that opened them, the longest is whole on the narrowest phone only without its picture, and with the letter as wide as any. */
 @media (max-width: 365px) {
   .talk[data-tight] .quick[data-choices] svg { display: none; }
-  .talk[data-phase='voice'][data-tight][data-brief] { width: calc(100% - 32px); }
+  /* That wide before they open too, or their button would move from under the finger and leave one that sends beside it. */
+  .talk[data-phase='voice'][data-brief]:is([data-tight], :not([data-over])) { width: calc(100% - 32px); }
 }
 
 /* On shorter screens keep what is being answered in view. What the user had said returns when this is put away. */

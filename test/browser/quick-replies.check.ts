@@ -518,7 +518,9 @@ for (const world of worlds) test.describe(world, () => {
       await still();
       await page.keyboard.type('Could it start from the station?');
       await still();
-      for (const it of [box, to, talk.getByText('put the café stop at the end')]) {
+      // On the shortest, who it goes to gives its line to what is being answered until the keyboard goes.
+      if (width === 320) await expect(to).toHaveCount(0);
+      for (const it of [box, ...(width === 320 ? [] : [to]), talk.getByText('put the café stop at the end')]) {
         // The shortest has room for the end of it.
         await expect(it).toBeInViewport({ ratio: width === 390 ? 0.95 : 0.4 });
         const { y, height: high } = (await it.boundingBox())!;
@@ -540,6 +542,7 @@ for (const world of worlds) test.describe(world, () => {
       } else await box.blur();
       await keyboard(0);
       await still();
+      await expect(to).toBeInViewport({ ratio: 1 });
       if (width === 320) await press(quick);
       for (const name of ['Sounds good', 'What’s next?', 'Show me', 'Where are we?']) {
         await button(name).evaluate((it) => { it.scrollIntoView({ inline: 'center', block: 'nearest' }); });
