@@ -13,6 +13,8 @@ interface Room {
 const clamp = (value: number, low: number, high: number): number => Math.max(low, Math.min(value, high));
 /** The row of buttons at the letter's edge. */
 const TOOLS = 44;
+/** The highest a letter is, under them. */
+export const topOf = (tall: boolean, tools = TOOLS): number => (tall ? 13 : tools + 6);
 /** From the letter to whoever is speaking, for its point. */
 const AIR = 23;
 /** Shorter than these, as over a phone's keyboard, there is less round the words. */
@@ -145,7 +147,7 @@ export function useAnchor({ host, frame, scroller, phase, paper, box, still }: R
     const x = host.left - view.scrollLeft - it.offsetLeft, moving = camera.pan !== undefined && !camera.byHand;
     const above = voice ? y - host.height - AIR - height : y + AIR;
     // A taller letter comes to here exactly when they stand under it, and stays there when they are still on their way.
-    const highestTop = tall ? 13 : tools + 6;
+    const highestTop = topOf(tall, tools);
     const top = !voice || behind ? room - height - MARGIN : moving ? above : clamp(above, highestTop, Math.max(highestTop, room - height - 9));
     it.toggleAttribute('data-side-tools', voice && (tall || (!quick && height >= SIDE_TOOLS)));
     // The buttons are on the other side from whoever is speaking, and don't change over for a step or two.

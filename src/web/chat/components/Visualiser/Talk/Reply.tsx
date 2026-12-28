@@ -67,7 +67,7 @@ function markQuote({ id, quote, at }: Passage, list: HTMLElement, picked: boolea
   const words = list.querySelector<HTMLElement>(`[data-line="${CSS.escape(id)}"] .prose`), range = words && findQuoteRange(words, quote, at);
   if (!range) return () => {};
   if (CSS.highlights) CSS.highlights.set('letter-reply', new Highlight(range));
-  const from = list.scrollTop;
+  const from = list.scrollTop, atEnd = from > 0 && from + list.clientHeight >= list.scrollHeight - 2;
   let moved = !picked;
   const move = (): void => { moved = true; };
   align.current = () => {
@@ -85,7 +85,8 @@ function markQuote({ id, quote, at }: Passage, list: HTMLElement, picked: boolea
     list.removeEventListener('touchmove', move);
     list.removeEventListener('wheel', move);
     CSS.highlights?.delete('letter-reply');
-    if (!moved) list.scrollTop = from;
+    // The letter is shorter while something is quoted, and its end is further down.
+    if (!moved) list.scrollTop = atEnd ? list.scrollHeight : from;
   };
 }
 

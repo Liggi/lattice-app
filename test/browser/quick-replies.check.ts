@@ -356,7 +356,7 @@ for (const world of worlds) test.describe(world, () => {
     await expect(box).toHaveText(DRAFT);
   });
 
-  for (const [width, height] of [[320, 568], [390, 844], [844, 390]] as const) test(`pressing the same place again never sends, ${width} wide on a phone`, async ({ lattice, page, isMobile }, info) => {
+  for (const [width, height] of [[320, 568], [375, 667], [390, 844], [844, 390]] as const) test(`pressing the same place again never sends, ${width} wide on a phone`, async ({ lattice, page, isMobile }, info) => {
     test.setTimeout(150_000);
     const { talk, posted, press, pressAt, still, button, quick, go, box, shoot, say } = await begin(lattice, page, world, info);
     if (!isMobile) test.skip(width !== 320, 'The same on a desktop');

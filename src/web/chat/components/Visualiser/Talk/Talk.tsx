@@ -14,7 +14,7 @@ import { leaveTalk, leftAt, type LeftTalk } from '../../../navigation/visits';
 import { type Line, textOf } from '../../../project/said';
 import { markHeard, useHeard } from '../../../project/seen';
 import type { Exchange } from './exchange';
-import { type Phase, Post, LOW, MARGIN, roomFor, ROW, TIGHT, useAnchor, WIDE } from './Letter';
+import { type Phase, Post, LOW, MARGIN, roomFor, ROW, TIGHT, topOf, useAnchor, WIDE } from './Letter';
 import { ReplyBar, type LetterReply } from './Reply';
 import type { SendQuickReply } from './QuickReplies';
 import './talk.css';
@@ -364,6 +364,8 @@ function Words({ answers, quickReply, own, back: wentBack, onBack, sentWhileRead
   const ending = useRef('');
   /** The most the list may take up, as it was last laid out. */
   const most = useRef(0);
+  /** How tall the letter was with the quick replies closed, and where its foot stood in how much room when they opened. */
+  const closed = useRef(0), stood = useRef<{ foot: number; room: number } | null>(null);
   /** Everything it was laid out for but where the speaker was. */
   const laidFor = useRef('');
   const putAt = useCallback((): number | null => {
@@ -495,6 +497,8 @@ function Words({ answers, quickReply, own, back: wentBack, onBack, sentWhileRead
     box.current?.toggleAttribute('data-typing', typing);
     box.current?.toggleAttribute('data-over', over);
     if (choosing && rests.current && it.clientHeight > 0 && it.scrollTop + it.clientHeight >= it.scrollHeight - 10) to.current = 'end';
+    if (!choosing) stood.current = null;
+    else if (box.current && !box.current.hasAttribute('data-quick')) stood.current = { foot: box.current.offsetTop + closed.current, room };
     box.current?.toggleAttribute('data-quick', choosing);
     const compact = choosing && room < 590;
     box.current?.toggleAttribute('data-quick-compact', compact);
@@ -504,7 +508,9 @@ function Words({ answers, quickReply, own, back: wentBack, onBack, sentWhileRead
     // By the row alone, so that nothing opened in it moves the letter.
     const first = (typing && !over) || (voice && !asks && room < LOW && (frame.current?.clientWidth ?? 0) >= WIDE && (tall || own + ROW > beside));
     box.current?.toggleAttribute('data-words-first', first);
-    const space = first ? room - 3 * MARGIN : typing ? room - 2 * MARGIN : beside;
+    // The words give the quick replies their room and the foot stays where it was, however long the message: moved, one that sends could be where they were opened.
+    const fixed = choosing && box.current && stood.current?.room === room ? stood.current.foot - topOf(tall) - 6 - (box.current.offsetHeight - it.offsetHeight - (bar.current?.offsetHeight ?? 0)) : Infinity;
+    const space = Math.min(fixed, first ? room - 3 * MARGIN : typing ? room - 2 * MARGIN : beside);
     if (choosing) bar.current?.style.setProperty('--quick-room', Math.max(48, space - 110) + 'px');
     // Under one that has been read, both are whole when there is the room, and otherwise the later one comes first.
     if (waiting) waiting.style.maxHeight = `${voice ? Math.min(space * 0.47, 180) : Math.max(space - own - gap, phase === 'waiting' ? space : space * 0.6)}px`;
@@ -546,6 +552,7 @@ function Words({ answers, quickReply, own, back: wentBack, onBack, sentWhileRead
     // For a question written on it. Watching its own size as well would have the two answer each other.
     it.dispatchEvent(new Event('laidout'));
     place();
+    if (!choosing) closed.current = box.current?.offsetHeight ?? 0;
     align.current?.();
     look();
     lookOver();
