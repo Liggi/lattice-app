@@ -48,11 +48,9 @@
 .talk[data-tight] .quick :is(.quick-send, .quick-cancel) { grid-row: 2; }
 .talk[data-tight] .quick .quick-cancel { grid-column: 2; }
 
-/* Beside the button that opened them, the longest is whole on the narrowest phone only without its picture, and with the letter as wide as any. */
+/* Beside the button that opened them, the longest is whole on the narrowest phone only without its picture, and with the letter as wide as talk.css has it. */
 @media (max-width: 365px) {
   .talk[data-tight] .quick[data-choices] svg { display: none; }
-  /* That wide before they open too, or their button would move from under the finger and leave one that sends beside it. */
-  .talk[data-phase='voice'][data-brief] { width: calc(100% - 32px); }
 }
 
 /* On shorter screens keep what is being answered in view. What the user had said returns when this is put away. */

@@ -65,6 +65,8 @@
   --color-surface: #d0eded; --color-surface-2: #89c2db55; --color-line: #21599738; --color-line-2: #2159975c;
 }
 .talk[data-phase='voice'][data-brief] { width: min(calc(100% - 54px), 38rem); }
+/* As wide as any on the narrowest phones, for the quick replies to fit in their row. Before they open too, or their button would move from under the finger and leave one that sends beside it. */
+@media (max-width: 365px) { .talk[data-phase='voice'][data-brief] { width: calc(100% - 32px); } }
 .talk[data-phase='voice']::before, .talk[data-phase='voice']::after { content: ''; position: absolute; inset: 0; background: var(--rim); clip-path: var(--cut); pointer-events: none; }
 .talk[data-phase='voice']::after { inset: 3px; background: var(--lip); }
 .talk[data-phase='voice'] .talk-body {
