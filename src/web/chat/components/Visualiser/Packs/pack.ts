@@ -36,6 +36,8 @@ export interface PackMap {
   lights: readonly (readonly [x: number, y: number, radius: number, strength: number, colour?: string])[];
   /** The highest row to open on, as long as everybody is still clear of the reply box. */
   open?: number;
+  /** How far whoever has the telescope steps from it for anything else, where the harbour's way would put them over somebody. */
+  aside?: Point;
 }
 export type PackWorld = Exclude<World, 'harbour' | 'moon'>;
 export interface Pack {
@@ -47,7 +49,7 @@ export interface Pack {
 }
 
 /** As a map is written down. What it leaves out follows from the rest, as it does in the harbour. */
-interface Written extends Partial<Pick<PackMap, 'narrows' | 'blocks' | 'haunts' | 'counter' | 'drop' | 'lever' | 'lights' | 'open'>>, Pick<PackMap, 'spots' | 'floor' | 'machine'> {
+interface Written extends Partial<Pick<PackMap, 'narrows' | 'blocks' | 'haunts' | 'counter' | 'drop' | 'lever' | 'lights' | 'open' | 'aside'>>, Pick<PackMap, 'spots' | 'floor' | 'machine'> {
   props?: readonly { file: string; x: number; y: number; base: number; foot?: Prop['foot'] }[];
   arrive: { seat: Point; land: Point; meet: Point; host: Point };
   /** The way it comes, from out of sight to where it stops. */
@@ -60,7 +62,7 @@ function read(written: unknown, phone: boolean, haunts: readonly Haunt[] = []): 
   const steps = Math.max(1, Math.round(Math.hypot(land[0] - seat[0], land[1] - seat[1]) / PACE)), far: Point = [map.course[0][0] - seat[0], map.course[0][1] - seat[1]];
   return {
     narrows: map.narrows ?? [], blocks: map.blocks ?? [], haunts: map.haunts ?? haunts, lights: map.lights ?? [], open: map.open ?? (phone ? -30 : undefined),
-    spots: map.spots, floor: map.floor, machine: map.machine,
+    spots: map.spots, aside: map.aside, floor: map.floor, machine: map.machine,
     props: (map.props ?? []).map(({ file, ...prop }) => ({ name: file.replace(/^props\/|\.png$/g, ''), ...prop })),
     lever: map.lever ?? [map.machine[0] - 27, map.machine[1] + 1],
     counter: map.counter ?? (phone ? [[hx + 16, hy - 6], [hx - 17, hy + 13]] : [[hx - 27, hy - 5], [hx - 22, hy - 17]]),

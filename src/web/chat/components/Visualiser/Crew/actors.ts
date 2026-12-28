@@ -131,6 +131,7 @@ export function standing(person: Person, phone: boolean, moon: boolean, map?: Pa
   const tool = toolFor(person);
   // Clear of the easel, and of the telescope for anything but looking through it, so that what they hold shows.
   const aside = person.bearing === 'resting' || (person.bearing === 'waiting' && person.place === 5) || (person.place === 9 && tool !== 'telescope');
+  if (aside && person.place === 9 && map?.aside) return map.aside;
   if (aside) return OFF_DUTY[person.place]?.[size] ?? HERE;
   if (!moon && !map && phone && person.place === 6 && tool === 'lens') return BESIDE_NOTICES;
   return (tool && BEFORE[tool]?.[size]) ?? HERE;
