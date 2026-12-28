@@ -8,6 +8,7 @@
     "lattice-app": "dist/cli.js"
   },
   "files": [
+    "NOTICE",
     "dist/**/*",
     "data/banners/**/*",
     "data/fonts/**/*",
