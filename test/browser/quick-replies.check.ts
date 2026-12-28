@@ -202,6 +202,8 @@ for (const world of worlds) test.describe(world, () => {
     await expect(talk).toContainText('close early');
     await expect(button('Send “Go ahead”')).toHaveCount(0);
     expect(posted).toEqual([]);
+    // The letter stays where it is under the finger, so on a phone what came in is below, to be read first.
+    await talk.locator('.talk-list').evaluate((it) => { it.dispatchEvent(new Event('touchmove', { bubbles: true })); it.scrollTop = it.scrollHeight; });
     await page.waitForTimeout(550);
     await still();
     await press(go);
@@ -356,7 +358,7 @@ for (const world of worlds) test.describe(world, () => {
     await expect(box).toHaveText(DRAFT);
   });
 
-  for (const [width, height] of [[320, 568], [375, 667], [390, 844], [844, 390]] as const) test(`pressing the same place again never sends, ${width} wide on a phone`, async ({ lattice, page, isMobile }, info) => {
+  for (const [width, height] of [[320, 568], [360, 640], [375, 667], [390, 844], [844, 390]] as const) test(`pressing the same place again never sends, ${width} wide on a phone`, async ({ lattice, page, isMobile }, info) => {
     test.setTimeout(150_000);
     const { talk, posted, press, pressAt, still, button, quick, go, box, shoot, say } = await begin(lattice, page, world, info);
     if (!isMobile) test.skip(width !== 320, 'The same on a desktop');
@@ -368,7 +370,7 @@ for (const world of worlds) test.describe(world, () => {
     // With nothing in the reply box, with a draft there, and with that under a longer message.
     for (let i = 0; i < POINTS.length * 3; i++) {
       if (i === POINTS.length) { await box.fill(DRAFT); await box.blur(); }
-      if (i === POINTS.length * 2) await say(Array<string>(6).fill(PROPOSAL).join('\n\n'));
+      if (i === POINTS.length * 2) await say(Array.from({ length: 9 }, (_, n) => `Stop ${n + 1} is by the sea.`).join('\n\n'));
       await later();
       const at = await pointOn(quick, i % POINTS.length);
       await pressAt(at.x, at.y);
@@ -585,6 +587,8 @@ for (const world of worlds) test.describe(world, () => {
     await scrollTo(true);
     await still();
     await press(quick);
+    // The guard against a double tap is counted from when they are drawn.
+    await page.evaluate(() => new Promise((after) => { requestAnimationFrame(() => requestAnimationFrame(after)); }));
     await page.waitForTimeout(550);
     await press(go);
     await expect(button('Send “Go ahead”')).toBeInViewport({ ratio: 1 });

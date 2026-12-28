@@ -288,8 +288,8 @@ for (const [size, width, height, keys] of [['app', 390, 844, 336], ['safari', 39
     await expect(box(page)).toContainText('It stopped');
     await page.waitForTimeout(1500);
     await page.screenshot({ path: info.outputPath(`${size}-reply-after.png`) });
-    // As much of it is in sight as there was.
-    expect(await tall()).toBeGreaterThanOrEqual(before - 2);
+    // As much of it is in sight as there was, but for the line over the draft that says who it goes to.
+    expect(await tall()).toBeGreaterThanOrEqual(before - (await page.locator('.reply-to').boundingBox())!.height - 2);
   });
 }
 

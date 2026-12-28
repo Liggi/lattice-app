@@ -14,7 +14,7 @@ import { leaveTalk, leftAt, type LeftTalk } from '../../../navigation/visits';
 import { type Line, textOf } from '../../../project/said';
 import { markHeard, useHeard } from '../../../project/seen';
 import type { Exchange } from './exchange';
-import { type Phase, Post, LOW, MARGIN, roomFor, ROW, TIGHT, topOf, useAnchor, WIDE } from './Letter';
+import { CHOICES, type Phase, Post, LOW, MARGIN, OVER, roomFor, ROW, TIGHT, topOf, useAnchor, WIDE } from './Letter';
 import { ReplyBar, type LetterReply } from './Reply';
 import type { SendQuickReply } from './QuickReplies';
 import './talk.css';
@@ -88,6 +88,8 @@ function topIn(node: HTMLElement, root: HTMLElement | null): number {
   for (let it: HTMLElement | null = node; it && it !== root; it = it.offsetParent as HTMLElement | null) y += it.offsetTop;
   return y;
 }
+
+const TWO_LINES = 48;
 
 /** PhoneSwitcher holds the reply box over the keyboard with this while a reply is typed. */
 const overKeyboard = (scene: HTMLElement | null): boolean => !!scene?.parentElement?.querySelector<HTMLElement>(':scope > .lattice-chat-footer')?.style.getPropertyValue('--switch-keyboard');
@@ -366,6 +368,8 @@ function Words({ answers, quickReply, own, back: wentBack, onBack, sentWhileRead
   const most = useRef(0);
   /** How tall the letter was with the quick replies closed, and where its foot stood in how much room when they opened. */
   const closed = useRef(0), stood = useRef<{ foot: number; room: number } | null>(null);
+  /** Whether they opened in their row, once they are open. */
+  const inRow = useRef<boolean | null>(null);
   /** Everything it was laid out for but where the speaker was. */
   const laidFor = useRef('');
   const putAt = useCallback((): number | null => {
@@ -484,14 +488,19 @@ function Words({ answers, quickReply, own, back: wentBack, onBack, sentWhileRead
     const waiting = foot.current;
     // Before anything is measured: with less room there is less round the words.
     const clear = room - (voice && waiting ? waiting.offsetHeight + 12 : 0);
-    box.current?.toggleAttribute('data-tight', clear < TIGHT);
+    // Also where opening the quick replies under the words would leave fewer than two lines of them, as with a draft on a small phone: they are in their row until they are closed.
+    const over = !!answers?.over, opened = !!bar.current?.querySelector('[data-reply-choices]');
+    if (!opened) inRow.current = null;
+    else inRow.current ??= !!box.current && it.clientHeight + box.current.offsetTop - topOf(tall) - 6 - (over ? OVER : CHOICES) < TWO_LINES;
+    box.current?.toggleAttribute('data-tight', clear < TIGHT || !!inRow.current);
+    box.current?.toggleAttribute('data-in-row', clear >= TIGHT && !!inRow.current);
     box.current?.toggleAttribute('data-low', clear < LOW);
     const mark = it.querySelector<HTMLElement>('[data-first]')?.offsetTop ?? 0, card = it.querySelector<HTMLElement>('[data-ask]');
     const gap = !waiting || phase === 'waiting' ? 0 : voice ? 12 : BETWEEN;
     const own = phase === 'waiting' ? 0 : voice ? inside.current.offsetHeight - mark : tallOf(inside.current), sent = own + gap + tallOf(waiting?.firstElementChild);
     // While the quick replies are open, the end stays in sight if it was.
     // With less height than this they open in their own row, and take none.
-    const over = !!answers?.over, choosing = clear >= TIGHT && !!bar.current?.querySelector('[data-reply-choices]');
+    const choosing = clear >= TIGHT && opened && !inRow.current;
     // A message is being typed in the reply box over a phone's keyboard: what it answers has the room of whoever said it, and of the buttons, until the keyboard goes.
     const typing = voice && !asks && !waiting && !choosing && room < TIGHT && overKeyboard(frame.current);
     box.current?.toggleAttribute('data-typing', typing);
@@ -511,7 +520,6 @@ function Words({ answers, quickReply, own, back: wentBack, onBack, sentWhileRead
     // The words give the quick replies their room and the foot stays where it was, however long the message: moved, one that sends could be where they were opened.
     const fixed = choosing && box.current && stood.current?.room === room ? stood.current.foot - topOf(tall) - 6 - (box.current.offsetHeight - it.offsetHeight - (bar.current?.offsetHeight ?? 0)) : Infinity;
     const space = Math.min(fixed, first ? room - 3 * MARGIN : typing ? room - 2 * MARGIN : beside);
-    if (choosing) bar.current?.style.setProperty('--quick-room', Math.max(48, space - 110) + 'px');
     // Under one that has been read, both are whole when there is the room, and otherwise the later one comes first.
     if (waiting) waiting.style.maxHeight = `${voice ? Math.min(space * 0.47, 180) : Math.max(space - own - gap, phase === 'waiting' ? space : space * 0.6)}px`;
     most.current = phase === 'waiting' ? 0 : Math.max(32, space - (bar.current?.offsetHeight ?? 0) - (waiting ? tallOf(waiting) + gap : 0));

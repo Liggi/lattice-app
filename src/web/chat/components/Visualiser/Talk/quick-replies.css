@@ -13,7 +13,7 @@
 
 .quick {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: 44px 44px 48px; column-gap: 12px;
-  border-top: 1px solid var(--color-line); max-height: var(--quick-room); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; font-size: 14px;
+  border-top: 1px solid var(--color-line); font-size: 14px;
 }
 /* A little taller than the row it comes to lie on, as the letter's foot settles to within a pixel or two. */
 .quick .quick-go { grid-column: 1 / -1; height: 48px; justify-self: start; }
@@ -65,6 +65,9 @@
 .reply-below { display: flex; align-items: center; gap: 12px; }
 .letter-reply[data-over] .reply-choose { gap: 8px; height: auto; min-height: 40px; padding: 0 11px 0 8px; color: var(--color-fg-2); font-size: 15px; line-height: inherit; }
 .letter-reply[data-over] [role='status'] { color: var(--color-accent); font-size: 14px; }
+/* Close is as wide as what it takes the place of, so a second press there finds it and not a reply. */
+.letter-reply[data-over] .reply-choose > span { display: inline-grid; text-align: left; }
+.letter-reply[data-over] .reply-choose > span::after { content: 'Quick replies'; height: 0; visibility: hidden; }
 .talk:not([data-tight]) [data-over] .quick { grid-template-rows: none; grid-auto-rows: 44px; margin-bottom: 7px; padding-top: 3px; }
 .talk:not([data-tight]) [data-over] .quick button { gap: 8px; height: auto; padding: 0 8px; text-align: left; font-size: 15px; }
 .talk:not([data-tight]) [data-over] .quick :is(.quick-send, .quick-cancel) { text-align: center; }
@@ -79,11 +82,9 @@
   .letter-reply[data-over] .reply-choose:hover { color: var(--color-fg); }
 }
 @media (max-width: 420px) { .talk:not([data-tight]) [data-over] .quick { column-gap: 6px; } .talk:not([data-tight]) [data-over] .quick button { gap: 6px; font-size: 14px; } }
-/* With little height they are beside it, and Close is as wide as what it takes the place of: past it is one that sends. */
+/* With little height they are beside it. */
 .talk[data-tight] [data-over][data-reply-choices]:not([data-confirming]) { border: 0; align-items: center; }
 .talk[data-tight] [data-over] .reply-below { order: -1; }
-.talk[data-tight] [data-over] .reply-choose > span { display: inline-grid; text-align: left; }
-.talk[data-tight] [data-over] .reply-choose > span::after { content: 'Quick replies'; height: 0; visibility: hidden; }
 .talk[data-tight] [data-over] .quick[data-choices] { height: 40px; }
 .talk[data-tight] [data-over] .quick .quick-quote { margin: 0; }
 .talk[data-tight] [data-over] :is(.quick[data-choices] button, .quick-on) { height: 40px; }

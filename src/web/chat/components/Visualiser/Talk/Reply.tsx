@@ -7,6 +7,7 @@ import { createPortal, flushSync } from 'react-dom';
 import { Pencil, Reply } from 'lucide-react';
 import { earlierDraft, setQuote, useQuote, type Passage } from '../../../project/quoted';
 import { findQuoteRange, normalizeForMatch } from '../../../utils/annotation-range';
+import { useVisualViewport } from '../../../hooks/useVisualViewport';
 import { spendTap } from '../../../navigation/PhoneSwitcher';
 import type { StudyHint } from '@/types/study-hint';
 import type { ComposerRef } from '../../Composer';
@@ -28,6 +29,8 @@ const WORDS = '.talk-line[data-by=them]:not([data-card]) .prose';
 const BLOCKS = ':is(p, li, h1, h2, h3, h4, figcaption, td, th, pre code)';
 /** A message this short is quoted whole, without asking which of its sentences is meant. */
 const SHORT = 112;
+/** With less of the page than this over a phone's keyboard, saying who a draft is for left two lines of what it answers: 65 px of it with 293 px in sight, where four lines need 96. */
+const NAMED = 330;
 const SENT_MS = 2400;
 
 /** The one short thing in sight, when there is nothing to choose between. */
@@ -111,6 +114,7 @@ export function ReplyBar({ reply: { session, above, editor, over }, name, list, 
   const [picking, setPicking] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [, redraw] = useState(0);
+  const named = useVisualViewport().height >= NAMED;
   const quoted = useQuote(session), picked = useRef<Passage | null>(null);
   useLayoutEffect(() => {
     const left = sent === undefined ? 0 : sent + SENT_MS - performance.now();
@@ -162,7 +166,7 @@ export function ReplyBar({ reply: { session, above, editor, over }, name, list, 
   });
 
   /** Who the draft goes to. */
-  const to = above && !over && !quoted && createPortal(<div className="reply-to"><Reply size={18} aria-hidden /><span>Replying to {name}</span></div>, above);
+  const to = above && !over && !quoted && named && createPortal(<div className="reply-to"><Reply size={18} aria-hidden /><span>Replying to {name}</span></div>, above);
   if (picking) {
     return (
       <div className="reply-here" onMouseDown={(event) => event.preventDefault()}>

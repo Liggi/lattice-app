@@ -40,7 +40,7 @@
 .talk-outbox { width: min(calc(100% - 32px), 46rem); font-size: 15px; line-height: 1.5; user-select: text; -webkit-user-select: text; pointer-events: none; }
 .talk-outbox .talk-line { pointer-events: auto; }
 .talk-asked { max-width: min(calc(100% - 151px), calc(46rem - 119px)); font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; pointer-events: none; }
-.talk[data-back] ~ .talk-asked, .talk[data-tight] ~ .talk-asked { display: none; }
+.talk[data-back] ~ .talk-asked, .talk[data-tight]:not([data-in-row]) ~ .talk-asked { display: none; }
 /* Faded until it is read, as the messages above the reply box are in Chat. */
 .talk-line[data-waits] .talk-yours { opacity: .7; }
 .talk-undelivered { margin-top: 5px; color: #ffb4aa; font-size: 13px; line-height: 1.4; }

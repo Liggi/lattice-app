@@ -35,9 +35,9 @@ const PAN_MS = 305;
 const ROUND = 32;
 
 /** The quick replies, which open under their row: three more and a line (quick-replies.css). */
-const CHOICES = 137;
+export const CHOICES = 137;
 /** And where they open over a button: what is round them as well. */
-const OVER = 143;
+export const OVER = 143;
 
 /** What the question before Go ahead takes more than the row, on a short screen. */
 const ASKS = 36;
@@ -104,7 +104,8 @@ export function useAnchor({ host, frame, scroller, phase, paper, box, still }: R
     const tools = room < LOW || tall || it.hasAttribute('data-typing') ? 0 : TOOLS;
     const row = voice && it.querySelector('.letter-reply') !== null, replies = row && room >= TIGHT;
     // With less height only the question before Go ahead is more than the row. Where there isn't the room for that either, the words give it.
-    const spare = !row ? 0 : replies ? (quick ? 0 : over ? OVER : CHOICES) : it.querySelector('[data-confirming]') ? 0 : ASKS;
+    const asks = it.hasAttribute('data-tight') && it.querySelector('[data-confirming]') ? ASKS : 0;
+    const spare = !row ? 0 : replies ? (quick ? 0 : (over ? OVER : CHOICES) - asks) : ASKS - asks;
     // With room kept for the choices from the start, the letter's foot stays where it is when they open.
     const highest = Math.ceil(host.height + 6 + (voice ? height + spare + AIR + tools + 6 : 0));
     // Where the words come first, whoever says them is under the letter whole, or behind it whole: never a body without a head.
