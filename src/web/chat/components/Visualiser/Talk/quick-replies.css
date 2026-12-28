@@ -52,7 +52,7 @@
 @media (max-width: 365px) {
   .talk[data-tight] .quick[data-choices] svg { display: none; }
   /* That wide before they open too, or their button would move from under the finger and leave one that sends beside it. */
-  .talk[data-phase='voice'][data-brief]:is([data-tight], :not([data-over])) { width: calc(100% - 32px); }
+  .talk[data-phase='voice'][data-brief] { width: calc(100% - 32px); }
 }
 
 /* On shorter screens keep what is being answered in view. What the user had said returns when this is put away. */
@@ -95,7 +95,8 @@
   .talk[data-tight] [data-over] .quick[data-choices] svg { display: none; }
 }
 @media (max-width: 365px) {
-  .talk[data-tight] [data-over] .reply-choose { padding: 0 6px 0 4px; font-size: 14px; }
-  .talk[data-tight] [data-over] .reply-choose > svg { display: none; }
+  /* With more height too: they can open in their row there, and a button that got narrower would leave one that sends at its end. */
+  .letter-reply[data-over] .reply-choose { padding: 0 6px 0 4px; font-size: 14px; }
+  .letter-reply[data-over] .reply-choose > svg { display: none; }
   .talk[data-tight] [data-over] .quick[data-choices] { margin-left: 0; }
 }

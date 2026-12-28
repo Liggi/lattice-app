@@ -54,6 +54,8 @@ export function QuickReplies({ name, quick, layout, onQuote, over, sent, childre
   /** Where they were swiped to, on a short screen. Go ahead is back under the finger that cancels it. */
   const swiped = useRef(0), strip = useRef<HTMLDivElement>(null);
   const [atEnd, setAtEnd] = useState(false);
+  /** Where the button was when it opened them. */
+  const from = useRef<DOMRect | null>(null);
   const close = (): void => { setOpen(false); setConfirms(null); setAtEnd(false); swiped.current = 0; };
 
   // Before paint. Watching the size of this instead, the letter would change the width of what it watches.
@@ -93,11 +95,19 @@ export function QuickReplies({ name, quick, layout, onQuote, over, sent, childre
   };
 
   const leave = (then: () => void) => (event: MouseEvent): void => { spendTap(event); close(); then(); };
+  /** The layout keeps those that send away from where they were opened. Where it is a little out, or a phone gives a tap beside one to it, a second press there closes them as the button does. */
+  const answer = (reply: QuickReply) => (event: MouseEvent): void => {
+    const { detail, clientX: x, clientY: y } = event, was = from.current;
+    // From a keyboard it has no place.
+    const again = detail > 0 && was && x >= was.left && x <= was.right && y >= was.top && y <= was.bottom;
+    leave(() => { if (!again) quick!.send(reply, quick!.message); })(event);
+  };
   /** One that can't be pressed yet still takes the press: a phone gives a tap on something that doesn't to the nearest button, which sends. */
   const unless = (off: boolean, then: (event: MouseEvent) => void) => ({ 'aria-disabled': off || undefined, onClick: off ? undefined : then });
   const press = (event: MouseEvent): void => {
     spendTap(event);
     if (open) { close(); return; }
+    from.current = event.currentTarget.getBoundingClientRect();
     // Puts a phone's keyboard away, whose room they need.
     (document.activeElement as HTMLElement | null)?.blur();
     setOpen(true);
@@ -120,7 +130,7 @@ export function QuickReplies({ name, quick, layout, onQuote, over, sent, childre
     >
       {quick && SENDS.map(([reply, about]) => {
         const Icon = REPLY_ICONS[reply];
-        return <button key={reply} type="button" title={about && !quick.seen ? 'Go to the latest message first' : undefined} {...unless(!quick.free || (about && !quick.seen), leave(() => quick.send(reply, quick.message)))}><Icon size={16} aria-hidden />{reply}</button>;
+        return <button key={reply} type="button" title={about && !quick.seen ? 'Go to the latest message first' : undefined} {...unless(!quick.free || (about && !quick.seen), answer(reply))}><Icon size={16} aria-hidden />{reply}</button>;
       })}
       {over && cite('Quote a sentence')}
       {/* Not before what it proposes has been read to its end. */}
