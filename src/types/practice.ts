@@ -6,7 +6,7 @@
  */
 import type { ItemKind, ItemState } from './character.js';
 
-/** Somebody familiar took this new session. `because` is what made them suit it. */
+/** Somebody familiar took this new session. `because` is what they had kept that made them suit it, and is empty when it was only work they had done. */
 export const CHARACTER_RETURNED_EVENT = 'character:returned';
 export interface CharacterReturnedData { characterId: string; because: string[] }
 

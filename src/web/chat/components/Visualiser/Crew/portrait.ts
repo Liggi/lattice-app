@@ -1,7 +1,8 @@
 // Portraits of the crew. All directions are local to the
 // actor. The shadow side of a face takes its colour from the evening.
 import { surface, type Pen } from '../Quayside/paint'
-import { figureOf } from '@/utils/cast'
+import { figureOf, firstAs } from '@/utils/cast'
+import { wearing } from '../Elsewhere/dress'
 import { behindFace, onFace, overFace } from './folk'
 import { CLOTH, HAIR, rim, silver, SKIN, type Ramp } from './palette'
 export { rim, silver }
@@ -372,7 +373,9 @@ export function portrait(p:Pen,id:number,moon:boolean,look:Look):void{
     visage(p,id,look,moon)
     fringe(p,id,look.view)
   }
-  if(moon)shell(p,id,look)
+  const wardrobe=wearing()?.wardrobe
+  if(wardrobe)wardrobe.headwear?.(p,firstAs(id),look)
+  else if(moon)shell(p,id,look)
   else headwear(p,id,look)
 }
 

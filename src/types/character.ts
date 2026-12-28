@@ -184,7 +184,15 @@ export type LeadsBy = (typeof LEADS_BY)[number];
  */
 export const LEADERS: readonly Trait[] = ['resourceful', 'collaborative', 'inquisitive', 'illustrative', 'hands-on', ...LEADS_BY];
 
-export interface TraitDetail { id: string; trait: Trait; because: string; since: number; sources: ItemSource[] }
+export interface TraitDetail {
+  id: string;
+  trait: Trait;
+  because: string;
+  since: number;
+  sources: ItemSource[];
+  /** The `JournalEntry` written of one of the times it counts, where the entry's own words show it. Absent when there is none, which is most of the time. */
+  example?: string;
+}
 
 /** What the scenes need of each person, served for everybody in the project with `GET /conv/:id/workers`. */
 export interface PersonBrief {
@@ -202,7 +210,7 @@ export interface PersonBrief {
   /**
    * What they keep choosing to do, in this project: three at most, the same as
    * `CharacterBook.journal` has. Absent until their work here has been read,
-   * when `knownFor` stands. Empty when it was read and nothing kept happening.
+   * and empty when it was and nothing kept happening: `knownFor` stands in both.
    */
   habits?: Pick<JournalHabit, 'word' | 'mark'>[];
   /** Those of `knownFor` that are in `FIRST_TRAITS`, for a page that can draw no others. */
@@ -217,6 +225,8 @@ export interface PersonBrief {
     sameSession: boolean;
     /** They have worked with whoever leads this project before, here or elsewhere. */
     together: boolean;
+    /** Back for work they had done, and with none of what they had kept (`cameWithNothing` in people.ts). */
+    withNothing?: boolean;
   } | null;
   /** The last thing they opened or applied, of what may be read from here. Never what was only on offer. */
   used: { kind: BelongingKind; at: number; state: ItemState } | null;

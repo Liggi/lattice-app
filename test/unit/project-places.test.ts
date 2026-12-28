@@ -49,7 +49,7 @@ describe('placeFor', () => {
 
 describe('workersPlace', () => {
   it('is a corner of the project’s place that no other worker in it has', () => {
-    const project = inTurn(1)[0], corners = PLACES.map((look) => workersPlace(project, look));
+    const project = inTurn(1)[0], corners = PLACES.map((look) => workersPlace(project, look, look));
     for (const corner of corners) expect(corner).toMatchObject(project);
     expect(new Set(corners.map(({ near }) => `${near!.view} ${near!.kit}`)).size).toBe(PLACES.length);
   });
@@ -105,7 +105,7 @@ describe('placesOf', () => {
     const opened = placeOf(workers[1]);
     const cards = readWorkerStates(project).map((state) => ({ ...state, archived: false })) as unknown as Parameters<typeof placeInScenes>[1];
     const there = placeInScenes(project, cards);
-    for (const worker of workers) expect(placeOf(worker)).toEqual(workersPlace(placeOf(project), there.get(worker)!.look));
+    for (const worker of workers) expect(placeOf(worker)).toEqual(workersPlace(placeOf(project), there.get(worker)!.look, there.get(worker)!.place));
     expect(placeOf(workers[1])).toEqual(opened);
     expect(new Set(workers.map((worker) => placeOf(worker).near!.look)).size).toBe(3);
   });

@@ -11,28 +11,29 @@ import { createLogger } from '../infrastructure/logger.js';
 import { experienceOf, PAGE } from './experience.js';
 import { forgetEntry, habitsOf, isJournalId, journalOf, restoreEntry } from './journal.js';
 import { asParams, forgetItem, itemsFor, MAY_READ, restoreItem, stateOf, sweep, THEIRS, viewerOf, type Forgotten, type ItemRow, type Viewer } from './knowledge.js';
-import { peopleIn, settleLook, sittingsOf, type Person } from './people.js';
+import { passingLook, peopleIn, settleLook, sittingsOf, type Person } from './people.js';
 import { placesOf } from './project-places.js';
 import { drawn, shownMessages } from './shown-messages.js';
 import { catchUp, settle, traitDetails, traitsOf } from './ways-of-working.js';
-import { lookOf } from './worker-stations.js';
+import { stationOf } from './worker-stations.js';
 
 const logger = createLogger('CharacterBook');
 const db = (): Database.Database => DatabaseProvider.getInstance().getDb();
 const list = (values: readonly unknown[]): string => JSON.stringify(values);
 
-/** Who they look like. Settled by where they are first drawn. */
-function lookIn(person: Person, conversationId: string, viewer: Viewer): Pick<PersonBrief, 'look' | 'figure'> {
+/** Who they look like. Settled by where they are first drawn, which a page about them isn't. */
+function lookIn(person: Person, conversationId: string, viewer: Viewer, drawn: boolean): Pick<PersonBrief, 'look' | 'figure'> {
   if (person.look !== null) return { look: person.look, figure: person.figure ?? undefined };
-  const place = placesOf([viewer.project]).get(viewer.project), who = conversationId === viewer.project ? 0 : lookOf(viewer.project, conversationId, true) ?? 0;
+  if (!drawn) return { look: passingLook(person.characterId) };
+  const place = placesOf([viewer.project]).get(viewer.project), who = conversationId === viewer.project ? 0 : stationOf(viewer.project, conversationId, true)?.look ?? 0;
   const { look, figure } = settleLook(person.characterId, viewer.project, place ? personIn(place, who) : who);
   return { look, figure: figure ?? undefined };
 }
 
 const isFirst = (trait: Trait): trait is PersonBrief['traits'][number] => (FIRST_TRAITS as readonly Trait[]).includes(trait);
 
-interface Sitting { id: string; character: string; away: number | null; reopened: string | null; archived: number }
-function briefs(conversationIds: readonly string[], viewer: Viewer): Map<string, PersonBrief> {
+interface Sitting { id: string; character: string; away: number | null; because: string | null; reopened: string | null; archived: number }
+function briefs(conversationIds: readonly string[], viewer: Viewer, inScene: boolean): Map<string, PersonBrief> {
   const people = peopleIn(conversationIds), ids = [...new Set([...people.values()].map(({ characterId }) => characterId))];
   const traits = traitsOf(ids), habits = habitsOf(ids, viewer), belongings = new Map<string, Set<BelongingKind>>(), used = new Map<string, ItemRow>();
   // SQLite gives the rest of a row with its MAX.
@@ -40,7 +41,7 @@ function briefs(conversationIds: readonly string[], viewer: Viewer): Map<string,
     belongings.set(row.character_id, (belongings.get(row.character_id) ?? new Set()).add(BELONGING_FOR[row.kind]));
     if (row.used_at !== null && row.used_at > (used.get(row.character_id)?.used_at ?? 0)) used.set(row.character_id, row);
   }
-  const sittings = new Map((db().prepare(`SELECT s.conversation_id AS id, s.character_id AS character, s.away_since AS away, i.unarchived_at AS reopened, i.archived FROM character_sittings s LEFT JOIN sessions i ON i.session_id = s.conversation_id WHERE s.conversation_id IN (SELECT value FROM json_each(?))`).all(list(conversationIds)) as Sitting[]).map((each) => [each.id, each]));
+  const sittings = new Map((db().prepare(`SELECT s.conversation_id AS id, s.character_id AS character, s.away_since AS away, s.because, i.unarchived_at AS reopened, i.archived FROM character_sittings s LEFT JOIN sessions i ON i.session_id = s.conversation_id WHERE s.conversation_id IN (SELECT value FROM json_each(?))`).all(list(conversationIds)) as Sitting[]).map((each) => [each.id, each]));
   const lead = peopleIn([viewer.project]).get(viewer.project)?.characterId;
   const together = db().prepare('SELECT 1 FROM character_sittings mine JOIN conversations c ON c.conversation_id = mine.conversation_id JOIN character_sittings theirs ON theirs.conversation_id = c.picked_up_from WHERE mine.character_id = ? AND mine.conversation_id != ? AND theirs.character_id = ? LIMIT 1');
   return new Map([...people].map(([id, person]) => {
@@ -49,7 +50,7 @@ function briefs(conversationIds: readonly string[], viewer: Viewer): Map<string,
     return [id, {
       characterId: person.characterId,
       name: person.name,
-      ...lookIn(person, id, viewer),
+      ...lookIn(person, id, viewer, inScene),
       habit: person.habit,
       belongings: BELONGINGS.filter((kind) => belongings.get(person.characterId)?.has(kind)).map((kind) => ({ id: `b:${kind}`, kind })),
       knownFor: traits.get(person.characterId) ?? [],
@@ -57,7 +58,7 @@ function briefs(conversationIds: readonly string[], viewer: Viewer): Map<string,
       traits: (traits.get(person.characterId) ?? []).filter(isFirst),
       // Put away and picked up again is the same session, which was with the same people.
       returned: reopened ? { since: reopened, sameSession: true, together: id !== viewer.project }
-        : sitting?.away ? { since: sitting.away, sameSession: false, together: known } : null,
+        : sitting?.away ? { since: sitting.away, sameSession: false, together: known, ...(sitting.because === '[]' && { withNothing: true }) } : null,
       used: last ? { kind: BELONGING_FOR[last.kind], at: last.used_at!, state: stateOf(last, viewer) } : null,
     }];
   }));
@@ -71,7 +72,7 @@ export function peopleHere(conversationId: string, workers: readonly string[]): 
     if (!viewer) return {};
     const here = [...new Set([conversationId, viewer.project, ...workers])];
     catchUp(here);
-    return Object.fromEntries(briefs(here, viewer));
+    return Object.fromEntries(briefs(here, viewer, true));
   } catch (err) {
     logger.warn('Could not work out who is here', { conversationId, error: err instanceof Error ? err.message : String(err) });
     return {};
@@ -86,11 +87,11 @@ export function bookOf(characterId: string, viewerId: string): CharacterBook | n
   const { sitting, experience } = experienceOf(characterId, viewer), learned = learnedBy(characterId, viewerId)!, all = sittingsOf(characterId);
   if (!sitting && learned.total === 0) return null;
   catchUp(all);
-  const shown = shownMessages(), details = traitDetails(characterId, viewer.project).map((detail) => ({ ...detail, sources: drawn(detail.sources, shown) }));
+  const journal = journalOf(characterId, viewer), shown = shownMessages(), details = traitDetails(characterId, viewer.project, journal?.entries).map((detail) => ({ ...detail, sources: drawn(detail.sources, shown) }));
   return {
-    ...briefs([sitting ?? all[0]], viewer).values().next().value as PersonBrief,
+    ...briefs([sitting ?? all[0]], viewer, false).values().next().value as PersonBrief,
     metAt: db().prepare('SELECT met_at FROM character_people WHERE character_id = ?').pluck().get(characterId) as number,
-    journal: journalOf(characterId, viewer),
+    journal,
     knownForDetails: details,
     traitDetails: details.filter(({ trait }) => isFirst(trait)),
     experience,

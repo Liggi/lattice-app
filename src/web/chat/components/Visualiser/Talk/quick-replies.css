@@ -1,79 +1,100 @@
-/* The field at the foot of the letter, and what opens over it. Pressing the same place again must never send, however
-   long after. Where there is little sky the letter moves down as it opens, by up to a row: so the row over the field is
-   the one that sends nothing. After Go ahead, what sends is on its left, and Cancel is where it was. */
-.letter-reply { margin: 0 14px; padding: 2px 0 11px; }
-.reply-field {
-  cursor: text; touch-action: manipulation; display: flex; align-items: flex-end; position: relative; border-radius: 10px;
-  background: var(--color-bg); box-shadow: inset 0 0 0 1px var(--color-line-2);
-}
-.reply-field:focus-within { box-shadow: inset 0 0 0 2px var(--color-accent); }
-.reply-field textarea {
-  flex: 1; min-width: 0; min-height: 44px; max-height: 110px; padding: 11px 4px 11px 13px; resize: none;
-  background: transparent; color: var(--color-fg); font-size: 16px; line-height: 22px; outline: none; cursor: text; touch-action: manipulation;
-  scrollbar-width: thin; user-select: text; -webkit-user-select: text;
-}
-.reply-field textarea::placeholder { color: var(--color-fg-2); opacity: 1; }
-.reply-field [role='status'] { align-self: center; color: var(--color-accent); font-size: 14px; font-weight: 560; }
-.reply-field button { flex: none; display: grid; place-items: center; width: 44px; height: 44px; color: var(--color-accent); touch-action: manipulation; }
-.reply-field button svg { box-sizing: content-box; padding: 6px; border-radius: 8px; background: var(--color-accent); color: white; }
-.reply-field button:disabled { pointer-events: none; }
-.reply-field button:disabled svg { background: transparent; color: var(--color-fg-3); }
-.reply-field button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -4px; border-radius: 12px; }
+/* The row at the foot of the letter, and what opens under it. Pressing the same place again must never send, however
+   long after. The letter's foot stays where it is as they open, so where the row was is the row that sends nothing:
+   Go ahead, and after it Cancel. */
+.letter-reply { margin: 0 14px; padding-bottom: 3px; user-select: none; -webkit-user-select: none; }
+.quick-row-foot { display: flex; align-items: center; justify-content: space-between; height: 45px; border-top: 1px solid var(--color-line); font-size: 14px; }
+.letter-reply button { display: flex; align-items: center; gap: 7px; height: 44px; border-radius: 9px; white-space: nowrap; font-weight: 560; line-height: 1.24; color: var(--color-accent); touch-action: manipulation; }
+.letter-reply button[aria-disabled] { color: var(--color-fg-3); opacity: .55; cursor: default; }
+.letter-reply button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+.letter-reply svg { flex: none; }
+.letter-reply [role='status'] { color: var(--color-fg-2); font-weight: 560; }
+.letter-reply .quick-quote { margin-left: auto; color: var(--color-fg-2); }
+.quick-row-foot [role='status'] ~ .quick-quote { margin-left: 0; }
 
 .quick {
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 44px; column-gap: 12px;
-  margin-bottom: 7px; padding-top: 3px; border-top: 1px solid var(--color-line);
-  max-height: var(--quick-room); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
-  user-select: none; -webkit-user-select: none;
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: 44px 44px 48px; column-gap: 12px;
+  border-top: 1px solid var(--color-line); font-size: 14px;
 }
-.quick button {
-  display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 9px; text-align: left; white-space: nowrap;
-  color: var(--color-accent); font-size: 15px; font-weight: 560; line-height: 1.24; touch-action: manipulation;
-}
-.quick button:active { background: var(--color-surface-2); }
-.quick button:disabled { color: var(--color-fg-3); opacity: .55; pointer-events: none; }
-.quick button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
-.quick svg { flex: none; }
-.quick .quick-quote { grid-column: 1; color: var(--color-fg-2); }
-.quick .quick-go > :last-child { margin-left: -4px; }
-.quick p { grid-area: 1/1/3/-1; padding-top: 6px; align-self: center; font-size: 16px; font-weight: 550; text-align: center; text-wrap: balance; }
-.quick :is(.quick-send, .quick-cancel) { grid-row: 3; justify-content: center; text-align: center; }
+/* A little taller than the row it comes to lie on, as the letter's foot settles to within a pixel or two. */
+.quick .quick-go { grid-column: 1 / -1; height: 48px; justify-self: start; }
+.quick p { grid-area: 1/1/3/-1; align-self: center; font-size: 16px; font-weight: 550; text-align: center; text-wrap: balance; }
+.quick :is(.quick-send, .quick-cancel) { grid-row: 3; justify-content: center; }
 .quick:not([data-choices]) { padding-bottom: 5px; }
+.letter-reply .quick-on { display: none; }
 .quick .quick-cancel { color: var(--color-fg-2); box-shadow: inset 0 0 0 1px var(--color-line-2); }
 .quick .quick-send { color: white; background: var(--color-accent); }
-.quick-send > span > span { white-space: nowrap; }
-.quick .quick-send:active { background: var(--color-accent); filter: brightness(.9); }
+.letter-reply button:not([aria-disabled]):active { opacity: .7; }
 @media (hover: hover) {
-  .quick button:hover { background: var(--color-surface-2); }
-  .quick .quick-send:hover { background: var(--color-accent); filter: brightness(1.12); }
+  .letter-reply button:not([aria-disabled]):hover { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; }
+  .quick :is(.quick-send, .quick-cancel):hover { text-decoration: none; filter: brightness(1.12); }
 }
-@media (max-width: 420px) {
-  .quick { column-gap: 6px; }
-  .quick button { gap: 6px; font-size: 14px; }
-}
-@media (max-width: 365px) {
-  .letter-reply { margin-inline: 11px; }
-  .quick button { padding-inline: 5px; }
-  /* On one line it runs into Go ahead. */
-  .quick .quick-quote { white-space: normal; }
-}
+@media (max-width: 365px) { .letter-reply { margin-inline: 11px; } .quick { column-gap: 6px; } }
 
-/* Over a phone's keyboard, which PhoneSwitcher measures. There isn't the room for the reply box as well, and it is back
-   once this is put away. Not before there is a keyboard: with that room the letter would move down, and leave one of the
-   choices under the finger that opened it. */
-.scene:has([data-reply-choices]) + .lattice-chat-footer[style*='--switch-keyboard'] [data-composer-box] > * { display: none; }
-/* What is being answered matters more than the choices once something else is being said. */
-.scene:has(+ .lattice-chat-footer[style*='--switch-keyboard']) [data-typed] .quick[data-choices] { display: none; }
-/* Otherwise they are one row to swipe, so that a short message is all still there. */
-.scene:has(+ .lattice-chat-footer[style*='--switch-keyboard']) .letter-reply:not([data-typed]) .quick[data-choices] { display: flex; overflow: auto hidden; scrollbar-width: none; min-height: 47px; }
-.scene:has(+ .lattice-chat-footer[style*='--switch-keyboard']) .letter-reply:not([data-typed]) .quick[data-choices] button { flex: none; height: 44px; }
+/* With little height, as on a small phone or one on its side, they are in the row itself, to swipe, so that nothing moves
+   and the message is all still there. Go ahead is at their end on the right, and so is Cancel. */
+.talk[data-tight] .letter-reply[data-reply-choices]:not([data-confirming]) { display: flex; border-top: 1px solid var(--color-line); }
+.talk[data-tight] [data-reply-choices] :is(.quick-row-foot, .reply-below) { flex: none; border: 0; }
+.talk[data-tight] [data-reply-choices] .quick-row-foot .quick-quote, .talk[data-tight] [data-confirming] :is(.quick-row-foot, .reply-below) { display: none; }
+.talk[data-tight] .quick[data-choices] { flex: 1; min-width: 0; display: flex; gap: 11px; margin-left: 6px; padding-left: 7px; border: 0; border-left: 1px solid var(--color-line); height: 45px; overflow: auto hidden; scrollbar-width: none; -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 18px), #0004); mask-image: linear-gradient(90deg, #000 calc(100% - 18px), #0004); }
+/* The last of them is clear of the arrow, which a phone could give its tap to. */
+.talk[data-tight] .quick[data-choices] { scroll-padding-right: 12px; }
+.talk[data-tight] .quick[data-choices]::after { content: ''; flex: none; width: 1px; }
+.talk[data-tight] .quick[data-end] { -webkit-mask-image: none; mask-image: none; }
+.talk[data-tight] .letter-reply .quick-on { display: grid; place-items: center; flex: none; width: 36px; margin-right: -8px; border-left: 1px solid var(--color-line); border-radius: 0; }
+.talk[data-tight] .quick[data-choices] button { flex: none; height: 44px; }
+.talk[data-tight] [data-reply-choices] button { gap: 5px; }
+.talk[data-tight] .quick:not([data-choices]) { grid-template-rows: 32px 44px; }
+.talk[data-tight] .quick p { grid-area: 1/1/2/-1; font-size: 15px; }
+.talk[data-tight] .quick :is(.quick-send, .quick-cancel) { grid-row: 2; }
+.talk[data-tight] .quick .quick-cancel { grid-column: 2; }
+
+/* Beside the button that opened them, the longest is whole on the narrowest phone only without its picture, and with the letter as wide as talk.css has it. */
+@media (max-width: 365px) {
+  .talk[data-tight] .quick[data-choices] svg { display: none; }
+}
 
 /* On shorter screens keep what is being answered in view. What the user had said returns when this is put away. */
 .talk[data-quick-compact] ~ .talk-asked { display: none; }
 .talk[data-quick-compact][data-phase='voice'] .talk-inside { padding-bottom: 5px; }
 .talk[data-quick-compact][data-phase='voice'] .talk-line[data-by='them']:last-child { padding-top: 9px; }
 .talk[data-quick-compact][data-phase='voice'] .talk-line .prose.text-sm { font-size: 15.5px; line-height: 1.4; }
-/* At this height the field has the name already, and the tools fit beside the speaker. */
-.scene .talk[data-quick][data-tight] .talk-who { display: none; }
-.talk[data-quick][data-tight] .talk-tools { top: calc(100% + 4px); }
-.talk[data-quick][data-tight][data-brief] { width: min(calc(100% - 32px), 32rem); }
+
+/* Opened over a button of its own, as in Rome. */
+.letter-reply[data-over] { padding: 2px 0 11px; }
+.reply-below { display: flex; align-items: center; gap: 12px; }
+.letter-reply[data-over] .reply-choose { gap: 8px; height: auto; min-height: 40px; padding: 0 11px 0 8px; color: var(--color-fg-2); font-size: 15px; line-height: inherit; }
+.letter-reply[data-over] [role='status'] { color: var(--color-accent); font-size: 14px; }
+/* Close is as wide as what it takes the place of, so a second press there finds it and not a reply. */
+.letter-reply[data-over] .reply-choose > span { display: inline-grid; text-align: left; }
+.letter-reply[data-over] .reply-choose > span::after { content: 'Quick replies'; height: 0; visibility: hidden; }
+.talk:not([data-tight]) [data-over] .quick { grid-template-rows: none; grid-auto-rows: 44px; margin-bottom: 7px; padding-top: 3px; }
+.talk:not([data-tight]) [data-over] .quick button { gap: 8px; height: auto; padding: 0 8px; text-align: left; font-size: 15px; }
+.talk:not([data-tight]) [data-over] .quick :is(.quick-send, .quick-cancel) { text-align: center; }
+.talk:not([data-tight]) [data-over] .quick .quick-quote { grid-column: 1; margin: 0; }
+.talk:not([data-tight]) [data-over] .quick .quick-go { grid-column: auto; justify-self: stretch; }
+.talk:not([data-tight]) [data-over] .quick-go > :last-child { margin-left: -4px; }
+.talk:not([data-tight]) [data-over] .quick p { padding-top: 6px; }
+.letter-reply[data-over] button:not([aria-disabled], .quick-send):active { opacity: 1; background: var(--color-surface-2); }
+@media (hover: hover) {
+  .letter-reply[data-over] button:not([aria-disabled]):hover { text-decoration: none; }
+  .letter-reply[data-over] button:not([aria-disabled], .quick-send):hover { background: var(--color-surface-2); filter: none; }
+  .letter-reply[data-over] .reply-choose:hover { color: var(--color-fg); }
+}
+@media (max-width: 420px) { .talk:not([data-tight]) [data-over] .quick { column-gap: 6px; } .talk:not([data-tight]) [data-over] .quick button { gap: 6px; font-size: 14px; } }
+/* With little height they are beside it. */
+.talk[data-tight] [data-over][data-reply-choices]:not([data-confirming]) { border: 0; align-items: center; }
+.talk[data-tight] [data-over] .reply-below { order: -1; }
+.talk[data-tight] [data-over] .quick[data-choices] { height: 40px; }
+.talk[data-tight] [data-over] .quick .quick-quote { margin: 0; }
+.talk[data-tight] [data-over] :is(.quick[data-choices] button, .quick-on) { height: 40px; }
+@media (max-width: 600px) {
+  .talk[data-tight] [data-over] .quick[data-choices] { font-size: 13px; }
+  .talk[data-tight] [data-over] .quick[data-choices]:not([data-end]) { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 9px), #0004); mask-image: linear-gradient(90deg, #000 calc(100% - 9px), #0004); }
+  .talk[data-tight] [data-over] .quick[data-choices] svg { display: none; }
+}
+@media (max-width: 365px) {
+  /* With more height too: they can open in their row there, and a button that got narrower would leave one that sends at its end. */
+  .letter-reply[data-over] .reply-choose { padding: 0 6px 0 4px; font-size: 14px; }
+  .letter-reply[data-over] .reply-choose > svg { display: none; }
+  .talk[data-tight] [data-over] .quick[data-choices] { margin-left: 0; }
+}

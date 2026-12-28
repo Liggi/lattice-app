@@ -18,8 +18,8 @@ import './story.css';
 export const first = (name: string): string => name.split(' ')[0];
 const sameDay = (one: number, other: number): boolean => new Date(one).toDateString() === new Date(other).toDateString();
 /** The time today, and the day before that. */
-export const stamp = (at: number): string => (sameDay(at, Date.now()) ? new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
-  : new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(new Date(at).getFullYear() !== new Date().getFullYear() && { year: 'numeric' }) }));
+export const stamp = (at: number): string => (sameDay(at, Date.now()) ? new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  : new Date(at).toLocaleDateString([], { day: 'numeric', month: 'short', ...(new Date(at).getFullYear() !== new Date().getFullYear() && { year: 'numeric' }) }));
 
 /** What a line about something later is headed with. Whoever took it on from them is the heading. */
 const HEADED_BY: Readonly<Record<Exclude<JournalAfter['kind'], 'carried-on'>, string>> = { live: 'Now live', 'followed-up': 'Taken further', 'used-again': 'Used again', replaced: 'Replaced' };
@@ -96,6 +96,16 @@ const Said = ({ quote: { text, by, at, source }, link }: { quote: Quote; link: L
     <blockquote>{text}</blockquote>
     <figcaption><span>{by}, {stamp(at)}</span>{link({ conversationId: source.conversationId, at: source, className: 'sheet-source', children: <>View source<ArrowUpRight size={15} aria-hidden /></> })}</figcaption>
   </figure>
+);
+
+/** Something from their journal that shows a trait of theirs. */
+export const Example = ({ entry: { id, line, limit, quote }, name, show, link }: Shows & { entry: JournalEntry; name: string; link: LinkTo }): JSX.Element => (
+  <section className="trait-example">
+    <h3>From {first(name)}’s journal</h3>
+    <button type="button" className="journal-row" data-opens={id} onClick={() => show(id)}><span>{line}</span><ChevronRight size={17} aria-hidden /></button>
+    {limit && <p className="story-limit"><Caveat>{limit}</Caveat></p>}
+    <Said quote={quote} link={link} />
+  </section>
 );
 
 interface Reading {

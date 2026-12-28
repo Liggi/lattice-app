@@ -7,8 +7,24 @@
 import type { RGB } from '../../Landscape/art/types';
 import type { Pen } from '../Quayside/surface';
 import type { Country } from '@/utils/project-places';
+import type { Figure } from '@/utils/cast';
+import type { Frame } from '../Crew/acting';
+import type { Ramp } from '../Crew/palette';
+import type { Look } from '../Crew/portrait';
+
+/** What people wear in a world of its own. Their faces, hair and build are theirs wherever they are. */
+export interface Wardrobe {
+  clothing: (p: Pen, who: Figure, f: Frame) => void;
+  /** From the shoulder and from the elbow. */
+  sleeves: (who: Figure) => readonly [Ramp, Ramp];
+  legs?: (who: Figure) => Ramp | null;
+  /** What goes on the head of whoever has no hat, or had one of `without`, if anything does. */
+  headwear?: (p: Pen, who: Figure, look: Look) => void;
+  without?: ReadonlySet<NonNullable<Figure['hat']>>;
+}
 
 export interface Dress {
+  wardrobe?: Wardrobe;
   /** Different for every place, for what is kept between frames. */
   key?: string;
   /** Its land. With one, something large lies where the clock house or the terminal would be. */

@@ -13,11 +13,17 @@ interface Room {
 const clamp = (value: number, low: number, high: number): number => Math.max(low, Math.min(value, high));
 /** The row of buttons at the letter's edge. */
 const TOOLS = 44;
+/** The highest a letter is, under them. */
+export const topOf = (tall: boolean, tools = TOOLS): number => (tall ? 13 : tools + 6);
 /** From the letter to whoever is speaking, for its point. */
 const AIR = 23;
 /** Shorter than these, as over a phone's keyboard, there is less round the words. */
 export const TIGHT = 400;
 export const LOW = 285;
+/** From this width there is room beside the letter for a name and the buttons (talk.css has it too). */
+export const WIDE = 540;
+/** The row at the letter's foot. */
+export const ROW = 48;
 /** A letter this tall has its buttons under it, beside whoever is speaking. */
 const SIDE_TOOLS = 260;
 /** The most of what the user sent that shows at once: this, or half the picture where that is more. */
@@ -28,8 +34,13 @@ const PAN_MS = 305;
 /** Left clear round a question and whoever asks it, where there is room for more of the letter. */
 const ROUND = 32;
 
-/** What opens over the field to reply in: three rows and what is round them (quick-replies.css). */
-const CHOICES = 143;
+/** The quick replies, which open under their row: three more and a line (quick-replies.css). */
+export const CHOICES = 137;
+/** And where they open over a button: what is round them as well. */
+export const OVER = 143;
+
+/** What the question before Go ahead takes more than the row, on a short screen. */
+const ASKS = 36;
 
 /** How far the picture has been brought down from the top of the view, for a question that needs more room over whoever asks it than the picture has. */
 export const skyOf = (view: HTMLElement): number => parseFloat(view.style.getPropertyValue('--talk-sky')) || 0;
@@ -88,21 +99,28 @@ export function useAnchor({ host, frame, scroller, phase, paper, box, still }: R
     const outbox = scene.querySelector<HTMLElement>('.talk-outbox');
     const room = scene.clientHeight - (outbox ? outbox.offsetHeight + 12 : 0), height = it.offsetHeight;
     const quick = it.hasAttribute('data-quick');
-    const voice = phase === 'voice', tall = it.hasAttribute('data-expanded') || (quick && room < TIGHT);
+    const voice = phase === 'voice', over = it.hasAttribute('data-over'), tall = it.hasAttribute('data-expanded');
     const asked = scene.querySelector<HTMLElement>('.talk-asked')?.offsetHeight ?? 0;
     const tools = room < LOW || tall || it.hasAttribute('data-typing') ? 0 : TOOLS;
-    const replies = voice && room >= TIGHT && it.querySelector('.letter-reply') !== null;
-    // With room kept for the choices from the start, the field stays where it is when they open.
-    const highest = Math.ceil(host.height + 6 + (voice ? height + (replies && !quick ? CHOICES : 0) + AIR + tools + 6 : 0));
-    const lowest = room - (voice ? asked + (tall ? 8 : 24) : height + AIR + 10);
+    const row = voice && it.querySelector('.letter-reply') !== null, replies = row && room >= TIGHT;
+    // With less height only the question before Go ahead is more than the row. Where there isn't the room for that either, the words give it.
+    const asks = it.hasAttribute('data-tight') && it.querySelector('[data-confirming]') ? ASKS : 0;
+    const spare = !row ? 0 : replies ? (quick ? 0 : (over ? OVER : CHOICES) - asks) : ASKS - asks;
+    // With room kept for the choices from the start, the letter's foot stays where it is when they open.
+    const highest = Math.ceil(host.height + 6 + (voice ? height + spare + AIR + tools + 6 : 0));
+    // Where the words come first, whoever says them is under the letter whole, or behind it whole: never a body without a head.
+    const first = voice && it.hasAttribute('data-words-first'), behind = first && highest > room - MARGIN;
+    const lowest = room - (first ? MARGIN : voice ? asked + (tall ? 8 : 24) : height + AIR + 10);
     view.style.setProperty('--talk-room', `${height + host.height + 100}px`);
     if (!voice) { camera.feet = undefined; camera.pan = undefined; }
     const kept = paper && camera.feet !== undefined ? Math.min(camera.feet, Math.max(highest, host.top)) : camera.feet;
-    const feet = clamp(kept ?? host.top - view.scrollTop, Math.min(highest, lowest), lowest);
+    const feet = behind ? room - MARGIN - 9 : clamp(kept ?? host.top - view.scrollTop, Math.min(highest, lowest), lowest);
+    // Also when the user had moved the picture before they went to write.
+    if (behind) Object.assign(camera, { byHand: false, pan: undefined });
     if (!camera.byHand) {
       // Under nothing is sky: what a question needs over the top of the picture.
-      const to = (paper || quick || replies) && voice ? host.top - feet : Math.max(0, host.top - feet), now = view.scrollTop - skyOf(view);
-      if (!still && voice && camera.feet === undefined && Math.abs(to - now) > 8) camera.pan = { at: performance.now(), from: now };
+      const to = (paper || quick || replies || behind) && voice ? host.top - feet : Math.max(0, host.top - feet), now = view.scrollTop - skyOf(view);
+      if (!still && voice && !behind && camera.feet === undefined && Math.abs(to - now) > 8) camera.pan = { at: performance.now(), from: now };
       let top = to;
       if (camera.pan) {
         const gone = (performance.now() - camera.pan.at) / PAN_MS;
@@ -120,23 +138,25 @@ export function useAnchor({ host, frame, scroller, phase, paper, box, still }: R
       }
       if (Math.abs(Math.max(0, top) - view.scrollTop) > 0.51) view.scrollTop = Math.max(0, top);
       const x = host.left - view.scrollLeft;
-      if (x < 30 || x > view.clientWidth - 30) view.scrollLeft = host.left - view.clientWidth / 2;
-      if (voice) camera.feet = Math.round(feet);
+      const edge = behind ? it.offsetLeft + 30 : 30;
+      if (x < edge || x > view.clientWidth - edge) view.scrollLeft = host.left - view.clientWidth / 2;
+      // They come back to where they were from behind it.
+      if (voice && !behind) camera.feet = Math.round(feet);
     }
     // The picture scrolls by whole pixels and whoever is speaking sways by less, which would shake the words.
     const at = host.top + skyOf(view) - view.scrollTop, y = !camera.byHand && camera.feet !== undefined && Math.abs(at - camera.feet) < 1 ? camera.feet : at;
     const x = host.left - view.scrollLeft - it.offsetLeft, moving = camera.pan !== undefined && !camera.byHand;
-    const over = voice ? y - host.height - AIR - height : y + AIR;
+    const above = voice ? y - host.height - AIR - height : y + AIR;
     // A taller letter comes to here exactly when they stand under it, and stays there when they are still on their way.
-    const highestTop = tall ? 13 : tools + 6;
-    const top = !voice ? room - height - MARGIN : moving ? over : clamp(over, highestTop, Math.max(highestTop, room - height - 9));
+    const highestTop = topOf(tall, tools);
+    const top = !voice || behind ? room - height - MARGIN : moving ? above : clamp(above, highestTop, Math.max(highestTop, room - height - 9));
     it.toggleAttribute('data-side-tools', voice && (tall || (!quick && height >= SIDE_TOOLS)));
     // The buttons are on the other side from whoever is speaking, and don't change over for a step or two.
     it.toggleAttribute('data-tools-right', voice && x < (it.hasAttribute('data-tools-right') ? it.offsetWidth - 136 : 136));
     it.style.clipPath = moving ? `inset(${-top}px -8rem ${top + height - room}px)` : '';
     it.style.top = `${Math.round(top)}px`;
     it.style.setProperty('--tail', `${Math.round(clamp(x, 26, it.offsetWidth - 26))}px`);
-    it.toggleAttribute('data-detached', Math.abs(top - over) > 16 || x < -2 || x > it.offsetWidth + 2);
+    it.toggleAttribute('data-detached', Math.abs(top - above) > 16 || x < -2 || x > it.offsetWidth + 2);
   }, [host, scroller, box, frame, phase, paper, still]);
   useLayoutEffect(() => { again.current = place; }, [place]);
   return place;

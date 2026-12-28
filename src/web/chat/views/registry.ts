@@ -6,10 +6,11 @@
  * back all work from this list.
  */
 import type { ComponentType } from 'react';
-import { Anchor, Columns3, MessagesSquare, Moon, Mountain, type LucideIcon } from 'lucide-react';
+import { Anchor, Columns3, Landmark, MessagesSquare, Moon, Mountain, type LucideIcon } from 'lucide-react';
 import type { ProjectModel } from '../project/model';
 import harbour from './pixel-art/harbour.png';
 import moon from './pixel-art/moon.png';
+import rome from './pixel-art/rome.png';
 
 export interface ProjectViewProps {
   project: ProjectModel;
@@ -51,7 +52,7 @@ export const VIEWS = {
   classic: { name: 'Classic', icon: MessagesSquare, about: 'The conversation, with the project’s work in a panel beside it' },
   'pixel-art': {
     name: 'Pixel Art', icon: Mountain, about: 'A place where the agents are people at work',
-    variants: { harbour: { name: 'Harbour', icon: Anchor, picture: harbour }, moon: { name: 'Moon', icon: Moon, picture: moon } },
+    variants: { harbour: { name: 'Harbour', icon: Anchor, picture: harbour }, moon: { name: 'Moon', icon: Moon, picture: moon }, rome: { name: 'Rome', icon: Landmark, picture: rome } },
     load: () => import('./pixel-art/PixelArtView'),
   },
   board: {

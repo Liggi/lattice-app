@@ -152,19 +152,20 @@ export function placeInScenes(coordinator: string, workers: readonly WorkerCardS
 }
 
 /**
- * Who a worker is drawn as, for its own chat. One whose project nobody has
- * looked at yet is null, unless `take` gives it its look there now, to keep.
+ * Who a worker is drawn as and where it is in its project, for its own chat.
+ * One whose project nobody has looked at yet is null, unless `take` gives it a
+ * station there now, to keep.
  */
-export function lookOf(coordinator: string, worker: string, take: boolean): number | null {
-  const row = db().prepare('SELECT look FROM worker_stations WHERE worker = ? AND coordinator = ?').get(worker, coordinator) as { look: number } | undefined;
-  if (row || !take) return row?.look ?? null;
+export function stationOf(coordinator: string, worker: string, take: boolean): Pick<Station, 'look' | 'place'> | null {
+  const row = db().prepare('SELECT look, place FROM worker_stations WHERE worker = ? AND coordinator = ?').get(worker, coordinator) as Pick<Station, 'look' | 'place'> | undefined;
+  if (row || !take) return row ?? null;
   const states = foldedWorkerStates(coordinator), turn = Math.max(0, states.findIndex((state) => state.worker === worker));
   const here = readPosts(coordinator).filter((post) => post.here);
   // Somebody who has been put away takes nobody's place, and nor does anybody once they are all taken.
-  if (here.length >= PLACES.length || SessionInfoService.getInstance().getSessionInfoSync(worker)?.archived) return PLACES[turn % PLACES.length];
+  if (here.length >= PLACES.length || SessionInfoService.getInstance().getSessionInfoSync(worker)?.archived) { const own = PLACES[turn % PLACES.length]; return { look: own, place: own }; }
   const post = seat(here, [{ worker, turn, at: states[turn]?.startedAt ?? Date.now(), own: ownLook(coordinator, worker) }]).find((each) => each.worker === worker)!;
   writePosts(coordinator, [post]);
-  return post.look;
+  return { look: post.look, place: post.place };
 }
 
 /** Called with every event of every session. Does nothing unless it is a step of a worker whose project has been looked at. */

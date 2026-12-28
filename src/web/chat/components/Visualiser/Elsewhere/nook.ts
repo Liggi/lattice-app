@@ -6,7 +6,7 @@
  */
 import type { Station } from '../Crew/actors';
 import { bed } from '../Orbit/gardens';
-import { desk as portDesk, display, readingRack, scan } from '../Orbit/furnish';
+import { bench, desk as portDesk, display, readingRack, scan } from '../Orbit/furnish';
 import { cargo, cell } from '../Orbit/apron';
 import { deck, guide } from '../Orbit/quarry';
 import { grove } from '../Orbit/gardens';
@@ -14,7 +14,7 @@ import { blooms, ivy, pot, tree, tuft } from '../Quayside/garden';
 import { paving, wall } from '../Quayside/harbour';
 import { barrel, crate, lamp, lattice, light, type Pen, type Studio } from '../Quayside/paint';
 import { pathBoard, rug } from '../Quayside/residents';
-import { copies, desk, easel, seat, shelf } from '../Quayside/work';
+import { copies, desk, easel, rack, seat, shelf } from '../Quayside/work';
 import { paperLantern } from './lands';
 import type { Near } from '@/utils/project-places';
 import { stump } from '../Camp/carving';
@@ -27,10 +27,12 @@ export const CLOSE = {
   desktop: { x: 262, y: 196, left: 131, top: -36, width: 290, height: 270 },
 } as const;
 const AWAY: Station = [-2000, -2000, 'right'];
+/** Who has their work to their left. */
+const LEFT = new Set([2, 8, 9, 10]);
 /** Everybody else's place is out of sight. The person is at the one that has their tools. */
 export function nearStations(phone: boolean, { kit }: Near): Station[] {
   const { x, y } = CLOSE[phone ? 'phone' : 'desktop'];
-  return Array.from({ length: 13 }, (_, place) => (place === kit ? [x + (kit === 9 ? 18 : -6), y, kit === 9 || kit === 2 ? 'left' : 'right'] : AWAY));
+  return Array.from({ length: 13 }, (_, place) => (place === kit ? [x + (kit === 9 ? 18 : -6), y, LEFT.has(kit) ? 'left' : 'right'] : AWAY));
 }
 /** The kettle, which is on while a job of theirs runs: on a stove, or over the fire at a camp. */
 export function stove(phone: boolean, alone = false): { x: number; y: number } {
@@ -61,11 +63,11 @@ export function nook(s: Studio, near: Near, moon: boolean, front = false): void 
   const [sx, sy] = spot, hue = HUES[look];
   if (alone) camp(p, phone, moon, front);
   if (!front) {
-    const w = kit === 9 ? 62 : 70, a = kit === 9 ? sx - 46 : kit === 2 ? sx - 42 : sx - 16;
+    const w = kit === 9 ? 62 : 70, a = kit === 9 ? sx - 46 : kit === 4 ? sx - 35 : LEFT.has(kit) || (kit === 6 && (moon || !phone)) ? sx - 42 : sx - 16;
     if (moon) { p.oval(a + w / 2, sy - 2, w * .62, 13, '#1d1c3a'); p.oval(a + w / 2, sy - 3, w * .62 - 1, 12, hue[0]); p.oval(a + w / 2, sy - 3, w * .62 - 3, 10, hue[1]); p.oval(a + w / 2, sy - 3, w * .62 - 6, 8, hue[2]); }
     else rug(p, a, sy - 15, w, hue);
   }
-  furniture(p, moon, sx, sy, kit);
+  furniture(p, moon, phone, sx, sy, kit);
   if (alone) { if (!front) { const [a, b] = CAMP[phone ? 'phone' : 'desktop'].stump; stump(p, a, b, moon); }
     return;
   }
@@ -89,20 +91,32 @@ export function nook(s: Studio, near: Near, moon: boolean, front = false): void 
   if (!moon && look % 5 === 3) paperLantern(p, x + (phone ? 66 : 104), y - 14, 5, ['#ff4a8a', '#ff9cba', '#fff0e8'], .3);
 }
 
-function furniture(p: Pen, moon: boolean, x: number, y: number, kit: number): void {
+/** What stands at each place in the project, with the person at `x` and `y`. At 3, 8 and 12 nothing does, and they hold all they use, so there it is only what they have about them. */
+function furniture(p: Pen, moon: boolean, phone: boolean, x: number, y: number, kit: number): void {
+  if (kit === 10) { sounding(p, moon, x - 11, y + 17); return; }
   if (moon) {
     if (kit === 1) portDesk(p, x + 23, y + 1, 28, 'ledger');
     else if (kit === 5) display(p, x + 21, y, 24, true);
-    else if (kit === 7) portDesk(p, x + 27, y, 36, 'ink');
-    else if (kit === 11) scan(p, x + 22, y - 1);
-    else if (kit === 2) { readingRack(p, x - 42, y - 4, 35); portDesk(p, x + 26, y + 2, 28, 'ink'); }
+    else if (kit === 7 || kit === 12) portDesk(p, x + 27, y, 36, 'ink');
+    else if (kit === 11 || kit === 3) scan(p, x + 22, y - 1);
+    else if (kit === 4) bench(p, x, y);
+    else if (kit === 6) display(p, x - (phone ? 13 : 23), y - (phone ? 8 : 14), 40);
+    else if (kit === 2 || kit === 8) { readingRack(p, x - 42, y - 4, 35); portDesk(p, x + 26, y + 2, 28, 'ink'); }
     return;
   }
   if (kit === 1) desk(p, x + 21, y + 1, 28, 'read');
   else if (kit === 5) easel(p, x + 19, y + 1);
-  else if (kit === 7) desk(p, x + 27, y - 1, 36, 'chart');
-  else if (kit === 11) pathBoard(p, x, y);
-  else if (kit === 2) { shelf(p, x - 44, y - 5, 34); desk(p, x + 25, y + 1, 28, 'read'); }
+  else if (kit === 7 || kit === 12) desk(p, x + 27, y - 1, 36, 'chart');
+  else if (kit === 11 || kit === 3) pathBoard(p, x, y);
+  else if (kit === 4) seat(p, x, y + 1);
+  else if (kit === 6) rack(p, x - (phone ? 16 : 33), y + (phone ? 3 : -7), phone ? 29 : 40);
+  else if (kit === 2 || kit === 8) { shelf(p, x - 44, y - 5, 34); desk(p, x + 25, y + 1, 28, 'read'); }
+}
+/** Open water to take a depth in, as there is over the edge where they do that in the project. */
+function sounding(p: Pen, moon: boolean, x: number, y: number): void {
+  p.oval(x, y + 1, 18, 8, '#171533'); p.oval(x, y, 17, 7, moon ? '#8fa2c6' : '#b8806a'); p.oval(x, y, 15, 6, moon ? '#4a5a80' : '#6a3f4c');
+  p.oval(x, y, 13, 5, moon ? '#14465e' : '#1f5b72'); p.oval(x, y + 1, 10, 3, moon ? '#1d6a7c' : '#2f7f95');
+  p.r(x + 3, y - 2, 6, 1, '#aadfdb'); p.r(x - 10, y + 1, 4, 1, '#79c4c8');
 }
 /** Steam from the kettle, and its fire, while a job of theirs runs. */
 export function simmer({ p, phone }: Studio, running: boolean, sec: number | null, { near, moon }: { near?: Near; moon: boolean }): void {

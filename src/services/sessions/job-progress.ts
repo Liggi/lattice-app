@@ -546,11 +546,15 @@ export class JobProgressStore {
     if (endedAt(job) !== undefined) this.changes.emit('ended', job);
   }
 
+  private version(): string {
+    const { ino, size, mtimeMs } = fs.statSync(this.file);
+    return `${ino}:${size}:${mtimeMs}`;
+  }
+
   private read(now: number): JobProgress[] {
     let jobs: JobProgress[];
     try {
-      const { ino, size, mtimeMs } = fs.statSync(this.file);
-      const version = `${ino}:${size}:${mtimeMs}`;
+      const version = this.version();
       if (this.parsed?.version !== version) {
         const folder = dataFolderId(path.dirname(this.file));
         const saved = parseJson(fs.readFileSync(this.file, 'utf-8')) as JobProgress[];
@@ -576,8 +580,10 @@ export class JobProgressStore {
     const folder = dataFolderId(dir);
     const marked = jobs.map((job) => (job.folder || endedAt(job) !== undefined ? job : { ...job, folder }));
     const temp = `${this.file}.${process.pid}.tmp`;
-    fs.writeFileSync(temp, JSON.stringify(marked, null, 2));
+    fs.writeFileSync(temp, JSON.stringify(marked));
     fs.renameSync(temp, this.file);
+    // Every progress report writes the file, and reading its 5.5MB back in for the next reader took as long as writing it (28 Dec 2026).
+    this.parsed = { version: this.version(), jobs: marked };
   }
 }
 

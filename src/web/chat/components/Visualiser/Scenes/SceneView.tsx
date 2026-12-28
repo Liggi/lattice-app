@@ -1,5 +1,5 @@
 import { type JSX, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
-import { MessageSquareText } from 'lucide-react';
+import { BookOpen, MessageSquareText } from 'lucide-react';
 import type { DisconnectCause } from '@liggi/agent-ui-harness/client';
 import type { SessionEvent } from '@liggi/agent-ui-harness/protocol';
 import { workerWaitingOn, type WorkerCardState } from '@/types/worker-events';
@@ -38,6 +38,7 @@ import { MakeProjectPill, type OnMakeProject } from '../Camp/MakeProject';
 import { CAMP, tentAt } from '../Camp/places';
 import { lift, pullBack, type PullBack, type Seen } from '../Camp/pull-back';
 import { lastBook, readBook } from '../Character/books';
+import { Journals, useJournals } from '../Character/Journals';
 import { type Place as SheetPlace, Sheet } from '../Character/Sheet';
 import { PersonCard } from '../Character/PersonCard';
 import { useToast } from '../../Toast/Toast';
@@ -49,6 +50,8 @@ import { keepReady, onStill, stillOf, stopAhead } from './stills';
 import { bearingOf, facesOf, placeWorkers, selfOf, type Briefs } from './people';
 import { carryCard, placeCard, type Figure } from './place-card';
 import { type Setting, type View, type Whereabouts, type World } from './scene';
+import { mapOf, packOf, type PackMap } from '../Packs/pack';
+import { ease } from '../Arrivals/ride';
 import { usePlacesNear } from './use-place';
 import './scene.css';
 
@@ -107,7 +110,7 @@ const HOST = 0;
 const JOBS = 13;
 /** With less of the picture than this, as over a phone's keyboard, the button to make a project would be over the person or the fire. The conversation's menu has it too. */
 const PROJECT_ROOM = 400;
-const PLACE_NAMES: Record<World, string> = { harbour: 'Harbour view', moon: 'Moon view' };
+const placeName = (world: World): string => `${packOf(world)?.label ?? (world === 'moon' ? 'Moon' : 'Harbour')} view`;
 /** A phone waking up reconnects within a moment; saying so each time would only flicker. */
 const LOST_AFTER_MS = 3000;
 /** The painter hears of a move only this often, in the canvas's pixels. It draws a little beyond the view, so what a swipe brings in is already moving. */
@@ -129,7 +132,7 @@ const wholeOf = (phone: boolean): { width: number; height: number } => {
   return { width: width + padX * 2, height: height + padY * 2 };
 };
 
-const stationsOf = (world: World, phone: boolean, near: Place['near']): readonly Station[] => (near ? nearStations(phone, near) : (world === 'moon' ? portStations : quayStations)(phone));
+const stationsOf = (world: World, phone: boolean, near: Place['near']): readonly Station[] => (near ? nearStations(phone, near) : mapOf(world, phone)?.spots ?? (world === 'moon' ? portStations : quayStations)(phone));
 
 /** Everyone there, from the top of the highest head to under the lowest feet, and where each one's feet are, in the drawing's own pixels. */
 interface Crew { top: number; foot: number; feet: readonly Point[] }
@@ -142,6 +145,8 @@ const clearOf = (fit: Fit, { foot, feet }: Pick<Crew, 'foot' | 'feet'>, x: numbe
   const cornered = fit.place?.near || !lowAndWide(fit.width, fit.column) ? [] : feet.filter(([across]) => across * zoom - x > fit.width - CORNER);
   return Math.ceil(Math.max(foot * zoom + underOf(fit), ...cornered.map(([, down]) => down * zoom + CATCH_UP)) - fit.height);
 };
+/** How much more room somebody takes with what they have said on the edge of that bubble. */
+const WORDS_TOO = { width: 14, height: 9 };
 /** Somebody's height, and a bubble over them. */
 const TALL = 32, BUBBLE = 27;
 
@@ -154,7 +159,10 @@ function keepCrew(world: World, fit: Fit, crew: Crew | null): Fit {
   // Smaller than it was drawn is too small to stand back any further for the landscape.
   if (!near && zoom < 1) zoom = Math.max(zoom, Math.min(1, width / size.width, room / (foot - top + BUBBLE)));
   if (!near) zoom = Math.max(covers, Math.min(zoom, room / (foot - top)));
-  const x = zoom === fit.zoom ? fit.x : Math.round((size.padX + size.width / 2) * zoom - width / 2);
+  const across = (): number => (zoom === fit.zoom ? fit.x : Math.round((size.padX + size.width / 2) * zoom - width / 2));
+  // A world of its own may have people so far apart, up and down, that making room for those by the button puts others out at the top.
+  if (crew && mapOf(world, phone) && clearOf(fit, crew, across(), zoom) > top * zoom) zoom = Math.max(covers, Math.min(zoom, (height - CATCH_UP) / (foot - top)));
+  const x = across();
   const y = Math.max(Math.round(fit.y * zoom / fit.zoom), clearOf(fit, crew ?? { foot, feet: [] }, x, zoom));
   // With no room even so, whoever the conversation is with comes first.
   return { ...fit, zoom, x, y: Math.min(y, Math.max(Math.floor(top * zoom), Math.floor((feet - TALL) * zoom))) };
@@ -194,11 +202,23 @@ function layOut(world: World, width: number, height: number, column: number, pla
   const even = Math.round(snug * window.devicePixelRatio) / window.devicePixelRatio;
   const zoom = even >= covers && Math.abs(even / snug - 1) < 0.012 ? even : snug;
   const middle = world === 'moon' ? 0.4 : 0.5;
+  const open = mapOf(world, phone)?.open, y = Math.round(size.padY * zoom - Math.round((height - size.height * zoom) * middle));
   return {
     world, phone, place, zoom, width, height, column,
     x: Math.round(size.padX * zoom - Math.round((width - size.width * zoom) / 2)),
-    y: Math.round(size.padY * zoom - Math.round((height - size.height * zoom) * middle)),
+    y: open === undefined ? y : Math.min(y, Math.round((size.padY + open) * zoom)),
   };
+}
+
+/** How far under the feet of whoever is aboard the boat reaches, with its oars and wake, and how far past where they step off they are well on their way. */
+const HULL = 22, ASHORE_BY = 10;
+/** Short of the room it is given by less than this, in screen pixels, it is still in sight over the button, which begins lower than that. */
+const SLIVER = 24;
+const FOLLOW_MS = 900;
+/** Where the view goes to have them in sight over the reply box while they come in. The landscape gives way for it, but nobody's head. */
+function towards(fit: Fit, crew: Crew, map: PackMap): number {
+  const low = (plan(fit.phone).padY + map.arrive.moored[1] + HULL) * fit.zoom + underOf(fit) - fit.height;
+  return low - fit.y < SLIVER ? fit.y : Math.max(fit.y, Math.round(Math.min(low, crew.top * fit.zoom)));
 }
 
 const REDUCED = '(prefers-reduced-motion: reduce)';
@@ -257,6 +277,12 @@ export default function SceneView({ world, conversationId, place: given, charact
   /** The sheets that are open, each from the one before it. Only the last is up. `brief` is of somebody who isn't in the picture. */
   const [sheets, setSheets] = useState<{ session: string; brief?: PersonBrief; opensAt?: string | null; place?: SheetPlace & { name: string } }[]>([]);
   const sheet = sheets.at(-1), about = sheet?.session ?? null, setAbout = (session: string | null): void => setSheets(session === null ? [] : [{ session }]);
+  /** Whether the list of everybody with a journal is open. It stays under a sheet opened from it. */
+  const [listing, setListing] = useState(false), listed = about !== null && listing;
+  const journals = useJournals(leads ? conversationId : null, listing && about === null, briefs);
+  // What was open is of the project it was opened in.
+  const [openIn, setOpenIn] = useState(conversationId);
+  if (openIn !== conversationId) { setOpenIn(conversationId); setSheets([]); setListing(false); }
   const { showToast } = useToast();
   const now = useNow(30_000);
   const place = given ?? undefined, placeKey = keyOf(place), placed = given !== undefined;
@@ -279,13 +305,13 @@ export default function SceneView({ world, conversationId, place: given, charact
   const isNew = (worker: WorkerCardState): boolean => broughtBy.current !== null && broughtBy.current.get(worker.worker) !== cameAt(worker);
   const crew = new Map<number, Member>([...at].map(([who, { worker, station: { place, doing } }]) => {
     const bearing = bearingOf(worker);
-    return [who, { who, place, bearing, activity: bearing === 'working' ? doing ?? undefined : undefined, fresh: isNew(worker) || undefined, ...selfOf(briefs?.[worker.worker]) }];
+    return [who, { who, place, bearing, activity: bearing === 'working' ? doing ?? 'work' : undefined, fresh: isNew(worker) || undefined, ...selfOf(briefs?.[worker.worker]) }];
   }));
   const bearing: Bearing = asking ? 'asking' : running ? 'working' : pending || out > 0 ? 'waiting' : 'resting';
   const [manner, setManner] = useState<Manner>({});
   // There is only the one spot in somebody's own corner, and it is near enough.
   const { talk, unheard, over } = exchange ? manner : {} as Manner;
-  crew.set(HOST, { who: HOST, place: place?.near ? place.near.kit : over ? EDGE : HOST, bearing, activity: asking ? undefined : activity, free: (free && !asking && !over) || undefined, talk, unheard, habit: character?.habit, animal: place?.dweller, ...selfOf(briefs?.[conversationId]) });
+  crew.set(HOST, { who: HOST, place: place?.near ? place.near.kit : over ? EDGE : HOST, bearing, activity: bearing === 'working' ? activity ?? 'work' : undefined, free: (free && !asking && !over) || undefined, talk, unheard, habit: character?.habit, animal: place?.dweller, ...selfOf(briefs?.[conversationId]) });
   const faces = facesOf(briefs, conversationId, at);
 
   const people = ready ? crew : new Map<number, Member>();
@@ -455,6 +481,19 @@ export default function SceneView({ world, conversationId, place: given, charact
   // What was said while the page wasn't looking is not acted out when it is again.
   const watching = awake && ready && view !== null;
   useLayoutEffect(() => { watchedSince.current = watching ? Date.now() : null; }, [watching]);
+  /** Who is on the way in, in a world of its own. */
+  const [coming, setComing] = useState<readonly number[]>([]);
+  const map = fit ? mapOf(world, fit.phone) : undefined;
+  useLayoutEffect(() => {
+    const fresh = map && watching ? [...people.values()].filter((person) => person.fresh).map(({ who }) => who) : [];
+    const still = coming.filter((who) => {
+      const at = whereabouts.find((it) => it.who === who);
+      return people.has(who) && (!at || at.walking && at.y > map!.arrive.shore[1] - ASHORE_BY);
+    });
+    if (fresh.length || still.length < coming.length) setComing([...new Set([...still, ...fresh])]);
+  // `view` says all there is to say about `people`.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, watching, map, coming, whereabouts]);
   useLayoutEffect(() => {
     if (!known || !ready || view === null) return;
     broughtBy.current ??= new Map();
@@ -465,7 +504,7 @@ export default function SceneView({ world, conversationId, place: given, charact
     const stations = stationsOf(world, fit.phone, place?.near);
     const { padX, padY } = plan(fit.phone);
     const feet = [...crew.values()].map((person): Point => {
-      const [x, y] = stations[person.who === HOST ? place?.near?.kit ?? HOST : person.place], [across, down] = standing(person, fit.phone, world === 'moon');
+      const [x, y] = stations[person.who === HOST ? place?.near?.kit ?? HOST : person.place], [across, down] = standing(person, fit.phone, world === 'moon', mapOf(world, fit.phone));
       return [padX + x + across, padY + y + down + 2];
     });
     const downs = feet.map(([, down]) => down);
@@ -487,6 +526,25 @@ export default function SceneView({ world, conversationId, place: given, charact
     seeFromHere();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roomHeight]);
+  // A short screen has no room for where people come in, so the view goes down to them and back. Not while something is open, or once the user has moved it.
+  const follows = map && coming.length > 0, busy = shown !== null || sheet !== undefined || exchange?.open === true;
+  useEffect(() => {
+    const view = scroller.current;
+    if (!view || !fit || !map || !crewAt.current || busy || reduced) return;
+    const from = opened.current.y, moved = (): boolean => Math.hypot(view.scrollLeft - opened.current.x, view.scrollTop - opened.current.y) > 2;
+    const to = Math.min(follows ? towards(fit, crewAt.current, map) : fit.y, view.scrollHeight - view.clientHeight);
+    if (Math.abs(to - from) <= 2 || moved()) return;
+    let frame = 0;
+    const began = performance.now(), step = (at: number): void => {
+      if (moved()) return;
+      const done = Math.max(0, at - began) / FOLLOW_MS;
+      view.scrollTo(view.scrollLeft, from + (to - from) * ease(done));
+      opened.current = heard.current = { x: view.scrollLeft, y: view.scrollTop };
+      if (done < 1) frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(frame);
+  }, [follows, busy, fit, map, reduced]);
   const jobRows = (list: typeof jobs): ReactNode => list.length > 0 && (
     <div className="scene-jobs">
       {list.map((job) => (
@@ -501,14 +559,19 @@ export default function SceneView({ world, conversationId, place: given, charact
     close();
     setAbout(session);
   };
-  /** From one sheet to that of somebody named on it, who may have left the picture. Their page is asked for first, and says what they look like. */
-  const onVisit = async ({ characterId, conversationId: session, name: called }: JournalPerson, opensAt: string | null, place: SheetPlace & { name: string }): Promise<void> => {
-    const here = Object.entries(briefs ?? {}).find(([, brief]) => brief.characterId === characterId)?.[0];
+  /** From one sheet to that of somebody named on it, or from the list of journals without a `place`. They may have left the picture. Their page is asked for first, and says what they look like. */
+  const visit = useRef(0);
+  // Once anything else is opened or closed, a page still being asked for is no longer wanted.
+  useLayoutEffect(() => { visit.current += 1; }, [sheets, listing, conversationId]);
+  const onVisit = async ({ characterId, conversationId: session, name: called }: JournalPerson, opensAt: string | null, place?: SheetPlace & { name: string }): Promise<void> => {
+    const here = Object.entries(briefs ?? {}).find(([, brief]) => brief.characterId === characterId)?.[0], mine = ++visit.current;
     try {
       const brief = here === undefined ? lastBook(characterId, conversationId) ?? await readBook(characterId, conversationId) : undefined;
-      setSheets((all) => (all.length ? [...all.slice(0, -1), { ...all.at(-1)!, place }, { session: here ?? session, brief, opensAt }] : all));
+      if (visit.current !== mine) return;
+      const next = { session: here ?? session, brief, opensAt };
+      setSheets((all) => (!place ? [next] : all.length ? [...all.slice(0, -1), { ...all.at(-1)!, place }, next] : all));
     } catch {
-      showToast({ title: `${called}’s page couldn’t be opened`, type: 'error' });
+      if (visit.current === mine) showToast({ title: `${called}’s page couldn’t be opened`, type: 'error' });
     }
   };
   /** Somebody's card. A server from before people had names says only what they are on. */
@@ -538,9 +601,9 @@ export default function SceneView({ world, conversationId, place: given, charact
     if (who === JOBS) return { label: `Jobs: ${jobs.map(jobName).join(', ')}`, card: jobRows(jobs) };
     if (who === HOST) {
       const state = asking ? 'Waiting for your answer'
-        : running ? (activity ? doingWords(activity, plain(note) || null) : plain(note) || 'Working')
+        : running ? doingWords(activity ?? 'work', plain(note) || null)
         : pending ?? (out > 0 ? `Waiting for ${out === 1 ? 'a worker' : `${out} workers`}` : 'Waiting for the next message');
-      return describePerson(who, conversationId, { on: name, role: leads ? 'Project lead' : character === null ? 'Part of a project' : 'Your AI assistant', state, progress: running && !asking && activity ? <Doing activity={activity} line={plain(note) || null} /> : <span>{state}</span>, onChat: onOpenChat });
+      return describePerson(who, conversationId, { on: name, role: leads ? 'Project lead' : character === null ? 'Part of a project' : 'Your AI assistant', state, progress: running && !asking ? <Doing activity={activity ?? 'work'} line={plain(note) || null} /> : <span>{state}</span>, onChat: onOpenChat });
     }
     const worker = at.get(who)?.worker;
     if (!worker) return { label: '', card: null };
@@ -636,7 +699,7 @@ export default function SceneView({ world, conversationId, place: given, charact
       ref={frame}
       className="scene"
       role="region"
-      aria-label={PLACE_NAMES[world]}
+      aria-label={placeName(world)}
       data-testid="scene"
       data-world={world}
       data-keeps={showing ? keepsake.keeps : undefined}
@@ -677,6 +740,8 @@ export default function SceneView({ world, conversationId, place: given, charact
           {figures.flatMap(({ who, person, walking, left, top, width, height }) => {
             const answer = who !== HOST ? null : exchange ? () => { close(); exchange.setOpen(!exchange.open); } : onQuestion;
             const summary = describe(who);
+            // What they have said is on the edge of the bubble while they work (`wordsToo`), and pressing it is pressing them. Their card and their speech stay where they were.
+            const [wider, taller] = person?.unheard && person.activity ? [WORDS_TOO.width * fit!.zoom, WORDS_TOO.height * fit!.zoom] : [0, 0];
             return [
               <button
                 key={who}
@@ -691,11 +756,12 @@ export default function SceneView({ world, conversationId, place: given, charact
                 data-walking={walking || undefined}
                 data-bearing={person?.bearing}
                 data-activity={person?.activity}
+                data-unread={person?.unheard || undefined}
                 aria-label={exchange && who === HOST ? `${summary.label}. ${exchange.open ? 'Put away' : 'Show'} what you said to each other` : answer && who === HOST ? `Answer ${name}` : summary.label}
                 data-marked={marked === who || undefined}
                 aria-pressed={answer ? undefined : pinned === who}
                 // Whoever is drawn in front gets the press when one passes another.
-                style={{ left, top, width, height, zIndex: figures.filter((other) => other.top < top).length }}
+                style={{ left, top, width: width + wider, height: height + taller, zIndex: figures.filter((other) => other.top < top).length }}
                 onPointerEnter={(event) => {
                   if (event.pointerType === 'touch' || !window.matchMedia(HOVERS).matches) return;
                   stay();
@@ -742,7 +808,7 @@ export default function SceneView({ world, conversationId, place: given, charact
         <Talk
           {...{ exchange, conversationId, name, still, ready, running, doing, host, frame, scroller, layWords, onOpenChat }}
           about={briefs?.[conversationId] && { look: drawnAs(briefs[conversationId]), name: briefs[conversationId].name, onOpen: () => setAbout(conversationId) }}
-          covered={about !== null}
+          covered={about !== null || listing}
           moon={world === 'moon'}
           busy={running && activity !== undefined}
           onManner={setManner}
@@ -750,12 +816,16 @@ export default function SceneView({ world, conversationId, place: given, charact
       )}
       {sheet && about !== null && (briefs?.[about] ?? sheet.brief) && (
         <Sheet key={`${sheets.length}:${about}`} brief={(briefs?.[about] ?? sheet.brief)!} from={conversationId} moon={world === 'moon'}
-          opensAt={sheet.opensAt} place={sheet.place} opener={(sheet.place ?? sheets.at(-2)?.place)?.opener} back={sheets.length > 1 ? { name: sheets.at(-2)!.place!.name, go: () => setSheets((all) => all.slice(0, -1)) } : undefined}
+          opensAt={sheet.opensAt} place={sheet.place} opener={(sheet.place ?? sheets.at(-2)?.place)?.opener} back={sheets.length > 1 ? { name: sheets.at(-2)!.place!.name, go: () => setSheets((all) => all.slice(0, -1)) } : listing ? { name: 'Journals', go: () => setSheets([]) } : undefined}
           onVisit={(person, opensAt, place) => { void onVisit(person, opensAt, place); }}
           session={about} {...(readingAbout === undefined || !people.has(readingAbout) ? { progress: null } : (({ progress, reported }) => ({ progress, reported }))(describe(readingAbout)))}
-          onOpenChat={() => (about === conversationId ? onOpenChat() : onOpenWorker(about, 'chat'))} onClose={() => { close(); setAbout(null); }} />
+          onOpenChat={() => (about === conversationId ? onOpenChat() : onOpenWorker(about, 'chat'))} onClose={() => { close(); setAbout(null); setListing(false); }} />
       )}
-      {place?.near?.alone && character?.canPromote && character.keepsake && showing && !exchange?.open && about === null && lostAt === null && roomHeight >= PROJECT_ROOM && (
+      {listing && <Journals people={journals} moon={world === 'moon'} behind={listed} onOpen={(who) => onVisit(who, null)} onClose={() => { close(); setListing(false); }} />}
+      {journals.length > 0 && !listing && about === null && !exchange?.open && lostAt === null && showing && (
+        <button type="button" className="scene-journals" onClick={(event) => { event.currentTarget.focus({ preventScroll: true }); close(); setListing(true); }}><BookOpen size={17} aria-hidden />Journals</button>
+      )}
+      {place?.near?.alone && character?.canPromote && character.keepsake && showing && !exchange?.open && about === null && !listing && lostAt === null && roomHeight >= PROJECT_ROOM && (
         <MakeProjectPill name={name} onMake={onMakeProject} />
       )}
       {lostAt !== null && (

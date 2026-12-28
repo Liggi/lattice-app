@@ -94,7 +94,56 @@ const treasures: Record<Activity,Drawing> = {
     '...csssaaa...',
     '...ggggggg...',
   ],
+  // A brass cog, which goes round for as long as they are at it.
+  work: [
+    '.....sss.....',
+    '.ss..sss..aa.',
+    '.sssccccsaaa.',
+    '..sccaaassa..',
+    '..ccaooogaa..',
+    'sscaodddooagg',
+    'sscaodddooagg',
+    'sscaodddooagg',
+    '..ssgooooaa..',
+    '..asaoooaag..',
+    '.aaaaaaaaggg.',
+    '.aa..agg..gg.',
+    '.....ggg.....',
+  ],
 }
+/** The cog a third of the way to its next tooth, and two thirds. */
+const turned:readonly Drawing[]=[
+  [
+    '.......ss....',
+    '..sss..ss....',
+    '...sccccs..a.',
+    '...ccaaassaa.',
+    'ssccaooogaag.',
+    'sscaodddooa..',
+    '..caodddooa..',
+    '..caodddooagg',
+    '.sssgooooaagg',
+    '.aasaoooaa...',
+    '.a..aaaaag...',
+    '....gg..ggg..',
+    '....gg.......',
+  ],
+  [
+    '....ss.......',
+    '....ss..saa..',
+    '.s..ccccsa...',
+    '.ssccaaass...',
+    '.sccaooogaagg',
+    '..caodddooagg',
+    '..caodddooa..',
+    'sscaodddooa..',
+    'ssssgooooaag.',
+    '...saoooaagg.',
+    '...aaaaaa..g.',
+    '..aag..gg....',
+    '.......gg....',
+  ],
+]
 
 // Individually painted in-betweens keep the silhouettes readable as the
 // thought forms. There is no subpixel interpolation on the way in.
@@ -151,12 +200,33 @@ const small:Record<Activity,Drawing>={
     '...a...',
     '.caaag.',
   ],
+  work:[
+    '..s.a..',
+    '.sccsa.',
+    'scaogaa',
+    '.sodoa.',
+    'aagogag',
+    '.aaaag.',
+    '..a.g..',
+  ],
 }
 
-/** `small` is also what someone holds in their hand. */
-export function miniature(p:Pen,id:Activity,size:'full'|'small'):void{
-  const art=size==='small'?small[id]:treasures[id]
-  const x=-Math.floor(art[0].length/2),y=-Math.floor(art.length/2)
+type Nudge=readonly [dx:number,dy:number]
+const STILL:Nudge=[0,0]
+/** What each of the others does in the bubble while its work goes on: a line written, a page looked down, the flask swirled, the glass moved over something, the needle and the scales settling. */
+const stirs:Record<Exclude<Activity,'work'>,readonly Nudge[]>={
+  make:[[-1,0],[0,-1],[1,0],[0,0]],read:[[0,-1],[0,-1],[0,1],[0,1]],check:[[1,0],[0,1],[-1,0],[0,0]],
+  look:[[1,0],[1,1],[0,1],[-1,0]],direct:[[1,0],[-1,0],[1,0],[0,0]],weigh:[[0,1],[0,0],[0,-1],[0,0]],
+}
+/** Drawings in a second, and how many of them the others move for before they rest as long. */
+const RATE=6,STIRS=8
+
+/** `small` is also what someone holds in their hand. With `t`, in seconds, it moves as the work does. */
+export function miniature(p:Pen,id:Activity,size:'full'|'small',t=0):void{
+  const cel=t<Infinity?Math.floor(t*RATE):0,turn=cel%3
+  const art=size==='small'?small[id]:id==='work'&&turn?turned[turn-1]:treasures[id]
+  const [dx,dy]=id==='work'||cel===0||cel%(STIRS*2)>=STIRS?STILL:stirs[id][cel%4]
+  const x=dx-Math.floor(art[0].length/2),y=dy-Math.floor(art.length/2)
   for(let row=0;row<art.length;row++)for(let col=0;col<art[row].length;col++)
     if(art[row][col]!=='.')p.r(x+col,y+row,1,2,enamels.k)
   for(let row=0;row<art.length;row++)for(let col=0;col<art[row].length;col++) {

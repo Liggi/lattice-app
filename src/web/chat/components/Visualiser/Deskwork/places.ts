@@ -24,8 +24,8 @@ const TELESCOPE = 9;
  * of the time. It is taller than they are, so it hides whoever stands a little
  * further back.
  */
-export function sideFor({ spots, moon, phone, near }: Pick<Ground, 'spots' | 'moon' | 'phone' | 'near'>, place: number): Face {
-  const [x, y, work] = spots[place], { width } = plan(phone), [mx, my] = machineAt(moon, phone);
+export function sideFor({ spots, moon, phone, near, map }: Pick<Ground, 'spots' | 'moon' | 'phone' | 'near' | 'map'>, place: number): Face {
+  const [x, y, work] = spots[place], { width } = plan(phone), [mx, my] = machineAt(moon, phone, map);
   const inTheWay = (side: Face): number => {
     const d = side === 'right' ? 1 : -1, end = x + d * REACH, ahead = (at: number, half: number): boolean => (at - x) * d > 0 && (at - x) * d < REACH + half;
     const lost = end < -EDGE || end > width + EDGE || (place === TELESCOPE && side === work) || (!near && my >= y && my - y < 40 && ahead(mx, 17));

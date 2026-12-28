@@ -8,5 +8,5 @@ export const heardPlace = (conversationId: string): Place | undefined => heard.g
 export function hearPlaces(conversationId: string, { place, workers }: Pick<WorkersResponse, 'place' | 'workers'>): void {
   if (!place) return;
   heard.set(conversationId, place);
-  if (!place.near) for (const { worker, station } of workers) if (station) heard.set(worker, workersPlace(place, station.look));
+  if (!place.near) for (const { worker, station } of workers) if (station) heard.set(worker, workersPlace(place, station.look, station.place));
 }

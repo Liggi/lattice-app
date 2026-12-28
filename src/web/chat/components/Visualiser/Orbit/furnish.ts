@@ -110,6 +110,20 @@ export function scan(p:Pen,x:number,y:number):void {
   })
 }
 
+export function bench(p:Pen,x:number,y:number):void {
+  p.oval(x-1,y,14,3,shadow)
+  plate(p,x-12,y-15,24,11,3,dark)
+  plate(p,x-11,y-14,22,8,2,'#a85a4d')
+  p.r(x-10,y-13,20,1,cream)
+  p.r(x-10,y-10,20,1,'#784452')
+  p.r(x-10,y-8,20,2,'#ffa565')
+  for(const a of [x-11,x+8]){
+    p.r(a,y-9,4,10,dark)
+    p.r(a+1,y-8,2,7,blue)
+    p.r(a+1,y-8,2,2,glaze)
+  }
+}
+
 /** What they work at. It stays when nobody is there. What moves is drawn with the people who use it. */
 export function furnish({p,phone}:Studio):void {
   const at=stations(phone)
@@ -117,17 +131,7 @@ export function furnish({p,phone}:Studio):void {
   const rx=phone?50:78,ry=phone?175:166
   desk(p,rx+23,ry+1,28,'ledger')
   const bx=at[4][0],by=at[4][1]
-  p.oval(bx-1,by,14,3,shadow)
-  plate(p,bx-12,by-15,24,11,3,dark)
-  plate(p,bx-11,by-14,22,8,2,'#a85a4d')
-  p.r(bx-10,by-13,20,1,cream)
-  p.r(bx-10,by-10,20,1,'#784452')
-  p.r(bx-10,by-8,20,2,'#ffa565')
-  for(const a of [bx-11,bx+8]){
-    p.r(a,by-9,4,10,dark)
-    p.r(a+1,by-8,2,7,blue)
-    p.r(a+1,by-8,2,2,glaze)
-  }
+  bench(p,bx,by)
   display(p,at[5][0]+21,at[5][1],24,true)
   display(p,phone?23:98,phone?213:224,40)
   desk(p,at[7][0]+27,at[7][1],36,'ink')

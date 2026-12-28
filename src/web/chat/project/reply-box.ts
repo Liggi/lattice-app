@@ -8,11 +8,7 @@ import type { ProjectModel } from './model';
 
 /** What of it can be seen, or is asked for as the page is drawn. */
 interface Shown {
-  /** Keeps what is written under a draft of its own. The one that was there is back when this goes. */
-  draft?: string;
   placeholder?: string;
-  /** Nothing can be written just now. */
-  disabled?: boolean;
   /** The open question a message sent now is about, without being the answer to it. */
   discusses?: string | null;
   /** The view shows these itself, so they are left out round the reply box. */
@@ -21,17 +17,14 @@ interface Shown {
   jobs?: 'hidden' | 'folded';
 }
 export interface ReplyBoxUse extends Shown {
-  onChange?: (text: string) => void;
   /** Sends what is in the box, `transmit` being what does it. Called once for each press of Send. */
   send?: (text: string, transmit: (text: string) => Promise<boolean>) => Promise<boolean>;
-  /** Before a press anywhere in the box does anything. */
-  onPress?: (event: React.MouseEvent) => void;
   /** Opens the question that is held over the box. The transcript does unless this is given. */
   openQuestion?: () => void;
 }
 
 const same = (a: Shown | null, b: Shown | null): boolean => a === b || (a !== null && b !== null
-  && a.draft === b.draft && a.placeholder === b.placeholder && a.disabled === b.disabled && a.discusses === b.discusses
+  && a.placeholder === b.placeholder && a.discusses === b.discusses
   && a.hides?.question === b.hides?.question && a.jobs === b.jobs && a.hides?.unsent === b.hides?.unsent && a.hides?.error === b.hides?.error);
 
 /** The page's side of it. */

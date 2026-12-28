@@ -7,6 +7,7 @@
 import type { SessionEvent } from '@liggi/agent-ui-harness/protocol';
 import { settle, stepActivity, toolKinds, type Activity } from '@/utils/work-activity';
 import { blocksOf, meantBy, type Gestured } from '@/utils/work-gestures';
+import type { Activity as Shown } from '../Crew/actors';
 
 type Block = { type: string; id?: string; tool_use_id?: string; name?: string; input?: unknown };
 /** A long turn is read again with each new event, and working out a step is the slow part. */
@@ -82,6 +83,6 @@ export function onlySentOut(events: readonly SessionEvent[], returnedAt: Readonl
 }
 
 /** What the card says for each, where there are no better words. */
-export const ACTIVITY_WORDS: Record<Activity, string> = {
-  read: 'Researching', look: 'Investigating', make: 'Making changes', check: 'Checking', direct: 'Directing', weigh: 'Comparing',
+export const ACTIVITY_WORDS: Record<Shown, string> = {
+  read: 'Researching', look: 'Investigating', make: 'Making changes', check: 'Checking', direct: 'Directing', weigh: 'Comparing', work: 'Working',
 };

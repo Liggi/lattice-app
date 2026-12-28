@@ -5,16 +5,17 @@
  * the letter, what came since the user's message, and the picture itself.
  */
 import { type JSX, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { useClassic } from '../../components/Visualiser/Scenes/classic';
 import { warm } from '../../components/Visualiser/Scenes/painter';
 import type { World } from '../../components/Visualiser/Scenes/scene';
+import { isPack } from '../../components/Visualiser/Packs/pack';
+import { PackContext } from '../../components/Visualiser/Packs/here';
 import SceneView from '../../components/Visualiser/Scenes/SceneView';
 import { usePlace } from '../../components/Visualiser/Scenes/use-place';
 import { useExchange } from '../../components/Visualiser/Talk/exchange';
-import type { SendQuickReply, SendTyped } from '../../components/Visualiser/Talk/QuickReplies';
-import { guardSend, useLetterReply } from '../../components/Visualiser/Talk/Reply';
+import type { SendQuickReply } from '../../components/Visualiser/Talk/QuickReplies';
+import type { LetterReply } from '../../components/Visualiser/Talk/Reply';
 import type { ProjectModel } from '../../project/model';
 import { heardPlace } from '../../project/places';
 import { useReplyBox } from '../../project/reply-box';
@@ -24,6 +25,7 @@ import type { ProjectViewProps } from '../registry';
 const Since = lazy(() => import('../../components/Visualiser/Since/Since'));
 
 export function prepare(variant: string, project: ProjectModel): void {
+  if (isPack(variant as World)) { warm({ world: variant as World, phone: window.innerWidth < 640 }); return; }
   const place = project.place ?? heardPlace(project.id) ?? project.listed?.place ?? project.place;
   if (place !== undefined) warm({ world: variant as World, phone: window.innerWidth < 640, place: place ?? undefined });
 }
@@ -33,11 +35,12 @@ export default function PixelArtView({ project, variant, shown, onFail }: Projec
   const { id, go, actions, isProject } = project;
   // The conversation is had with whoever it is with, in the picture, unless that is left to the transcript.
   const talks = !useClassic() && shown;
-  const place = usePlace(id, project.place, project.listed);
+  // Neither the land nor the giant of a project's own place is drawn in a world that has its own.
+  const own = usePlace(id, project.place, project.listed), place = isPack(world) ? null : own;
   const question = project.questions.at(-1) ?? null;
 
   const { exchange, follow } = useExchange({ on: talks, opened: project.begun, newest: project.newest, items: project.items, pending: project.unsent, events: project.events, error: project.error });
-  const reply = useLetterReply(id, !!exchange?.open && !question && !project.readOnly, project.replyBox.editor);
+  const reply: LetterReply | undefined = exchange?.open && !question && !project.readOnly ? { session: id, above: project.replyBox.above, editor: project.replyBox.editor, over: isPack(world) } : undefined;
   const talking = exchange?.open ?? false;
   const quickReplying = useRef(false);
   const sendQuickReply: SendQuickReply = (text, to) => {
@@ -46,13 +49,6 @@ export default function PixelArtView({ project, variant, shown, onFail }: Projec
     const sent = actions.send(text, { answers: to });
     follow(text, sent);
     void sent.then(() => { quickReplying.current = false; });
-  };
-
-  /** What was typed on the letter. The reply box keeps its own draft. */
-  const say: SendTyped = (text, midLetter) => {
-    const sent = actions.send(text);
-    follow(text, sent, midLetter);
-    return sent;
   };
 
   const hasSince = talks && isProject;
@@ -76,27 +72,23 @@ export default function PixelArtView({ project, variant, shown, onFail }: Projec
   // to choose is answered by typing, and one that holds the turn has to be before anything goes on.
   const discusses = talks && question && question.asked.options.length > 0 && !question.asked.holdsTurn ? question.asked.id : null;
   useReplyBox(project, !shown ? null : !talks ? { jobs: 'folded' } : {
-    draft: reply.active?.draft,
-    disabled: reply.sending,
-    placeholder: reply.active ? 'Write a reply…' : discusses ? 'Ask without deciding' : undefined,
+    placeholder: discusses ? 'Ask without deciding' : talking && isPack(world) ? `Reply to ${project.people?.[id]?.name ?? project.agent}` : undefined,
     discusses,
     hides: { question: talking || (hasSince && sinceOpen), unsent: talking, error: Boolean(exchange?.refused) },
     // What has happened since the user's message says how they are doing too.
     jobs: hasSince && !talking ? 'hidden' : 'folded',
-    onChange: reply.save,
-    send: (message, transmit) => reply.send(message, (text) => {
+    send: (text, transmit) => {
       const sent = transmit(text);
-      if (text.trim()) follow(text, sent, reply.active?.list.hasAttribute('data-more'));
+      // With more of the letter still below, whoever is reading it stays where they are.
+      if (text.trim()) follow(text, sent, reply && document.querySelector(".talk[data-phase='voice'] .talk-list[data-more]") !== null);
       return sent;
-    }),
-    onPress: reply.active ? guardSend : undefined,
+    },
     openQuestion: () => void openQuestion(),
   });
 
   if (!shown) return null;
   return (
-    <>
-      {reply.header && project.replyBox.above && createPortal(reply.header, project.replyBox.above)}
+    <PackContext value={isPack(world) ? world : null}>
       {hasSince && (
         <ErrorBoundary name="Since" fallback={null} onError={() => setSinceOpen(false)}>
           <Suspense fallback={null}>
@@ -148,10 +140,10 @@ export default function PixelArtView({ project, variant, shown, onFail }: Projec
         onOpenJob={go.job}
         onShowPanel={project.panel && !project.panel.open ? project.panel.toggle : undefined}
         onFail={onFail}
-        exchange={exchange && reply.actions ? { ...exchange, reply: reply.actions, quickReply: project.connected ? sendQuickReply : undefined, say } : exchange}
+        exchange={exchange && reply ? { ...exchange, reply, quickReply: project.connected ? sendQuickReply : undefined } : exchange}
         onOpenChat={go.transcript}
         onMakeProject={actions.makeProject}
       />
-    </>
+    </PackContext>
   );
 }

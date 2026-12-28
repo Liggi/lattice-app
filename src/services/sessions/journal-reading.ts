@@ -18,11 +18,14 @@ import { hasSecret } from './reference-files.js';
 /** Raised when what is asked or kept changes enough that finished work should be read again. */
 export const READING = 1;
 /**
- * How many assignments a recurring choice has to be on. With two, somebody read
- * for one nearly always had one, down to which phone width they tried (all six
- * read on 27 December 2026); with three, two of the six did.
+ * How many separate pieces of work a recurring choice has to be on. With two,
+ * somebody read for one nearly always had one, down to which phone width they
+ * tried (all six read on 27 December 2026); with three, two of the six did.
  */
 export const RECURS = 3;
+/** How many pieces of work some examples are from. One is often given out as several assignments, and an assignment counts for one piece at most. */
+export const piecesIn = (on: readonly { conversationId: string; from: number; piece?: number }[]): number =>
+  new Set(new Map(on.map(({ conversationId, from, piece }) => [`${conversationId} ${from}`, piece])).values()).size;
 
 /** Something kept already, from this project, that this work may have carried on. */
 export interface Earlier { id: string; at: number; characterId: string; name: string; line: string; limit: string | null; quote: string; picture: Picture | null; settled: boolean; conversationId: string; from: number; since: { kind: JournalAfter['kind']; name: string; line: string }[] }
@@ -208,7 +211,7 @@ export function readJournal(answer: string, { assignment, name, told, reports, r
 
 /** One of their assignments, with all that was asked and reported on it. */
 export interface Worked { assignment: Assignment; told: Told[]; reports: Report[] }
-export interface ReadHabit { word: string; mark: HabitMark | null; because: string; on: { did: string; conversationId: string; from: number; seq: number; at: number; quote: string }[] }
+export interface ReadHabit { word: string; mark: HabitMark | null; because: string; on: { did: string; piece: number; conversationId: string; from: number; seq: number; at: number; quote: string }[] }
 
 export function habitsPrompt(name: string, worked: readonly Worked[], now: readonly Pick<ReadHabit, 'word' | 'because'>[], others: readonly Pick<ReadHabit, 'word' | 'mark' | 'because'>[] = []): { system: string; user: string } {
   const first = name.split(' ')[0], user = userName();
@@ -219,10 +222,11 @@ export function habitsPrompt(name: string, worked: readonly Worked[], now: reado
     '',
     'What counts:',
     '- The same decision, made again when different work gave them the chance. Somebody should be able to read the decision in one sentence and check each example against it.',
+    '- It was made in the work itself, and changed how it was done or what came of it. What a report tells its reader isn’t one, however often it comes back: how to undo a change, what to reload, which part is weakest or to look at first, what is left to do.',
     `- It was ${first}’s to make. If the message sending them to work, or a later one, asked for it, it isn’t a choice, however well they did it. Read what they were asked before you decide.`,
     '- It is concrete enough to picture. Being careful, thorough, honest or clear isn’t a decision, and neither is what nearly any capable agent does on nearly any task: testing the work, checking results, listing what wasn’t covered, following the brief.',
-    '- It wasn’t a standing instruction. Agents here are generally told to fix faults they come across, own their mistakes, say what they haven’t checked, back claims with evidence, credit others, recommend one way forward and disagree openly. Doing one of those is expected of everybody, so only a particular way of doing it that is their own could count. A detail of how something was tested isn’t one.',
-    '- It was on at least three pieces of work that are separate. Something looked for hard enough can be found twice in anybody. Rounds of one study, a design and its revision, or something built and then released are all one piece of work.',
+    '- It wasn’t a standing instruction. Agents here are generally told to fix faults they come across, own their mistakes, say what they haven’t checked, back claims with evidence, credit others, recommend one way forward, disagree openly, and say how a release can be undone. Doing one of those is expected of everybody, so only a particular way of doing it that is their own could count. A detail of how something was tested isn’t one.',
+    '- It was on at least three pieces of work that are separate. Something looked for hard enough can be found twice in anybody. Rounds of one study, a design and its revision, something built and then released, or one question measured again in several ways are all one piece of work, though they were given out as several assignments.',
     '',
     'Answer with one JSON object and nothing else: {"habits": [{"same", "separate", "word", "mark", "because", "on"}]}. Three at most, the clearest first.',
     '- "same": the decision they made each time, in one sentence. For your own checking; nobody is shown it.',
@@ -230,11 +234,11 @@ export function habitsPrompt(name: string, worked: readonly Worked[], now: reado
     `- "word": one ordinary adjective of up to 16 letters for it, such as a friend would use of them, that ${user} would understand without the sentence. It names the way they go about things and isn’t praise or a virtue: not honest, fair, conscientious or responsible.`,
     `- "mark": the drawing that means the same, or null when none does. One of: ${Object.entries(HABIT_MARKS).map(([id, means]) => `"${id}" (${means})`).join(', ')}, ${TRAITS.map((each) => `"${each}"`).join(', ')}.`,
     '- "because": what they keep doing, in one plain sentence of up to 90 characters, specific to them, starting with a verb in the present tense and without the name.',
-    '- "on": the examples, each {"report": its id, "quote": one passage of up to 260 characters copied exactly from that report which shows it, "did": what they did, in one plain sentence of up to 130 characters starting with the verb}. The clearest one or two from each piece of work.',
+    '- "on": the examples, each {"report": its id, "piece": the number of the separate piece of work it is from, counting from 1 and the same for every example from one piece, "quote": one passage of up to 260 characters copied exactly from that report which shows it, "did": what they did, in one plain sentence of up to 130 characters starting with the verb}. The clearest one or two from each piece of work.',
     '',
     `${user} doesn’t know the project’s code words, so “because” and “did” have to make sense to somebody who has read nothing else. Every number and name has to be in the sources. Say nothing of learning, improving or skill. Leave out anything private about ${user} or other people. Write people as “they”.`,
     TO_READER(user),
-    ...(others.length > 0 ? ['', `What is on others’ sheets here: ${others.map(({ word, mark, because }) => `${word}${mark ? `, drawn as "${mark}"` : ''} (${because})`).join('; ')}. If what ${first} does is the same decision as one of these, give it the same word and drawing, so that one way of working doesn’t look like two. That others do it is no reason to give it to ${first}.`] : []),
+    ...(others.length > 0 ? ['', `What is on others’ sheets here: ${others.map(({ word, mark, because }) => `${word}${mark ? `, drawn as "${mark}"` : ''} (${because})`).join('; ')}. That others do it is no reason to give it to ${first}: it is a sign that it is how work is done here, so leave it out unless ${first}’s own examples would have been enough with nobody else’s to go by. If they would, give it the same word and drawing, so that one way of working doesn’t look like two.`] : []),
     ...(now.length > 0 ? ['', `Their sheet says this at the moment: ${now.map(({ word, because }) => `${word} (${because})`).join('; ')}. Give one again in the same words if it still holds by all of the above, with any newer example, and leave it out if it doesn’t.`] : []),
   ].join('\n');
   let n = 0;
@@ -253,12 +257,12 @@ export function readHabits(answer: string, name: string, worked: readonly Worked
   const habits = listIn(given, 'habits').flatMap((each): ReadHabit[] => {
     const word = capital(words(each.word).toLowerCase()), because = capital(words(each.because)).replace(/\.$/, ''), mark = words(each.mark) as HabitMark;
     const on = listIn(each, 'on').flatMap((it): ReadHabit['on'] => {
-      const report = reports[Number(/^R(\d+)$/.exec(words(it.report))?.[1]) - 1], quote = words(it.quote), did = capital(words(it.did));
-      if (!report || !isIn(quote, report.text) || quote.length > MOST.quote || hasSecret(quote) || used.has(plain(quote)) || !reads(did, MOST.did)) { refused.push(`${word}: an example doesn’t hold: ${did}`); return []; }
-      return [{ did, conversationId: report.assignment.conversationId, from: report.assignment.from, seq: report.seq, at: report.at, quote: shown(quote) }];
+      const report = reports[Number(/^R(\d+)$/.exec(words(it.report))?.[1]) - 1], quote = words(it.quote), did = capital(words(it.did)), piece = Number(it.piece);
+      if (!report || !Number.isInteger(piece) || piece < 1 || !isIn(quote, report.text) || quote.length > MOST.quote || hasSecret(quote) || used.has(plain(quote)) || !reads(did, MOST.did)) { refused.push(`${word}: an example doesn’t hold: ${did}`); return []; }
+      return [{ did, piece, conversationId: report.assignment.conversationId, from: report.assignment.from, seq: report.seq, at: report.at, quote: shown(quote) }];
     });
     const why = !/^[\p{L}-]{3,16}$/u.test(word) ? 'its word won’t do' : !reads(because, 110) ? 'its sentence won’t do'
-      : new Set(on.map(({ conversationId, from }) => `${conversationId} ${from}`)).size < RECURS ? 'it is not on enough assignments' : null;
+      : piecesIn(on) < RECURS ? 'it is not on enough separate pieces of work' : null;
     if (why) { refused.push(`${word}: ${why}`); return []; }
     for (const { quote } of on) used.add(plain(quote));
     return [{ word, because, on, mark: mark in HABIT_MARKS || (TRAITS as readonly string[]).includes(mark) ? mark : null }];

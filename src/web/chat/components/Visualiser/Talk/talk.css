@@ -40,7 +40,7 @@
 .talk-outbox { width: min(calc(100% - 32px), 46rem); font-size: 15px; line-height: 1.5; user-select: text; -webkit-user-select: text; pointer-events: none; }
 .talk-outbox .talk-line { pointer-events: auto; }
 .talk-asked { max-width: min(calc(100% - 151px), calc(46rem - 119px)); font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; pointer-events: none; }
-.talk[data-back] ~ .talk-asked, .talk[data-tight] ~ .talk-asked { display: none; }
+.talk[data-back] ~ .talk-asked, .talk[data-tight]:not([data-in-row]) ~ .talk-asked { display: none; }
 /* Faded until it is read, as the messages above the reply box are in Chat. */
 .talk-line[data-waits] .talk-yours { opacity: .7; }
 .talk-undelivered { margin-top: 5px; color: #ffb4aa; font-size: 13px; line-height: 1.4; }
@@ -65,6 +65,8 @@
   --color-surface: #d0eded; --color-surface-2: #89c2db55; --color-line: #21599738; --color-line-2: #2159975c;
 }
 .talk[data-phase='voice'][data-brief] { width: min(calc(100% - 54px), 38rem); }
+/* As wide as any on the narrowest phones, for the quick replies to fit in their row. Before they open too, or their button would move from under the finger and leave one that sends beside it. */
+@media (max-width: 365px) { .talk[data-phase='voice'][data-brief] { width: calc(100% - 32px); } }
 .talk[data-phase='voice']::before, .talk[data-phase='voice']::after { content: ''; position: absolute; inset: 0; background: var(--rim); clip-path: var(--cut); pointer-events: none; }
 .talk[data-phase='voice']::after { inset: 3px; background: var(--lip); }
 .talk[data-phase='voice'] .talk-body {
@@ -162,16 +164,20 @@
 .scene .talk[data-low][data-phase='voice'] .talk-who { top: calc(100% + 6px); left: 106px; right: auto; gap: 0; padding: 0 5px; font-size: 0; }
 .talk[data-low][data-phase='voice'] .talk-who svg { display: none; }
 /* While a reply is typed there, the letter has their room. Scrolling it still works, and putting the keyboard away brings them back. */
-.scene .talk[data-typing] :is(.talk-tools, .talk-who, .letter-reply), .scene .talk[data-typing][data-phase='voice'].talk[data-tight] > .talk-more, .talk[data-typing] .talk-tail { display: none; }
+.scene .talk[data-typing] :is(.talk-tools, .talk-who), .scene .talk[data-typing]:is([data-low], [data-over]) .letter-reply, .talk[data-typing][data-over] .talk-tail, .scene .talk[data-typing][data-phase='voice'].talk[data-tight] > .talk-more { display: none; }
 /* On a phone held sideways who it is goes beside the letter, which leaves them room for the longest name anybody is given. */
-@container scene (min-width: 660px) {
+@container scene (min-width: 540px) {
   .talk[data-low][data-phase='voice'] { max-width: min(32rem, calc(100cqw - 248px)); }
   .scene .talk[data-low][data-phase='voice'] .talk-who { top: 0; left: auto; right: calc(100% + 6px); flex-direction: column; gap: 2px; width: max-content; max-width: 108px; height: auto; padding: 5px 9px 7px; font-size: 13.5px; line-height: 1.2; text-align: center; white-space: normal; overflow-wrap: anywhere; }
+  /* And the buttons on its other side, so that the words have all the height there is. */
+  .scene .talk[data-low][data-phase='voice'] .talk-tools { top: 0; left: calc(100% + 6px); right: auto; }
+  .scene .talk[data-low][data-phase='voice'] > .talk-more { top: 44px; left: calc(100% + 6px); right: auto; }
 }
 /* So few lines show there that a word says there are more before them. */
 .talk[data-phase='voice'] > .talk-back { display: none; }
-.talk[data-tight]:not([data-side-tools])[data-phase='voice'] > .talk-back { display: flex; top: calc(100% + 6px); }
-.talk[data-tight]:not([data-side-tools])[data-phase='voice'] > .talk-more:not(.talk-back) ~ .talk-back { right: 50px; }
+.talk[data-tight]:not([data-side-tools])[data-phase='voice'] > .talk-back { display: flex; top: calc(100% + 12px); white-space: nowrap; }
+.talk[data-tight]:not([data-side-tools])[data-phase='voice'] > .talk-more:not(.talk-back) ~ .talk-back { right: 50px; font-size: 0; }
+@container scene (min-width: 540px) { .scene .talk[data-low]:not([data-side-tools])[data-phase='voice'] > .talk-back.talk-back { top: 88px; left: calc(100% + 6px); right: auto; } }
 
 .talk-post { position: absolute; inset: 0; z-index: 24; pointer-events: none; }
 .scene canvas.talk-post { image-rendering: auto; }

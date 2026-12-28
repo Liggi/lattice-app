@@ -65,12 +65,15 @@ describe('ProcessManagerClient revives a daemon that stopped', () => {
   });
 
   it('doubles the delay while the daemon will not start', async () => {
+    // Time that passes only when told to: on a slow machine the real time spent here used up the 100ms left below.
+    vi.useFakeTimers();
     await startDaemon();
     const revive = vi.fn(async () => { throw new Error('daemon entry missing'); });
     client = new ProcessManagerClient(socketPath, { revive });
     await client.connect();
+    const disconnected = new Promise((resolve) => client.once('daemon-disconnected', resolve));
     await stopDaemon();
-    await vi.waitFor(() => expect(client.isConnected()).toBe(false));
+    await disconnected;
 
     await vi.advanceTimersByTimeAsync(2_000);
     expect(revive).toHaveBeenCalledTimes(1);

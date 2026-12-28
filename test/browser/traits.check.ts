@@ -52,12 +52,62 @@ for (const world of worlds) {
     await expect(traits.getByRole('button')).toHaveText([/Protective|Concise/, /Protective|Concise/]);
     await page.screenshot({ path: info.outputPath(`${world}-earned-sheet.png`) });
     await traits.getByRole('button', { name: 'Protective' }).click();
-    await expect(sheet(page)).toContainText('Changed a test along with the code, 3 of the last 3 times they worked, across 2 assignments');
+    await expect(sheet(page)).toContainText('Gives the tests some attention too when changing the code');
+    // No memory shows it, so there is none, and how it was earned waits to be asked for.
+    await expect(sheet(page).locator('.trait-example')).toHaveCount(0);
+    const earned = sheet(page).getByText('Changed a test along with the code, 3 of the last 3 times they worked, across 2 assignments');
+    await expect(earned).toBeHidden();
+    await page.screenshot({ path: info.outputPath(`${world}-earned-line.png`) });
+    await sheet(page).getByText('How they earned this').click();
+    await expect(earned).toBeVisible();
     await page.screenshot({ path: info.outputPath(`${world}-earned-why.png`) });
     await sheet(page).getByRole('button', { name: 'Forget' }).click();
     await expect(traits.getByRole('button', { name: 'Protective' })).toHaveCount(0);
     await traits.getByRole('button', { name: 'Undo' }).click();
     await expect(traits.getByRole('button', { name: 'Protective' })).toBeVisible();
+  });
+
+  test(`${world}: a trait has a memory of a time it counts, which opens in their journal and at the report it is from`, async ({ page, lattice, project, openProject }, info) => {
+    const [worker] = project.workers, SAID = 'the headland label was hidden behind the lighthouse';
+    const work = async (say: string): Promise<void> => {
+      for (const step of [
+        { tool: 'Read', input: { file_path: '/atlas/map/names.ts' } },
+        { tool: 'Edit', input: { file_path: '/atlas/map/names.ts', old_string: 'a', new_string: 'b' } },
+        { tool: 'Read', input: { file_path: '/atlas/map/printed.png' } },
+      ]) await project.act(worker, step);
+      await project.act(worker, { say, end: true });
+    };
+    await work('The coast names are in.');
+    await project.send(worker, 'The headlands next.', { task: 'Place the headland names' }); await work(`On the printed sheet ${SAID}. I moved it out over the water, where there is room for all of it.`);
+    await expect.poll(() => lattice.call(`/api/test/remember/${worker}`, { title: 'Headland label', line: 'NAME saw a headland label hidden behind the lighthouse, and moved it out over the water.', quote: SAID }).then(() => true, () => false)).toBe(true);
+    await project.send(worker, 'The islands now.', { task: 'Place the island names' }); await work('The island names are in.');
+    await openProject(project, { world });
+    await (await openCard(page, 'Place the island names')).getByRole('button', { name: /^About / }).click();
+    const its = sheet(page), example = its.locator('.trait-example');
+    await its.locator('.sheet-traits').getByRole('button', { name: 'Observant' }).click();
+    await expect(example).toContainText('saw a headland label hidden behind the lighthouse');
+    await expect(example).toContainText(SAID);
+    await page.screenshot({ path: info.outputPath(`${world}-memory.png`) });
+    await its.getByText('How they earned this').click();
+    await expect(its.getByText('Looked at a picture of the result, 3 of the last 3 times they worked, across 3 assignments')).toBeVisible();
+    await its.locator('.sheet-page').evaluate((it) => { it.scrollTop = it.scrollHeight; });
+    await page.screenshot({ path: info.outputPath(`${world}-memory-earned.png`) });
+    expect(await its.locator('.sheet-page').evaluate((it) => it.scrollWidth - it.clientWidth)).toBe(0);
+    // The entry is on the assignment it came of, and closing it comes back here. Forgotten, it is no longer shown for the trait.
+    await example.locator('.journal-row').click();
+    await expect(its.locator('.journal-reader')).toContainText('Place the headland names');
+    await page.keyboard.press('Escape');
+    await expect(example.locator('.journal-row')).toBeFocused();
+    await example.locator('.journal-row').click();
+    await its.getByRole('button', { name: 'Forget' }).click();
+    await expect(its.getByText('Takes a look at how it turned out')).toBeVisible();
+    await expect(example).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await its.getByRole('button', { name: 'Undo' }).click();
+    await its.locator('.sheet-traits').getByRole('button', { name: 'Observant' }).click();
+    await example.getByText('View source').click();
+    await expect(page.getByText(SAID).locator('visible=true').first()).toBeInViewport();
+    await page.screenshot({ path: info.outputPath(`${world}-memory-source.png`) });
   });
 
   test(`${world}: what whoever leads did with the messages they wrote is in their journal, and opens where it happened`, async ({ page, project, openProject, isMobile }, info) => {
@@ -82,6 +132,7 @@ for (const world of worlds) {
     await sheet(page).evaluate((it) => Promise.all(it.getAnimations().map(({ finished }) => finished)));
     await page.screenshot({ path: info.outputPath(`${world}-lead-sheet.png`) });
     await sheet(page).locator('.sheet-traits').getByRole('button', { name: 'Connecting' }).click();
+    await sheet(page).getByText('How they earned this').click();
     await expect(sheet(page)).toContainText('Named another of the workers when writing to one, 3 of the last 3 messages to workers, across 2 pieces of work');
     await page.screenshot({ path: info.outputPath(`${world}-lead-why.png`) });
     await sheet(page).getByText('See where this happened').click();

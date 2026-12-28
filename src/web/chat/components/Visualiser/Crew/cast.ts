@@ -16,7 +16,7 @@ import { lookOf } from '../Elsewhere/dress'
 import { isGesture } from '@/utils/work-gestures'
 import { paintFlight, type Flight } from '../Deskwork/fleet'
 import { proof, table, telescope } from './instruments'
-import { question, thought, words } from './thoughts'
+import { question, thought, words, wordsToo } from './thoughts'
 import { gesture, heldSignal } from '../Arrivals/hello'
 import { perform, withHands, type Hands } from '../Together/acting'
 import { atWork } from '../Together/atwork'
@@ -134,7 +134,8 @@ function someone(p:Pen,layout:Layout,a:Part,f:Frame,t:number,screens:readonly Sc
 }
 
 /** What is drawn with whoever is at it: the table, the easel and the ledger before them, whose hands are on top of what is there, and the telescope after. */
-const FITTINGS:readonly (readonly [place:number,order:number,draw:(p:Pen,layout:Layout,a:Part,t:number,f:Frame)=>void])[]=[[0,-.5,table],[5,-.5,proof],[1,-.5,laidOut],[9,.5,telescope]]
+export type Fitting=(p:Pen,layout:Layout,a:Part,t:number,f:Frame)=>void
+const FITTINGS:readonly (readonly [place:number,order:number,draw:Fitting])[]=[[0,-.5,table],[5,-.5,proof],[1,-.5,laidOut],[9,.5,telescope]]
 
 /** What people have put down. */
 export interface Lying {/** What the project's jobs run on, which is always there. */machine?:Press;/** What is on the table, and whether each has been opened. */tray:readonly boolean[];/** What the Fleet's couriers have set off with. */flights?:readonly Flight[];left:readonly {x:number;y:number;shows:number}[];/** What whoever the conversation is with keeps, or the lantern of a new project. `foot` is what it stands on meeting the ground. */kept?:{what:'carving'|'light';animal?:Dweller;x:number;y:number;foot:number;shows:number}}
@@ -142,7 +143,13 @@ export interface Lying {/** What the project's jobs run on, which is always ther
 export type PaintRide=(p:Pen,riders:()=>void)=>void
 
 /** Everyone, and what they work at, from the back of the scene to the front. */
-export function paintCast(p:Pen,layout:Layout,parts:readonly Part[],t:number,screens:readonly Screen[]=[],lying:Lying,ride?:PaintRide,parked=true):void{
+/** What a world of its own draws among the people: its things in their order, and its own table, press and the rest in place of the harbour's. */
+export interface Scenery {
+  things:readonly {y:number;draw:(p:Pen,t:number)=>void}[]
+  fittings?:Partial<Record<number,Fitting>>
+  machine?:(p:Pen,machine:Press,t:number)=>void
+}
+export function paintCast(p:Pen,layout:Layout,parts:readonly Part[],t:number,screens:readonly Screen[]=[],lying:Lying,ride?:PaintRide,parked=true,scenery?:Scenery):void{
   const {moon,stations}=layout,frames=new Map(parts.map((part)=>[part,gesture(part,pose(part,part.clock??t),moon)]))
   setTime(t)
   const hands=new Map(parts.map((part)=>[part,part.doing||part.holds||part.gait?perform(part,frames.get(part)!,layout,t):atWork(part,frames.get(part)!,layout,part.clock??t)]))
@@ -150,17 +157,18 @@ export function paintCast(p:Pen,layout:Layout,parts:readonly Part[],t:number,scr
   const draw=(a:Part):void=>someone(p,layout,a,frames.get(a)!,t,screens,hands.get(a))
   // Whoever goes to meet somebody leaves their place as it is.
   const here=[...parts,...parts.flatMap(({back,grown,activity})=>back===undefined?[]:{...away(back,layout),open:1,grown,activity})],at=new Map(here.map((part)=>[part.place,part]))
-  weather(p,layout,here,t,parked)
+  if(!scenery)weather(p,layout,here,t,parked)
   const riding=parts.filter(({aboard})=>aboard?.in),off=moon?[]:parts.filter(({aboard})=>aboard&&!aboard.in)
   const items=parts.filter((a)=>!riding.includes(a)&&!off.includes(a)).map((a)=>({y:a.y+towards(a),draw:()=>draw(a)}))
   for(const [place,order,fitting] of FITTINGS){
     const a=at.get(place)??away(place,layout),f=frames.get(a)??pose(a,t)
-    items.push({y:stations[place][1]+order,draw:()=>fitting(p,layout,a,a.clock??t,f)})
+    items.push({y:stations[place][1]+order,draw:()=>(scenery?.fittings?.[place]??fitting)(p,layout,a,a.clock??t,f)})
   }
   const machine=lying.machine
   // The planks run behind the first lamp on the bridge.
-  if(machine&&!moon&&!layout.phone)items.push({y:-Infinity,draw:()=>planks(p)},{y:139,draw:()=>lamp(p,303,139,5)})
-  if(machine)items.push({y:machine.y-.3,draw:()=>paintPress(p,machine,moon,t)})
+  if(machine&&!moon&&!scenery&&!layout.phone)items.push({y:-Infinity,draw:()=>planks(p)},{y:139,draw:()=>lamp(p,303,139,5)})
+  if(machine)items.push({y:machine.y-.3,draw:()=>scenery?.machine?scenery.machine(p,machine,t):paintPress(p,machine,moon,t)})
+  for(const {y,draw:thing} of scenery?.things??[])items.push({y,draw:()=>thing(p,t)})
   if(lying.tray.length)items.push({y:stations[0][1]-.4,draw:()=>tray(p,layout,lying.tray)})
   for(const {x,y,shows} of lying.left)items.push({y:y-1,draw:()=>hung(p,x,y,moon,shows)})
   const {kept}=lying
@@ -182,15 +190,16 @@ export function paintCast(p:Pen,layout:Layout,parts:readonly Part[],t:number,scr
 export function paintThoughts(p:Pen,layout:Layout,parts:readonly Part[]):void{
   for(const a of parts){
     if(a.bearing==='asking'){const [x,y]=a.asksAt??[a.x,a.y];question(p,x,y-headroom(lookOf(a.id)))}
-    else if(a.unheard)words(p,a.x,a.y-headroom(lookOf(a.id)),layout.moon)
+    else if(a.unheard&&!a.activity)words(p,a.x,a.y-headroom(lookOf(a.id)),layout.moon)
     else{
       const clear=Math.min(1,...parts.map((b)=>b===a||b.place>=0?1:covered(a,b)))
-      if(clear===1){thought(p,a,layout.moon);continue}
+      if(clear===1){thought(p,a,layout.moon);if(a.unheard)wordsToo(p,a,layout.moon);continue}
       const v=veil??=surface(VEIL.w,VEIL.h),left=a.x-VEIL.x,top=a.y-VEIL.y-10
       v.g.clearRect(0,0,VEIL.w,VEIL.h)
       v.g.save()
       v.g.translate(-left,-top)
       thought(v,a,layout.moon)
+      if(a.unheard)wordsToo(v,a,layout.moon)
       v.g.restore()
       p.g.save()
       p.g.globalAlpha=clear

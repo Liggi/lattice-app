@@ -28,7 +28,7 @@ import { keptHere, weighed, weighByRecentWork } from './familiar-faces.js';
 import { itemsFor, learn, material, quotes, recordUse, reinforce, retire } from './knowledge.js';
 import { writeGists } from './note-gists.js';
 import { usersMessages } from './message-reactions.js';
-import { personOf } from './people.js';
+import { cameWithNothing, personOf } from './people.js';
 import { latticeCli } from './pickup-prompts.js';
 import { UserName, userName } from '../user-profile.js';
 
@@ -50,6 +50,10 @@ const write = (conversationId: string, type: string, data: unknown): number | nu
   const manager = getHarnessSessionManager();
   return manager ? appendCustomHarnessEvent(manager, conversationId, type, data)?.seq ?? null : null;
 };
+
+/** What they go by in this conversation, and all of theirs that it is ever given. */
+const goesBy = (characterId: string, conversationId: string, which: Parameters<typeof itemsFor>[2]): CharacterItem[] =>
+  itemsFor(characterId, conversationId, cameWithNothing(conversationId) ? { ...which, learnedIn: conversationId } : which);
 
 // ---------------------------------------------------------------------------
 // In front of them
@@ -97,7 +101,7 @@ const bearOn = (items: readonly CharacterItem[], work: Work, most: number): Char
  */
 export function arrivesWith(conversationId: string, characterId: string, because: readonly CharacterItem[], work: { task?: string | null; brief: string }): { text: string; shown: CharacterOfferedData } | null {
   try {
-    const others = itemsFor(characterId, conversationId, { limit: LOOKED_THROUGH }).filter(({ id }) => !because.some((item) => item.id === id));
+    const others = goesBy(characterId, conversationId, { limit: LOOKED_THROUGH }).filter(({ id }) => !because.some((item) => item.id === id));
     const items = [...because, ...bearOn(others, workOf(work.task, work.brief), BROUGHT)].slice(0, BROUGHT);
     if (!items.length) return null;
     const cli = latticeCli();
@@ -149,7 +153,7 @@ export function buildPracticeNote(conversationId: string, input: string): string
   const { shown, lost } = shownIn(conversationId);
   const characterId = personOf(conversationId);
   if (!characterId) return '';
-  const still = shown.size ? itemsFor(characterId, conversationId, { ids: [...shown.keys()], limit: shown.size }) : [];
+  const still = shown.size ? goesBy(characterId, conversationId, { ids: [...shown.keys()], limit: shown.size }) : [];
   const withdrawn = [...shown.keys()].filter((id) => !still.some((item) => item.id === id));
   const moved = still.filter((item) => {
     const was = shown.get(item.id)!;
@@ -158,7 +162,7 @@ export function buildPracticeNote(conversationId: string, input: string): string
   // A report from a worker is about their work, not a new piece of this one's.
   const message = stripContextRestore(input);
   const fresh = isWorkerInput(message) ? []
-    : bearOn(itemsFor(characterId, conversationId, { limit: LOOKED_THROUGH }).filter(({ id }) => !shown.has(id)), workOf(null, message), BROUGHT);
+    : bearOn(goesBy(characterId, conversationId, { limit: LOOKED_THROUGH }).filter(({ id }) => !shown.has(id)), workOf(null, message), BROUGHT);
   if (!withdrawn.length && !moved.length && !fresh.length) return '';
   const cli = latticeCli();
   const text = [
@@ -192,14 +196,14 @@ export const everyonesHere = (conversationId: string): CharacterItem[] => keptHe
 /** One of the things they can go by from here, or null when there is no such thing. */
 function theirs(conversationId: string, itemId: string): CharacterItem | null {
   const characterId = personOf(conversationId);
-  return (characterId && itemsFor(characterId, conversationId, { ids: [itemId], limit: 1 })[0]) || null;
+  return (characterId && goesBy(characterId, conversationId, { ids: [itemId], limit: 1 })[0]) || null;
 }
 
 /** Everything they have here, or one thing as it is now. Only opening one is a use of it. */
 export function recall(conversationId: string, itemId?: string): Recalled | null {
   if (!itemId) {
     const characterId = personOf(conversationId);
-    return characterId ? { items: itemsFor(characterId, conversationId, { limit: LOOKED_THROUGH }) } : null;
+    return characterId ? { items: goesBy(characterId, conversationId, { limit: LOOKED_THROUGH }) } : null;
   }
   const item = theirs(conversationId, itemId);
   if (!item) return null;
@@ -230,7 +234,7 @@ export function noteOpened({ type, sessionId, seq, data }: SessionEvent): void {
     let known = offeredFiles.get(sessionId);
     if (!known) {
       const ids = [...shownIn(sessionId).shown.keys()], characterId = ids.length ? personOf(sessionId) : null;
-      const items = characterId ? itemsFor(characterId, sessionId, { ids, limit: ids.length }) : [];
+      const items = characterId ? goesBy(characterId, sessionId, { ids, limit: ids.length }) : [];
       known = { upTo: seq, files: new Map(items.flatMap(({ id, reference }) => (reference?.path ? [[reference.path, id] as const] : []))) };
       offeredFiles.set(sessionId, known);
     }

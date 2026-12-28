@@ -10,6 +10,7 @@
  * reads the environment of the processes agents start to tell their projects.
  */
 
+import Database from 'better-sqlite3';
 import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -29,9 +30,11 @@ export const USAGE_LOG_PATH = path.join(LATTICE_LOG_DIR, 'usage.jsonl');
 /** About two months of lines. The two months before are kept as well. */
 const LOG_BYTES = 100 * 1024 * 1024;
 
-/** Often enough to see a browser test, which runs for a minute or so. Each look starts one process. */
-const LOOK_MS = 15_000;
-const LOOKS_IN_A_LINE = 4;
+/** Often enough that a browser test, which runs for a minute or so, gives way for most of it. Each look starts one process. */
+const LOOK_MS = 5_000;
+const LOOKS_IN_A_LINE = 12;
+/** Longer than a look: `ps` is slowest when the computer is overloaded, which is when browsers most need putting aside. */
+const PS_TIMEOUT_MS = 15_000;
 /** With 20 busy processes, the slowest 5% of short tasks took 34ms, 29ms with those at 10 and 17ms with them at 15 (27 Dec 2026). */
 export const AGENT_PRIORITY = 15;
 
@@ -48,7 +51,8 @@ export function readRunning(output: string): Running[] {
 
 /** What to call a process: its program, and the script it runs. Never its other arguments, which can hold anything. */
 export function labelOf(command: string): string {
-  if (/ms-playwright|headless.shell|Chrome for Testing/.test(command)) return 'test browser';
+  // By the program itself: a shell or an agent can have a browser's name in what it was given, and is not to be put in the background for it.
+  if (/^((\/bin\/)?bash )?\/\S*(ms-playwright\/|headless.shell|Google Chrome for Testing)/.test(command)) return 'test browser';
   const [program = '', ...rest] = command.split(' '), name = path.basename(program);
   const script = /^(node|python[\d.]*|Python|bun|deno|ruby|bash|sh|zsh)$/.test(name) ? rest.find((part) => /\.(\w?[jt]sx?|py|rb|sh)$/.test(part) && !/preflight|loader/.test(part)) : undefined;
   return script ? `${name} ${path.basename(script)}` : name;
@@ -69,8 +73,22 @@ export function under(roots: ReadonlySet<number>, running: readonly Running[], a
   return found;
 }
 
+/** The processes of browser checks that have a turn or wait for one, as `test/browser/turns.ts` keeps them. */
+export function checksTakingTurns(folder = process.env.LATTICE_CHECKS_DIR ?? `/tmp/lattice-checks-${os.userInfo().uid}`): Set<number> {
+  const file = path.join(folder, 'turns-1.db');
+  if (!fs.existsSync(file)) return new Set();
+  try {
+    const db = new Database(file, { readonly: true });
+    // One that has not said it is there for a minute has gone, and its number may be another's by now.
+    try { return new Set(db.prepare('SELECT pid FROM claims WHERE seen > ?').pluck().all(Date.now() - 60_000) as number[]); } finally { db.close(); }
+  } catch (error) {
+    logger.warn('Could not read which browser checks have a turn, so theirs go in the background too', { error: error instanceof Error ? error.message : String(error) });
+    return new Set();
+  }
+}
+
 const run = (args: string[]): Promise<string> => new Promise((resolve, reject) => {
-  execFile('ps', args, { maxBuffer: 64 * 1024 * 1024, timeout: LOOK_MS }, (error, stdout) => {
+  execFile('ps', args, { maxBuffer: 64 * 1024 * 1024, timeout: PS_TIMEOUT_MS }, (error, stdout) => {
     // It says so when one of those asked about has ended, and still answers for the rest.
     // Cut off by the time limit, what it had listed is not everything, and all it left out would look newly started.
     if (error && (error.killed || !stdout)) reject(error); else resolve(stdout);
@@ -101,6 +119,8 @@ interface Used { cpuSeconds: number; mb: number; processes: number; by: Map<stri
 
 export function createUsageRecord(agentRunner: () => Promise<number | null>): { look: () => Promise<void> } {
   let before = new Map<number, Running>(), projects = new Map<number, string | null>(), runner: number | null = null, looks = 0, since = Date.now();
+  /** Each test browser's processes, and whether they were put in the background. */
+  let inBackground = new Map<number, boolean>();
   let used = new Map<string | null, Used>();
 
   /** New processes only, as each says for as long as it runs. One that doesn't say belongs with whoever started it. */
@@ -115,6 +135,25 @@ export function createUsageRecord(agentRunner: () => Promise<number | null>): { 
       for (const { pid, parent } of fresh) if (!known.get(pid) && known.get(parent)) known.set(pid, known.get(parent)!);
     }
     projects = known;
+  }
+
+  /**
+   * Chrome sets the priority of its own threads, so on a Mac they ran at 37 whatever `nice` said, and the server at 31.
+   * In the background they run at 4, and so does whatever they start. With about 50 of their processes busy, the server was
+   * held up for 10 to 19% of the time before and 0 to 3% after (28 Dec 2026).
+   * This goes for every test browser, as a job started with `lattice run` is no longer under the agent that started it, except
+   * those of browser checks that share turns: there are only ever a few of these at once, and in the background they took so
+   * long to draw that checks failed on their time limits.
+   */
+  function putBrowsersInBackground(running: readonly Running[]): void {
+    if (process.platform !== 'darwin') return;
+    const taking = under(checksTakingTurns(), running, new Set());
+    const now = new Map(running.filter(({ command }) => labelOf(command) === 'test browser').map(({ pid }) => [pid, !taking.has(pid)]));
+    // One seen for the first time is told either way, as it starts out like the browser that started it.
+    for (const [pid, back] of now) if (inBackground.get(pid) !== back) {
+      execFile('/usr/sbin/taskpolicy', [back ? '-b' : '-B', '-p', String(pid)], () => { /* it has already ended */ });
+    }
+    inBackground = now;
   }
 
   function giveWay(running: readonly Running[]): void {
@@ -147,6 +186,7 @@ export function createUsageRecord(agentRunner: () => Promise<number | null>): { 
       const running = readRunning(await run(['-Ao', 'pid=,ppid=,nice=,time=,rss=,command=']));
       if (!running.some(({ pid }) => pid === runner)) runner = await agentRunner().catch(() => null);
       giveWay(running);
+      putBrowsersInBackground(running);
       await findProjects(running);
       const first = before.size === 0;
       for (const each of used.values()) { each.mb = 0; each.processes = 0; }
@@ -170,7 +210,8 @@ export function createUsageRecord(agentRunner: () => Promise<number | null>): { 
 let timer: NodeJS.Timeout | null = null;
 /** `agentRunner` is the process that runs the Claude agents. */
 export function startUsageRecord(agentRunner: () => Promise<number | null>): void {
-  if (timer || process.platform === 'win32') return;
+  // Only the real server looks after the computer: those of browser checks, a dozen at a time, each undid what it had set for the others' browsers.
+  if (timer || process.platform === 'win32' || process.env.NODE_ENV === 'test') return;
   if (os.getPriority() > 0) logger.warn('The server itself is running at low priority, so everything else on this computer goes first', { priority: os.getPriority() });
   try {
     if (fs.statSync(USAGE_LOG_PATH).size > LOG_BYTES) fs.renameSync(USAGE_LOG_PATH, USAGE_LOG_PATH.replace('.jsonl', '.old.jsonl'));

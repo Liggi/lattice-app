@@ -8,7 +8,7 @@ import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { SLEEP_AFTER_MS } from '../../constants/session-sleep.js';
 import { HABITS, type Habit } from '../../types/character.js';
-import { faceFor, type Seen } from '../../utils/cast.js';
+import { faceFor, ORIGINALS, type Seen } from '../../utils/cast.js';
 import { DatabaseProvider } from '../infrastructure/database-provider.js';
 import { nameNew } from './people-names.js';
 
@@ -36,7 +36,7 @@ export function projectOf(conversationId: string): string {
 
 function begin(conversationId: string, characterId: string, at: number, awaySince: number | null, because: readonly string[] | undefined): void {
   db().prepare('INSERT INTO character_sittings (conversation_id, character_id, began_at, away_since, because) VALUES (?, ?, ?, ?, ?)')
-    .run(conversationId, characterId, at, awaySince, because?.length ? JSON.stringify(because) : null);
+    .run(conversationId, characterId, at, awaySince, because ? JSON.stringify(because) : null);
 }
 
 /** The user's own name for somebody. False when somebody else has it. */
@@ -73,6 +73,9 @@ export function peopleIn(conversationIds: readonly string[]): Map<string, Person
 
 /** Null only when there is no such conversation. */
 export const personOf = (conversationId: string): string | null => peopleIn([conversationId]).get(conversationId)?.characterId ?? null;
+
+/** Somebody who has never been in a picture, on a page about them. It is always the same, and isn't kept: who they look like is settled when they are first drawn in one. */
+export const passingLook = (characterId: string): number => [...characterId].reduce((sum, letter) => (sum * 31 + letter.charCodeAt(0)) % 9973, 7) % ORIGINALS;
 
 /**
  * What somebody is drawn as is settled the first time they are drawn, and then
@@ -116,9 +119,18 @@ export function freeOf(characterIds: readonly string[], now = Date.now()): Set<s
   return new Set(characterIds.filter((id) => !busy.has(id)));
 }
 
+/**
+ * They came back only because they had done work like it, and with nothing they
+ * had kept. In this conversation they have what they learn in it and no more,
+ * as somebody new would (`goesBy` in practice.ts, and `learn`).
+ */
+export function cameWithNothing(conversationId: string): boolean {
+  return db().prepare(`SELECT 1 FROM character_sittings WHERE conversation_id = ? AND because = '[]'`).get(conversationId) !== undefined;
+}
+
 export type Assigned = { ok: true; characterId: string } | { ok: false; code: 'busy' | 'already-somebody' | 'not-found' };
 
-/** Says who a new conversation is with, before anybody has asked. `new` is somebody nobody has met. */
+/** Says who a new conversation is with, before anybody has asked. `new` is somebody nobody has met. `returnedBecause` is which of their notes brought them back, and with an empty list none come with them. */
 export function assignPerson(conversationId: string, who: string, { returnedBecause }: { returnedBecause?: readonly string[] } = {}): Assigned {
   return db().transaction((): Assigned => {
     const exists = db().prepare('SELECT 1 FROM conversations WHERE conversation_id = ?').get(conversationId);

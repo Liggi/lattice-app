@@ -78,12 +78,13 @@ describe('a worker waiting on something shows the wait', () => {
   it('holds while only its background subagents write output', () => {
     const db = new Database(':memory:');
     try {
-      new SqliteEventStorageAdapter(db);
-      const insert = db.prepare(`INSERT INTO harness_events (session_id, seq, run_id, timestamp, type, data, meta) VALUES ('conv-w', ?, 'run-1', ?, 'content', ?, NULL)`);
-      insert.run(1, 1500, JSON.stringify({ blocks: [], parentToolUseId: null }));
-      insert.run(2, 2500, JSON.stringify({ blocks: [], parentToolUseId: 'toolu_lookup' }));
+      const storage = new SqliteEventStorageAdapter(db);
+      const output = (seq: number, timestamp: number, parentToolUseId: string | null) =>
+        storage.write({ sessionId: 'conv-w', seq, runId: 'run-1', timestamp, type: 'content', data: { blocks: [], parentToolUseId } });
+      output(1, 1500, null);
+      output(2, 2500, 'toolu_lookup');
       expect(workerOutputSince('conv-w', 2000, db)).toBe(false);
-      insert.run(3, 3000, JSON.stringify({ blocks: [], parentToolUseId: null }));
+      output(3, 3000, null);
       expect(workerOutputSince('conv-w', 2000, db)).toBe(true);
     } finally {
       db.close();

@@ -114,10 +114,10 @@ describe('who somebody is', () => {
     expect(before.returned).toBeNull();
     putAway(first);
     const crowd = [worker(project), worker(project)], second = worker(project);
-    expect(assignPerson(second, who)).toEqual({ ok: true, characterId: who });
+    expect(assignPerson(second, who, { returnedBecause: [] })).toEqual({ ok: true, characterId: who });
     const stations = placeInScenes(project, [...crowd, second].map((id) => ({ worker: id, startedAt: Date.now(), since: Date.now(), phase: 'working' })) as never);
     const after = peopleHere(project, [...crowd, second]);
-    expect(after[second]).toMatchObject({ characterId: who, look: before.look, habit: before.habit, returned: { sameSession: false, together: true } });
+    expect(after[second]).toMatchObject({ characterId: who, look: before.look, habit: before.habit, returned: { sameSession: false, together: true, withNothing: true } });
     expect(personIn(placesOf([project]).get(project)!, stations.get(second)!.look)).toBe(before.look);
     expect(new Set(Object.values(after).map((person) => person.look)).size).toBe(4);
     expect(sittingsOf(who)).toEqual([second, first]);
@@ -875,6 +875,62 @@ describe('what they are like', () => {
     // A page from before there were these gets none it can't draw.
     expect(peopleHere(id, [])[id]).toMatchObject({ traits: [], knownFor: expect.arrayContaining(['illustrative']) });
     expect(bookOf(personOf(id)!, id)!.traitDetails).toEqual([]);
+  });
+
+  describe('has a memory beside a trait', () => {
+    const SAID = 'the flag was hidden behind the crane', LINE = 'saw the flag hidden behind the crane, and moved it.';
+    /** Three days of looking at what they made, and an entry in their journal about the last. `NAME` is them. */
+    function told({ line = `NAME ${LINE}`, quote = SAID, off = 0, by = 'their own words', steps = [LOOK, LOOK, EDIT, SHOT], text = `${report} Now ${SAID}.` } = {}) {
+      const project = conversation({ coordinator: true }), id = worker(project), who = personOf(id)!;
+      if (by === 'a subagent') { days(id, steps, { text: report }); log(id, 'content', { parentToolUseId: 'x', blocks: [{ type: 'text', text }] }); }
+      else days(id, steps, { text: by === 'a colleague' ? report : text });
+      const { at } = db().prepare('SELECT at FROM character_turns WHERE conversation_id = ? ORDER BY at DESC LIMIT 1').get(id) as { at: number };
+      if (by === 'a colleague') { const other = worker(project); tells(other, text); ends(other); }
+      const name = bookOf(who, project)!.name;
+      db().prepare('INSERT INTO journal_read (conversation_id, began, source_id, character_id, project_id, read_to, reading) VALUES (?, 0, ?, ?, ?, 1, 1)').run(id, project, who, project);
+      db().prepare(`INSERT INTO journal_moments (id, character_id, project_id, conversation_id, began, source_id, seq, at, title, line, short, quote, settled) VALUES ('j:it', ?, ?, ?, 0, ?, 1, ?, 'The flag', ?, '', ?, 1)`).run(who, project, id, project, at + off, line.replaceAll('NAME', name), quote);
+      const example = (from = project) => bookOf(who, from)!.knownForDetails!.map((each) => each.example).find(Boolean);
+      return { project, id, who, example };
+    }
+
+    it('that they wrote at the end of one of the times counted, until it is forgotten, and never in another project', () => {
+      const { project, id, who, example } = told();
+      expect(bookOf(who, project)!.knownForDetails!.filter((each) => each.example).map(({ trait, example }) => [trait, example])).toEqual([['observant', 'j:it']]);
+      expect(forget(who, 'j:it', project)).toBe('forgotten');
+      expect(example()).toBeUndefined();
+      expect(restore(who, 'j:it', project)).toBe(true);
+      expect(example()).toBe('j:it');
+      const elsewhere = conversation({ coordinator: true });
+      putAway(id);
+      assignPerson(worker(elsewhere), who);
+      expect(bookOf(who, elsewhere)!.knownForDetails!.map(({ trait }) => trait)).toContain('observant');
+      expect(example(elsewhere)).toBeUndefined();
+    });
+
+    it.each<[string, Parameters<typeof told>[0]]>([
+      ['of something nobody can see', { line: 'NAME saw that old reports drop out of the count.' }],
+      ['that they saw nothing', { line: 'NAME saw nothing hidden behind the crane.' }],
+      ['that they never did it', { line: 'NAME never saw the flag hidden behind the crane.' }],
+      ['of what somebody else saw', { line: 'Orla saw the flag hidden behind the crane, and NAME moved it.' }],
+      ['reported when no turn of theirs ended', { off: -3_600_000 }],
+      ['whose words a colleague wrote at that moment', { by: 'a colleague' }],
+      ['whose words a subagent wrote', { by: 'a subagent' }],
+      ['whose words are not in that turn', { quote: 'the flag was in plain sight' }],
+      ['from work where they looked at no picture', { steps: [LOOK, LOOK, EDIT, CHECK] }],
+    ])('but none %s', (_, options) => { expect(told(options).example()).toBeUndefined(); });
+
+    const SEND = (to: string) => use('Bash', { command: `lattice session send ${to} --message "Hi"` }), REVIEW = use('Agent', { subagent_type: 'claim-refuter' }), SCRIPT = [LOOK, shell('cat > /tmp/try.py'), shell('python3 /tmp/try.py')], LIVE = shell('curl -s http://localhost:4000/boats');
+    it.each<[string, boolean, ReturnType<typeof use>[], string, string?]>([
+      ['collaborative', true, [LOOK, LOOK, SEND('conv-orla')], 'NAME warned Orla.', 'I pointed out two faults their plan would cause'],
+      ['not reported', false, [LOOK, LOOK, SEND('conv-orla')], 'NAME kept quiet.', 'I reported nothing about their plan to the harbour owner'],
+      ['somebody else’s words', false, [LOOK, LOOK, SEND('conv-orla')], 'NAME read a note.', 'Orla wrote “I pointed out two faults their plan would cause”'],
+      ['self-critical', true, [LOOK, LOOK, REVIEW], 'NAME kept the title, though a reviewer wasn’t sure.'],
+      ['no reviewer', false, [LOOK, LOOK, REVIEW], 'NAME kept the title, though no reviewer had seen it.'],
+      ['experimental', true, SCRIPT, 'In a simulation, NAME saw that two boats took over.'],
+      ['another’s simulation', false, SCRIPT, 'In a simulation, Orla saw that two boats took over.'],
+      ['practical', true, [LOOK, LOOK, EDIT, LIVE], 'NAME tried the ferry page and found the menu missing.'],
+      ['couldn’t try', false, [LOOK, LOOK, EDIT, LIVE], 'NAME tried the ferry page and found it could not open.'],
+    ])('tells %s', (_, is, steps, line, quote = SAID) => { expect(told({ steps, line, quote, text: `${report} ${quote}.` }).example()).toBe(is ? 'j:it' : undefined); });
   });
 
   /** A turn of somebody who leads, in which each of these happened. */

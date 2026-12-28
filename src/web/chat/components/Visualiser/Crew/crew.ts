@@ -3,18 +3,21 @@ import { isSeated, type Part } from './actors'
 import type { Frame } from './acting'
 import { type Pen, surface } from '../Quayside/paint'
 import { wornBefore, wornBehind } from '../Belongings/paint'
-import { lookOf } from '../Elsewhere/dress'
-import { figureOf } from '@/utils/cast'
+import { lookOf, wearing } from '../Elsewhere/dress'
+import { figureOf, firstAs, type Figure } from '@/utils/cast'
 import { clothing, legs, sleeves } from './clothing'
 import { clothes, portrait, rim, silver } from './portrait'
 import { footmark } from './footmark'
+
+/** The first thirteen have their coats drawn in here, and only a world with clothes of its own has others for them. */
+const dressedAs=(id:number):Figure|null=>figureOf(id)??(wearing()?.wardrobe?firstAs(id):null)
 
 const glove='#fff2cc',glass='#6effef', boot='#282445',peach='#ffc579'
 const bright='#fffbe7'
 
 function feet(p:Pen,a:Part,f:Frame,moon:boolean){
   const {r,line}=p
-  const {c}=clothes(a.id),who=figureOf(a.id),own=moon||!who?null:legs(who)
+  const {c}=clothes(a.id),who=dressedAs(a.id),own=moon||!who?null:legs(who)
   for(const side of [1,-1]){
     const step=a.step
     const [dx,dy]=step?.feet[side===1?0:1]??[0,0]
@@ -46,7 +49,7 @@ function coat(p:Pen,a:Part,f:Frame,moon:boolean,t:number){
   const {id}=a
   const wind=Math.round(Math.sin(t*2.7+id)*1.2)+f.loose
   const chest=side?3:front?0:2
-  const who=figureOf(id)
+  const who=dressedAs(id)
   if(moon){
     // A two-piece ceramic shell over the dark flex joint. The folded collar
     // catches sky light. The cylinders sit behind the near shoulder.
@@ -124,7 +127,7 @@ function hand(p:Pen,id:number,x:number,y:number,moon:boolean):void{
 }
 function arm(p:Pen,a:Part,f:Frame,moon:boolean,near:boolean){
   const {r,line,px}=p
-  const {c}=clothes(a.id),who=figureOf(a.id)
+  const {c}=clothes(a.id),who=dressedAs(a.id)
   const [x,y]=near?f.wrist:f.free
   const front=f.view==='forward'||f.view==='away'
   const w=who?.build??0,sx=(front?(near?5+w:-5-w):near?-1:-4-w)+f.lean

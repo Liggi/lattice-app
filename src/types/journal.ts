@@ -128,7 +128,7 @@ export interface JournalHabit {
   mark: HabitMark | null;
   /** What they keep doing, in one sentence with no name in it. */
   because: string;
-  /** At least three, from different assignments, newest first. */
+  /** From at least three separate pieces of work, newest first. */
   moments: { did: string; at: number; quote: Quote; work: JournalWork }[];
 }
 
@@ -138,6 +138,15 @@ export interface Journal {
   entries: JournalEntry[];
   /** Three at most. */
   habits: JournalHabit[];
+}
+
+/** Somebody with a journal in a project, for the list of them: `GET /api/journal/people`. They needn't be in its scene any more. */
+export interface JournalOwner {
+  who: JournalPerson & { look: number };
+  /** When there was last something to say about any of theirs. */
+  at: number;
+  /** In the order their sheet has them. */
+  entries: Pick<JournalEntry, 'id' | 'title' | 'short'>[];
 }
 
 /** What writing the journals has cost today, for the header: `GET /api/journal/usage`. */

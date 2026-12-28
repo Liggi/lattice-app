@@ -94,10 +94,8 @@ describe('GET /api/sessions/status provider inference', () => {
 });
 
 describe('GET /api/sessions/status for a turn held on its question card', () => {
-  const seed = (sessionId: string, seq: number, type: string, data: unknown) => db.prepare(`
-    INSERT INTO harness_events (session_id, seq, run_id, timestamp, type, data, meta)
-    VALUES (?, ?, 'run-1', ?, ?, ?, NULL)
-  `).run(sessionId, seq, 1000 + seq, type, JSON.stringify(data));
+  const seed = (sessionId: string, seq: number, type: string, data: unknown) =>
+    new SqliteEventStorageAdapter(db).write({ sessionId, seq, runId: 'run-1', timestamp: 1000 + seq, type, data });
 
   it('reports awaitingAnswer while the running turn waits on the card, and not once it is answered', async () => {
     seedRunStart('conv-codex', 'codex');

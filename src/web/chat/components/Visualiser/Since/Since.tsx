@@ -29,6 +29,8 @@ import { useNow } from '../../ConversationView/RunningJobsStrip';
 import { isMoving, JobSheetRow, JobSheets, sheetStateOf } from '../../shared/JobSheets';
 import { jobName } from '../../shared/job-summary';
 import type { JobProgress } from '@/services/sessions/job-progress';
+import { wear } from '../Elsewhere/dress';
+import { useDress } from '../Packs/here';
 import type { World } from '../Scenes/scene';
 import { heldUp, type HeldUp } from '../../../project/held-up';
 import { isNews, lineKey, type Entry, type Line } from '../../../project/history';
@@ -110,17 +112,17 @@ const FacesContext = createContext<ReadonlyMap<number, number>>(new Map());
 const LeadContext = createContext('Coordinator');
 
 function Pixel({ look, moon, size }: { look: number | 'question'; moon: boolean; size: number }): JSX.Element {
-  const ref = useRef<HTMLCanvasElement>(null), home = useContext(HomeContext), own = useContext(FacesContext);
+  const ref = useRef<HTMLCanvasElement>(null), home = useContext(HomeContext), own = useContext(FacesContext), dress = useDress();
   // Nobody is drawn until it is known who they look like.
   const who = look === 'question' ? look : own.get(look) ?? (home === undefined ? null : home ? personIn(home, look) : look);
   useLayoutEffect(() => {
     const pen = surface(32, 32);
     if (who === 'question') balloon(pen, 16, 60);
-    else if (who !== null) pen.at(15, 18, false, () => portrait(pen, who, moon, { view: 'near', blink: false, gaze: 0, loose: 0, smile: true }));
+    else if (who !== null) pen.at(15, 18, false, () => wear(dress, () => portrait(pen, who, moon, { view: 'near', blink: false, gaze: 0, loose: 0, smile: true })));
     const to = ref.current!.getContext('2d')!;
     to.clearRect(0, 0, 32, 32);
     to.drawImage(pen.canvas, 0, 0);
-  }, [who, moon]);
+  }, [who, moon, dress]);
   return <canvas ref={ref} className="since-pixel" aria-hidden width={32} height={32} style={{ width: size, height: size }} />;
 }
 

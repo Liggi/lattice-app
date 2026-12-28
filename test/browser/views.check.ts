@@ -1,8 +1,7 @@
 /** Each project opens in the view chosen for it, or the default, and the transcript is a tap away in any of them. Settings can turn the pixel art off everywhere. */
 import type { Page } from '@playwright/test';
-import { goToView, test, expect, worlds, type Lattice, type Project } from './lattice';
+import { goToView, NAMES, test, expect, worlds, type Lattice, type Project } from './lattice';
 
-const NAMES: Record<string, 'Harbour' | 'Moon'> = { harbour: 'Harbour', moon: 'Moon' };
 const scene = (page: Page) => page.getByTestId('scene');
 const editor = (page: Page) => page.locator('[data-composer-box] [role=textbox]');
 const lines = (page: Page) => page.getByTestId('message-list');

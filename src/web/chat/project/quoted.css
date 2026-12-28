@@ -1,0 +1,16 @@
+/* What the draft answers, in the reply box over the text. */
+.reply-quote {
+  margin-inline: 15px 8px; display: flex; gap: 8px; align-items: center; min-height: 44px;
+  color: var(--color-fg); border-bottom: 1px solid var(--color-line); font-weight: 460; font-size: 13px; line-height: 1.35;
+}
+.reply-quote > svg { flex: none; color: var(--color-composer-active); }
+.reply-quote > span { flex: 1; max-height: 88px; overflow-y: auto; padding: 9px 0; overflow-wrap: anywhere; }
+.reply-quote button { min-width: 40px; min-height: 44px; display: grid; place-items: center; padding: 0 5px; color: var(--color-composer-active); cursor: pointer; }
+.scene + .lattice-chat-footer .reply-quote { color: #f4f0fa; border-color: #edeaff29; }
+.scene + .lattice-chat-footer .reply-quote :is(svg, button) { color: #98e8fa; }
+/* It has to be read over the picture. */
+.scene + .lattice-chat-footer .lattice-dock:has(.reply-quote) { --fill: rgb(19 20 35 / 90%); }
+@media (prefers-reduced-motion: no-preference) {
+  .reply-quote { animation: quote-in .19s ease-out; }
+  @keyframes quote-in { from { opacity: 0; transform: translateY(6px); } }
+}

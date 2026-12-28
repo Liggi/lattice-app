@@ -9,7 +9,7 @@ import { withoutQuietTurnMarker } from '@/constants/quiet-turn';
 import type { PendingInput, RenderItem } from '../../../hooks/useHarnessSession';
 import { hasVisibleText } from '../../../utils/blank-text';
 import { linesOf, seqOf, textOf, type Line } from '../../../project/said';
-import type { SendQuickReply, SendTyped } from './QuickReplies';
+import type { SendQuickReply } from './QuickReplies';
 import type { LetterReply } from './Reply';
 
 /** One this page has sent. `line` is its place in the conversation, once Lattice has it. `midLetter` is a reply sent with more of their words still below. */
@@ -52,11 +52,9 @@ export function keptQuiet(events: readonly SessionEvent[], lines: readonly Line[
 }
 
 export interface Exchange {
-  /** Answers one sentence of theirs. Not there while a question waits. */
+  /** Quoting them, and who the draft goes to. Not there while a question waits. */
   reply?: LetterReply;
   quickReply?: SendQuickReply;
-  /** Sends what was typed on the letter. */
-  say?: SendTyped;
   lines: Line[];
   /** They chose not to answer the user's last message. */
   quiet: boolean;

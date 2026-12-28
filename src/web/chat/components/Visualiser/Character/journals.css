@@ -1,0 +1,45 @@
+/* Everybody with a journal in the project (Journals.tsx), on the sheet's own paper (sheet.css), and the way to it. */
+.scene .scene-journals { position: absolute; z-index: 6; top: 12px; right: 12px; display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 15px 0 13px; border: 1px solid #e9e3ff20; border-radius: 16px; background: rgb(20 20 33 / .92); color: #fffaf6; font-size: 14px; line-height: 1; }
+.scene[data-world='moon'] .scene-journals { border-color: #cedaff24; background: rgb(14 19 42 / .92); }
+.scene .scene-journals::after { content: ''; position: absolute; inset: -4px; }
+.scene .scene-journals:hover { background: #262842; }
+.scene .scene-journals:focus-visible { outline: 2px solid #ffe587; outline-offset: 2px; }
+/* What came since the user's message is being read over it, or somebody's card is along the top. */
+.lattice-chat-column:has(> .since[data-page]) .scene-journals, .scene:has(.scene-card[data-docked]) .scene-journals { visibility: hidden; }
+
+/* With enough on it to look through, it keeps its size whatever is found. */
+.journals[data-long] { height: calc(100% - 22px); }
+/* Out of sight and where it was, for when the sheet over it is closed. */
+.journals[data-behind] { visibility: hidden; }
+.journals .sheet-page { padding-top: 58px; scroll-padding-top: 64px; }
+.scene .sheet.journals .sheet-bar > h2:first-child:not(.sheet-close) { font-size: 22px; font-weight: 640; }
+.journals-find { position: absolute; z-index: 2; inset: 57px 3px auto; padding: 8px var(--edge); background: color-mix(in srgb, var(--paper) 78%, #fff); }
+.journals:has(> .journals-find) .sheet-page { padding-top: 116px; scroll-padding-top: 122px; }
+.journals-search { display: flex; align-items: center; gap: 9px; height: 44px; padding: 0 12px; border-radius: 10px; background: color-mix(in srgb, var(--paper) 55%, #fff); box-shadow: inset 0 0 0 1px var(--color-line-2); color: var(--color-fg-3); }
+.journals-search:focus-within { box-shadow: inset 0 0 0 2px var(--color-accent); }
+.journals-search svg { flex: none; }
+/* 16px, or a phone zooms in on it. */
+.journals-search input { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: none; color: var(--color-fg); font: inherit; font-size: 16px; }
+.journals-search input::-webkit-search-cancel-button { display: none; }
+.scene .journals-search button { flex: none; display: grid; place-items: center; width: 44px; height: 44px; margin-right: -12px; color: var(--color-fg-2); }
+.journals-search input::placeholder { color: var(--color-fg-3); opacity: 1; }
+.sheet.journals section { margin-top: 20px; }
+.sheet.journals .sheet-page > section:first-child { margin-top: 8px; }
+.scene .sheet .journals-row { display: flex; align-items: center; gap: 13px; width: 100%; min-height: 62px; padding-block: 10px; color: var(--color-fg); }
+.journals-row > span:nth-child(2) { flex: 1; min-width: 0; }
+.sheet .journals-row b { display: block; font-size: 16px; font-weight: 600; line-height: 1.3; }
+.sheet .journals-row small { margin-top: 1px; color: var(--color-fg-2); font-size: 14.5px; text-wrap: pretty; overflow-wrap: anywhere; }
+.journals-row > svg { flex: none; margin-right: -4px; color: var(--color-fg-3); opacity: .7; }
+.journals-row[aria-busy] { opacity: .55; }
+@media (hover: hover) { .scene .sheet .journals-row:hover b { color: var(--color-accent); } }
+
+/* With little height, as on a phone on its side or with its keyboard up, the search goes beside the title, and the list and the sheets opened from it have the reply box's room too. What is written there is kept. */
+.lattice-chat-column:has(> .scene > .journals) { container: since / size; }
+@container since (max-height: 440px) {
+  .scene:has(> .journals) ~ .lattice-chat-footer { visibility: hidden; }
+  .scene:has(> .journals) > .sheet { max-height: calc(100% - 22px + var(--dock-height)); }
+  .scene > .journals[data-long] { height: calc(100% - 22px + var(--dock-height)); }
+  .journals > .journals-find { inset: 8px 50px auto 132px; padding: 0; background: none; }
+  .journals:has(> .journals-find) .sheet-page { padding-top: 58px; scroll-padding-top: 64px; }
+}
+@container since (max-height: 440px) and (max-width: 420px) { .journals-search > svg { display: none; } .journals-search input::placeholder { font-size: 14px; } }

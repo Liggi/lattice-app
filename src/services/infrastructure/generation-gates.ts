@@ -41,6 +41,7 @@ const DESCRIPTIONS: Record<GenerationFeature, string> = {
   noteGists: 'what characters’ notes come to',
   journal: 'characters’ journals',
   questionCheck: 'question checks',
+  journalHabits: 'what characters keep choosing to do',
 };
 
 /**
@@ -61,7 +62,7 @@ const KEYED_DEFAULTS: Partial<Record<GenerationFeature, true>> = {
  */
 function keyedDefault(feature: GenerationFeature): boolean {
   if (!KEYED_DEFAULTS[feature]) return false;
-  const route = backgroundRoute(feature === 'gemini' || feature === 'questionCheck' ? undefined : feature);
+  const route = backgroundRoute(feature === 'gemini' || feature === 'questionCheck' || feature === 'journalHabits' ? undefined : feature);
   if (route.provider === 'chatgpt-plan') return false;
   if (route.provider === 'anthropic-api') return anthropicClientFactory.isConfigured();
   return true;

@@ -38,7 +38,7 @@ import { isGesture, isSent, type Gestured, type Sent } from '@/utils/work-gestur
  * they are in the middle of with the user, and `unheard` that they have said
  * something the user hasn't opened.
  */
-export interface Member { who: number; place: number; bearing: Bearing; activity?: Activity; fresh?: boolean; free?: boolean; talk?: Talk; unheard?: boolean; /** Theirs from the start. */ habit?: Habit; animal?: Dweller; /** Who they look like in every project. */ look?: number; /** What they have come to carry. */ carries?: readonly Belonging[]; /** They and whoever the conversation is with know one another. */ familiar?: boolean; /** When they last really went back to something they carry. `blank` is when what it was of is gone. */ consulted?: Consulted }
+export interface Member { who: number; place: number; bearing: Bearing; activity?: Activity; fresh?: boolean; free?: boolean; talk?: Talk; unheard?: boolean; /** Theirs from the start. */ habit?: Habit; animal?: Dweller; /** Who they look like in every project. */ look?: number; /** What they have come to carry. */ carries?: readonly Belonging[]; /** They and whoever the conversation is with know one another. */ familiar?: boolean; /** Familiar, and with none of what they carry for this. */ withNothing?: boolean; /** When they last really went back to something they carry. `blank` is when what it was of is gone. */ consulted?: Consulted }
 export interface Consulted { at: number; uses: Belonging; blank?: boolean }
 /** Something that has just come to stay on the table or the stump. From a camp it comes with them, and in a project that starts as one it is the first thing they do. */
 export interface Bringing { id: string; how: 'camp' | 'founded' | 'earned'; what: 'carving' | 'light' }
@@ -232,7 +232,7 @@ export interface Company {
 }
 
 export function createCompany(ground: Ground): Company {
-  const { spots, phone, moon, near: alone } = ground, ways = new Map<string, Way[]>(), haunts = hauntsOf(ground);
+  const { spots, phone, moon, map, near: alone } = ground, ways = new Map<string, Way[]>(), haunts = hauntsOf(ground);
   let chart: Chart | undefined;
   const theChart = (): Chart => (chart ??= chartOf(ground));
   const actors = new Map<number, Actor>();
@@ -260,7 +260,7 @@ export function createCompany(ground: Ground): Company {
   let couriers: { who: number; doing: Doing; kind: Sent; x: number; y: number; from: number; early?: number }[] = [];
 
   const spot = (member: Pick<Member, 'place' | 'bearing' | 'activity'>): Point => {
-    const [x, y] = spots[member.place], [dx, dy] = standing(member, phone, moon);
+    const [x, y] = spots[member.place], [dx, dy] = standing(member, phone, moon, map);
     return [x + dx, y + dy];
   };
   /** Where the coordinator stands at the table. */
@@ -306,7 +306,8 @@ export function createCompany(ground: Ground): Company {
   /** Sends somebody somewhere that isn't a place of theirs, or back from there. */
   function send(actor: Actor, trip: Trip, errand = false): void {
     Object.assign(actor, { trip, views: viewsOf(trip), had: undefined, meets: undefined, ride: undefined });
-    if (same(trip.to, actor.at) && !errand) actor.thoughtAt = (trip.arrives + CLOSING) / TICKS;
+    // Somebody by themselves has what they are at over them all the way, as on an errand.
+    if (same(trip.to, actor.at) && !errand && !alone) actor.thoughtAt = (trip.arrives + CLOSING) / TICKS;
     actor.errand = errand;
   }
   const leg = (trip: Trip | null, gait: Gait, holds?: Thing): Trip | null => (trip ? { ...trip, legs: [{ from: 0, gait, holds }] } : null);
@@ -705,7 +706,7 @@ export function createCompany(ground: Ground): Company {
   }
 
   function report(item: Errand, host: Actor, tick: number): void {
-    const worker = actors.get(item.who), counter = counterOf(moon, phone), away = isOver(host) || host.member.bearing === 'asking' || host.then?.bearing === 'asking';
+    const worker = actors.get(item.who), counter = counterOf(moon, phone, map), away = isOver(host) || host.member.bearing === 'asking' || host.then?.bearing === 'asking';
     if (!worker || worker.ride) { drop(item, tick); return; }
     if (item.state === 'new') {
       if (tick - item.since > STALE) { drop(item, tick); return; }
@@ -717,7 +718,7 @@ export function createCompany(ground: Ground): Company {
     }
     if (item.state === 'setting' && tick >= item.until && !isBusy(worker, tick)) {
       const taken = [...actors.values()].filter((actor) => actor !== worker).map(posOf);
-      const to = away ? dropOf(moon, phone) : counter.find(([x, y]) => !taken.some(([a, b]) => near(x, y, a, b)));
+      const to = away ? dropOf(moon, phone, map) : counter.find(([x, y]) => !taken.some(([a, b]) => near(x, y, a, b)));
       const trip = to && walk(worker, to, tick, 'brisk', 'packet', [HOST], [desk]);
       if (!trip) {
         // Held up at their place, they keep it in hand.
@@ -736,7 +737,7 @@ export function createCompany(ground: Ground): Company {
       if (tick >= item.until) Object.assign(item, { state: 'there', since: tick });
     }
     if (item.state === 'there') {
-      const drops = same(posOf(worker), dropOf(moon, phone));
+      const drops = same(posOf(worker), dropOf(moon, phone, map));
       if (away || drops || tick - item.since > PATIENCE) {
         act(worker, 'leave', tick, { face: facing(posOf(worker), [tableX(), 0]), holds: 'packet' });
         Object.assign(item, { state: 'with', until: tick + ticksFor('leave'), laid: tick + seconds(0.8) });
@@ -841,7 +842,7 @@ export function createCompany(ground: Ground): Company {
   // By themselves.
 
   const PAUSES: readonly Pause[] = ['back', 'gaze', 'rub', 'stretch'];
-  const BURSTS: Partial<Record<Activity, Burst>> = { read: 'delve', make: 'stroke', check: 'test', look: 'spot' };
+  const BURSTS: Partial<Record<Activity, Burst>> = { read: 'delve', make: 'stroke', check: 'test', look: 'spot', work: 'stroke' };
   /** What somebody does at their place without anybody else. */
   const ALONE = new Set<Deed>([...PAUSES, ...Object.values(BURSTS), 'settle']);
   /** What comes next for somebody at their work: a burst of it, something to fetch for it, or a moment's rest from it, in turn. */
@@ -889,7 +890,7 @@ export function createCompany(ground: Ground): Company {
   function getReady(actor: Actor): void {
     const { at, member: { place, activity } } = actor, [x, y] = at, kinds = activity ? ERRANDS[activity] ?? [] : [];
     ahead.push(() => { beside(actor); }, () => { const to = beside(actor); if (to) way(to, desk, [HOST, place], [at]); });
-    for (const counter of counterOf(moon, phone)) ahead.push(() => { way(at, counter, [place, HOST], [desk]); }, () => { way(counter, at, [place, HOST], [desk]); });
+    for (const counter of counterOf(moon, phone, map)) ahead.push(() => { way(at, counter, [place, HOST], [desk]); }, () => { way(counter, at, [place, HOST], [desk]); });
     const about = haunts.filter(({ deed }) => kinds.some((kind) => kind.deed === deed)).sort((a, b) => Math.hypot(a.at[0] - x, a.at[1] - y) - Math.hypot(b.at[0] - x, b.at[1] - y)).slice(0, 3);
     for (const { at: to } of about) ahead.push(() => { way(at, to, [place]); }, () => { way(to, at, [place]); });
   }
@@ -943,8 +944,8 @@ export function createCompany(ground: Ground): Company {
   function meeting(actor: Actor, from: number, sec: number): Act {
     const id = actor.member.who, { at, on } = actor.meets!, age = sec - at / TICKS;
     if (age < 0 || age > (id === HOST ? GREETING.host : GREETING.guest)) return { kind: 'look', age: sec - from / TICKS };
-    const { familiar, carries } = (id === HOST ? [...actors.values()].find(({ member }) => member.place === on) : actor)?.member ?? {};
-    return id === HOST ? { kind: 'host', age, familiar, direction: spots[on][0] < spots[HOST][0] ? 'left' : 'right' } : { kind: 'guest', age, familiar, shows: familiar ? carries?.[0] : undefined };
+    const { familiar, withNothing, carries } = (id === HOST ? [...actors.values()].find(({ member }) => member.place === on) : actor)?.member ?? {};
+    return id === HOST ? { kind: 'host', age, familiar, direction: spots[on][0] < spots[HOST][0] ? 'left' : 'right' } : { kind: 'guest', age, familiar, shows: familiar && !withNothing ? carries?.[0] : undefined };
   }
   function riding({ member }: Actor, ride: Ride, sec: number): Part | null {
     const seat = ride.moon ? null : seatAt(ride, member.who, sec);
@@ -991,7 +992,7 @@ export function createCompany(ground: Ground): Company {
     const left = id === HOST && !alone ? HOST : trip?.legs ? member.place : undefined, back = left !== undefined && isManned(member) ? left : undefined;
     const asksAt: Part['asksAt'] = asks && left !== undefined && !(trip && tick >= trip.arrives && isHome(actor)) ? [spots[HOST][0], spots[HOST][1]] : undefined;
     const grown = member.activity === 'make' ? clamp((tick - actor.began) / (PIECE * TICKS)) : undefined;
-    const roaming = { ...member, grown: actor.errand && trip?.legs?.[0].holds === 'sheet' ? -1 : grown, place: NOWHERE, id, activity: actor.errand && member.bearing === 'working' ? member.activity : undefined, tool: undefined, open: 0, since: sec - actor.thoughtAt, replaced: false, back, asksAt, own: actor.had ? [at, spot(actor.had)] : [at] };
+    const roaming = { ...member, grown: actor.errand && trip?.legs?.[0].holds === 'sheet' ? -1 : grown, place: NOWHERE, id, activity: (actor.errand || alone) && member.bearing === 'working' ? member.activity : undefined, tool: undefined, open: 0, since: sec - actor.thoughtAt, replaced: false, back, asksAt, own: actor.had ? [at, spot(actor.had)] : [at] };
     if (trip && tick >= trip.leaves && tick < trip.arrives) {
       const [x, y] = bodyAt(trip, tick), step = stepAt(trip, tick), stop = trip.stops.find(({ from, to }) => tick >= from && tick < to);
       const base = { ...roaming, x: Math.round(x), y: Math.round(y) };
@@ -1045,7 +1046,7 @@ export function createCompany(ground: Ground): Company {
     const said = { ...it, unheard }, comes = isOver(host) && it.place !== EDGE;
     if (!talk || it.stowing !== undefined || it.aside || it.doing || (it.act && it.act.kind !== 'walkLamp') || ((it.step || comes) && talk.kind === 'speak')) return said;
     const age = sec === Infinity ? TALK_STILL : sec - (talk.kind === 'speak' && host.trip ? Math.max(talk.at, secOf(host.trip.arrives + CLOSING)) : talk.at);
-    return { ...said, tool: undefined, activity: talk.kind === 'speak' ? undefined : it.activity, act: { kind: talk.kind, age } };
+    return { ...said, tool: undefined, act: { kind: talk.kind, age } };
   }
 
   return {

@@ -138,6 +138,7 @@ export class Turns {
     this.folder = folder;
     fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
     // A checkout that needs other columns takes another number, and a set of turns of its own.
+    // The server reads the claims as well (`checksTakingTurns` in usage-record.ts), to leave these browsers at full speed.
     this.db = new Database(path.join(folder, 'turns-1.db'), { timeout: 10_000 });
     this.db.pragma('journal_mode = WAL');
     this.db.exec(`

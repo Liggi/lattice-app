@@ -38,8 +38,11 @@
 
 .sheet header .person-portrait { width: 144px; height: 132px; margin-left: -8px; }
 .sheet header { display: flex; align-items: center; gap: 15px; padding-right: 34px; }
-.sheet header > div { flex: 1; min-width: 0; }
-.sheet h2 { margin: 0; font-size: 26px; font-weight: 640; letter-spacing: -.025em; line-height: 1.15; overflow-wrap: anywhere; }
+/* Under the picture when a word of the name is too long to go beside it. */
+.sheet header { flex-wrap: wrap; }
+.sheet header > div { flex: 1 1 min-content; min-width: 0; }
+.sheet h2 { margin: 0; font-size: 26px; font-weight: 640; letter-spacing: -.025em; line-height: 1.15; overflow-wrap: break-word; }
+.sheet[data-back] header { padding-right: 0; }
 .sheet header p { margin: 2px 0 8px; min-height: 1.45em; color: var(--color-fg-2); font-size: 14px; text-wrap: balance; }
 .sheet .sheet-chat { display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 15px 0 12px; border-radius: 9px; background: var(--color-surface-2); color: var(--color-fg); font-size: 14px; font-weight: 560; }
 .sheet header .sheet-chat { height: 42px; background: #195d65; color: #fff; }
@@ -51,8 +54,12 @@
 .sheet-bar[data-shown] { clip-path: polygon(9px 0, calc(100% - 9px) 0, calc(100% - 9px) 3px, calc(100% - 3px) 3px, calc(100% - 3px) 9px, 100% 9px, 100% 100%, 0 100%, 0 9px, 3px 9px, 3px 3px, 9px 3px); background: color-mix(in srgb, var(--paper) 78%, #fff); box-shadow: inset 0 -1px var(--color-line); }
 .scene .sheet .sheet-bar > :first-child:not(.sheet-close) { display: flex; align-items: center; gap: 6px; height: 44px; padding-right: 8px; color: var(--color-fg); font-size: 16px; font-weight: 620; }
 .scene .sheet .sheet-bar > button:first-child:not(.sheet-close) { margin-left: -6px; }
+/* All of a long name is on the page under this. Here it gives way to what is beside it. */
+.scene .sheet .sheet-bar > :first-child:not(.sheet-close) { min-width: 0; }
+.sheet-bar > :first-child > svg { flex: none; }
+.sheet-bar b { min-width: 0; overflow: hidden; font-weight: inherit; text-overflow: ellipsis; white-space: nowrap; }
 .sheet-bar button { pointer-events: auto; }
-.sheet-bar .sheet-chat { margin-left: auto; }
+.sheet-bar .sheet-chat { flex: none; margin-left: auto; }
 .scene .sheet .sheet-close { flex: none; display: grid; place-items: center; width: 44px; height: 44px; margin-left: auto; border-radius: 22px; color: var(--color-fg-2); }
 .sheet-bar .sheet-chat + .sheet-close { margin-left: 4px !important; }
 .sheet-page:has(> .sheet-told) { padding-top: 70px; }
@@ -122,6 +129,17 @@
 .sheet h2.sheet-told { font-size: 19px; font-weight: 600; letter-spacing: -.015em; line-height: 1.35; text-wrap: pretty; }
 .sheet h2.sheet-trait { display: flex; align-items: center; gap: 10px; }
 .sheet-page > p { margin: 10px 0 0; text-wrap: pretty; }
+.sheet-page > .trait-line { font-size: 17px; line-height: 1.42; }
+.trait-example .story-said { margin-top: 6px; }
+.trait-earned { margin-top: 14px; font-size: 14.5px; }
+.trait-earned summary { display: flex; align-items: center; gap: 5px; width: fit-content; min-height: 44px; color: var(--color-accent); font-weight: 540; list-style: none; cursor: pointer; }
+.trait-earned summary::-webkit-details-marker { display: none; }
+@media (hover: hover) { .trait-earned summary:hover { text-decoration: underline; text-underline-offset: 3px; } }
+.trait-earned summary:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; border-radius: 6px; }
+.trait-earned[open] summary svg { transform: rotate(180deg); }
+.trait-earned p { margin: 0; text-wrap: pretty; }
+.trait-earned :is(a, button) { display: inline-flex; align-items: center; min-height: 44px; font-weight: 540; }
+.trait-earned + .sheet-does { margin-top: 4px; }
 /* The note and the user's message have different authors. Both stay on the same sheet of paper. */
 .sheet-page:has(> .sheet-note) { padding-top: 73px; padding-bottom: 12px; scroll-padding-top: 62px; }
 .sheet-note { overflow-wrap: anywhere; }

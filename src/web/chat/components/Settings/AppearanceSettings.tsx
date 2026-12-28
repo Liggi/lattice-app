@@ -40,7 +40,7 @@ export function AppearanceSettings(): JSX.Element {
       {pixels && (
         <SettingsRow
           label="Talk in the scene"
-          description="Read and reply over Harbour and Moon, not only in the transcript"
+          description="Read and reply in the Pixel Art world, not only in the transcript"
           control={<Switch checked={!classic} onChange={(on) => setClassic(!on)} label="Talk in the scene" testId="settings-scene-talk-switch" />}
           testId="settings-scene-talk"
         />

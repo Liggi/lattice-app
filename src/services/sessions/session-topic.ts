@@ -17,8 +17,16 @@ import { parseJson } from '../../utils/json.js';
 /** How many of the user's first requests are read for a topic; past that it stays untitled rather than reading a long history on every list. */
 const REQUESTS_READ = 6;
 
-/** Topics found; a topic never changes once found, so it is read once per server. */
-const found = new Map<string, string>();
+/**
+ * What each session was last found to be about. Lists are fetched all the time,
+ * so the events are read again only after another message: `noteRequest`.
+ */
+const read = new Map<string, { name: string | null; topic: boolean }>();
+
+/** Another message was sent. A topic already found stays; anything less may now have one. */
+export function noteRequest(conversationId: string): void {
+  if (!read.get(conversationId)?.topic) read.delete(conversationId);
+}
 
 function userRequests(conversationId: string): { texts: string[]; startedAt: number | null } {
   const rows = DatabaseProvider.getInstance().getDb().prepare(
@@ -37,27 +45,22 @@ function userRequests(conversationId: string): { texts: string[]; startedAt: num
 
 /** The session's local topic, a neutral link label while it has only links, or null. */
 export function sessionTopic(conversationId: string, initialPrompt?: string | null): string | null {
-  const known = found.get(conversationId);
-  if (known) return known;
-  const fromFirst = requestTopic(initialPrompt);
-  if (fromFirst) {
-    found.set(conversationId, fromFirst);
-    return fromFirst;
-  }
-  let requests: string[] = [];
-  let startedAt: number | null = null;
-  try {
-    ({ texts: requests, startedAt } = userRequests(conversationId));
-  } catch {
-    // No event table yet (a pristine database): the first request is all there is.
-  }
-  for (const text of requests) {
-    const topic = requestTopic(text);
-    if (topic) {
-      found.set(conversationId, topic);
-      return topic;
+  const known = read.get(conversationId);
+  if (known) return known.name;
+  let topic = requestTopic(initialPrompt);
+  let label: string | null = null;
+  if (!topic) {
+    let requests: string[];
+    let startedAt: number | null;
+    try {
+      ({ texts: requests, startedAt } = userRequests(conversationId));
+    } catch {
+      // No event table yet (a pristine database): the first request is all there is.
+      return linkLabel(initialPrompt);
     }
+    topic = requests.map(requestTopic).find(Boolean) ?? null;
+    label = linkLabel(initialPrompt, startedAt) ?? requests.map((text) => linkLabel(text, startedAt)).find(Boolean) ?? null;
   }
-  // Not cached: a later request that says what the link is about replaces it.
-  return linkLabel(initialPrompt, startedAt) ?? requests.map((text) => linkLabel(text, startedAt)).find(Boolean) ?? null;
+  read.set(conversationId, { name: topic ?? label, topic: topic !== null });
+  return topic ?? label;
 }

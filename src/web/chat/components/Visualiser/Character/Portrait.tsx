@@ -5,6 +5,9 @@ import { habit } from '../Camp/habits';
 import { pose } from '../Crew/acting';
 import type { Part } from '../Crew/actors';
 import { person } from '../Crew/crew';
+import { wear } from '../Elsewhere/dress';
+import { useBackdrop } from '../Packs/backdrop';
+import { useDress } from '../Packs/here';
 import { withHands } from '../Together/acting';
 import { type Pen, surface } from '../Quayside/surface';
 
@@ -48,10 +51,11 @@ function setting(p: Pen, moon: boolean): void {
 
 /** Somebody in the middle of what they do with a quiet moment, somewhere in the world they are in. */
 export function Portrait({ brief, moon }: { brief: PersonBrief; moon: boolean }): JSX.Element {
-  const ref = useRef<HTMLCanvasElement>(null), look = drawnAs(brief);
+  const ref = useRef<HTMLCanvasElement>(null), look = drawnAs(brief), dress = useDress(), backdrop = useBackdrop();
   useLayoutEffect(() => {
     const ink = ref.current!.getContext('2d')!, p = surface(48, 44);
-    setting(p, moon);
+    if (backdrop) p.g.drawImage(backdrop, 0, 0);
+    else if (backdrop === undefined) setting(p, moon);
     const part: Part = { id: look, x: brief.habit === 'spyglass' ? 20 : 22, y: 35, open: 0, since: 0, replaced: false, bearing: 'resting', face: 'right', place: -1, habit: brief.habit };
     // A separate id for motion interpolation, so painting this still can't
     // pull a moving person's arms out of place on the main thread.
@@ -67,9 +71,9 @@ export function Portrait({ brief, moon }: { brief: PersonBrief; moon: boolean })
       hands.front = pen => pen.at(3, 2, false, () => cup(pen));
       for (const hand of hands.over) f[hand] = [f[hand][0] + 3, f[hand][1] + 2];
     }
-    withHands(p, part, f, hands, moon, () => person(p, part, f, moon, t, hands.layers));
+    wear(dress, () => withHands(p, part, f, hands, moon, () => person(p, part, f, moon, t, hands.layers)));
     ink.clearRect(0, 0, p.w, p.h);
     ink.drawImage(p.canvas, 0, 0);
-  }, [look, moon, brief.habit]);
+  }, [look, moon, brief.habit, dress, backdrop]);
   return <span className="person-portrait"><canvas width={48} height={44} ref={ref} aria-hidden /></span>;
 }

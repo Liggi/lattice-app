@@ -280,6 +280,21 @@ app.post('/api/test/describe-note/:itemId', (req: any, res: any) => {
   res.json({ ok: true });
 });
 
+// And what it writes in a worker's journal of the last thing they reported. `NAME` is them.
+app.post('/api/test/remember/:sessionId', async (req: any, res: any) => {
+  const { title, line, quote } = req.body as { title: string; line: string; quote: string };
+  const { sessionId } = req.params, { personOf, projectOf } = await import('../../src/services/sessions/people.js');
+  const db = (SessionInfoService.getInstance() as any).db, who = personOf(sessionId)!, project = projectOf(sessionId);
+  const { name } = db.prepare('SELECT name FROM character_people WHERE character_id = ?').get(who);
+  const report = db.prepare("SELECT seq, timestamp AS at FROM harness_events WHERE session_id = ? AND type = 'worker:reported' AND json_extract(data, '$.worker') = ? AND instr(json_extract(data, '$.text'), ?) ORDER BY seq DESC LIMIT 1").get(project, sessionId, quote);
+  if (!report) { res.status(404).json({ error: 'No report of theirs has those words' }); return; }
+  const { from: began } = (await import('../../src/services/sessions/journal-evidence.js')).assignments(project).filter((each) => each.conversationId === sessionId && each.from <= report.at).pop()!;
+  db.prepare('INSERT OR REPLACE INTO journal_read (conversation_id, began, source_id, character_id, project_id, read_to, reading) VALUES (?, ?, ?, ?, ?, ?, 1)').run(sessionId, began, project, who, project, report.seq);
+  db.prepare('INSERT INTO journal_moments (id, character_id, project_id, conversation_id, began, source_id, seq, at, title, line, short, quote, settled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)')
+    .run(`j:${sessionId}-${report.seq}`, who, project, sessionId, began, project, report.seq, report.at, title, line.replaceAll('NAME', name), title, quote);
+  res.json({ ok: true });
+});
+
 // Set cassette for next spawn — replaces the ProcessAdapter with CassetteAdapter
 app.post('/api/test/set-cassette', (req: any, res: any) => {
   const { cassette, timescale } = req.body as { cassette?: string; timescale?: number };

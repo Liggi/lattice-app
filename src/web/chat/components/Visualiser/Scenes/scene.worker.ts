@@ -12,6 +12,8 @@ import { keepAt } from '../Camp/places';
 import { createKeeping } from '../Camp/keeping';
 import { createCompany, type Company } from '../Together/company';
 import { type Crop, type FromPainter, type Setting, type ToPainter, type Whereabouts } from './scene';
+import { isPack, mapOf } from '../Packs/pack';
+import { loadArt } from '../Packs/art';
 import { finishLand, prepareSteps, setStage, type Stage } from './stage';
 
 const scope = globalThis as unknown as {
@@ -68,7 +70,7 @@ function rest(): void {
 function companyFor({ world, phone, place }: Setting): Company {
   const key = `${world} ${phone} ${place !== undefined} ${place?.near?.kit}`;
   let it = companies.get(key);
-  if (!it) companies.set(key, it = createCompany(groundFor(world === 'moon', phone, place)));
+  if (!it) companies.set(key, it = createCompany(groundFor(world === 'moon', phone, place, mapOf(world, phone))));
   return it;
 }
 
@@ -134,7 +136,22 @@ function prepare(left: (() => boolean | void)[]): void {
 }
 
 keptAreGone();
+/** What has come while a world's pictures are being fetched, which waits for them. */
+let held: ToPainter[] | null = null;
 scope.onmessage = ({ data }) => {
+  if (held) { held.push(data); return; }
+  const setting = data.type === 'show' ? data.view : data.type === 'prepare' ? data.setting : null, art = setting && isPack(setting.world) ? loadArt(setting.world, setting.phone) : null;
+  if (!art) { hear(data); return; }
+  const waiting = held = [data];
+  const goOn = (): void => { held = null; for (const each of waiting) scope.onmessage!({ data: each } as MessageEvent<ToPainter>); };
+  art.then(goOn, (error: unknown) => {
+    // Without them there is nothing to show of it, and the page says so. One that was only being made ready is left.
+    if (data.type === 'show') setTimeout(() => { throw error; });
+    waiting.shift();
+    goOn();
+  });
+};
+function hear(data: ToPainter): void {
   if (data.type === 'hang') {
     canvas = data.canvas;
     target = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
@@ -193,4 +210,4 @@ scope.onmessage = ({ data }) => {
     }
     upFor = settingFor;
   }
-};
+}
